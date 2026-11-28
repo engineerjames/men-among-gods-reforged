@@ -59,10 +59,15 @@ completion tracking (see `SV_SETCOMPLETIONDATA` / opcode 77 in
   client in `SetCompletionData` and drive the helper window's quest chains
   (`client/src/quests.rs`); a one-time migration
   (`game:meta:quest_progress_future3_reset_v1`) cleared template garbage.
+- `future3[9]` -- sticky quest "sub-item obtained" bitset (bit index =
+  `server::quest_completion::QuestSubItem::bit`), e.g. Gordon's three
+  flowers; only set while the owning quest is started. Sent in
+  `SetCompletionData` for the helper window's expandable subtasks; cleared
+  once by `game:meta:quest_subitem_future3_reset_v1`.
 - Other slots: `[2]` action-speed cache, `[3..=4]` Seyan'Du rune state,
   `[5..=6]` Zoetje tutorial (step `[5]` is sent as `SetCompletionData`'s
   `tutorial_step`, or `TUTORIAL_STEP_LEFT` once the character's temple is no
-  longer the starting area, e.g. after the Magic Portal); `future3[9..12]` is
+  longer the starting area, e.g. after the Magic Portal); `future3[10..12]` is
   still unused padding.
 
 | Field     | Type        | Origin (`server/orig/data.h`) |

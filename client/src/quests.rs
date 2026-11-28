@@ -6,9 +6,10 @@
 //! last one whose server fact (from `SetCompletionData`) is set. Facts are
 //! monotonic, so a later fact implies every earlier step is done (e.g. a
 //! character that turned in the quest before "started" bits existed still
-//! counts as finished).
+//! counts as finished). A step may list [`SubTask`]s (e.g. ingredients) that
+//! the helper window can expand and track individually.
 //!
-//! Coordinates are placeholders until populated by hand.
+//! [`REPEATABLE_QUESTS`] never complete; they are listed in their own section.
 
 use mag_core::ranks::{Rank, points2rank};
 use mag_core::server_commands::TUTORIAL_STEP_LEFT;
@@ -29,6 +30,9 @@ pub enum StepDone {
     ItemObtained(u8),
     /// The quest NPC accepted the quest item.
     Completed(u8),
+    /// An ingredient was picked up while its quest was started; the `u8` is
+    /// the server's `QuestSubItem::bit`.
+    SubItemObtained(u8),
 }
 
 impl StepDone {
@@ -48,9 +52,23 @@ impl StepDone {
             StepDone::Started(id) => (completion.quest_started_bits, id),
             StepDone::ItemObtained(id) => (completion.quest_item_obtained_bits, id),
             StepDone::Completed(id) => (completion.quest_completion_bits, id),
+            StepDone::SubItemObtained(bit) => (completion.quest_subitem_bits, bit),
         };
         id < 32 && (bits >> id) & 1 != 0
     }
+}
+
+/// A trackable part of a [`QuestStep`], e.g. one ingredient to collect.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SubTask {
+    /// Player-facing subtask text; also identifies the tracked subtask.
+    pub description: &'static str,
+    /// World tile X the compass points at while this subtask is tracked.
+    pub x: u16,
+    /// World tile Y the compass points at while this subtask is tracked.
+    pub y: u16,
+    /// Server fact that completes (and hides) this subtask.
+    pub done_when: StepDone,
 }
 
 /// One objective in a quest chain.
@@ -64,6 +82,8 @@ pub struct QuestStep {
     pub y: u16,
     /// Server fact that completes this step.
     pub done_when: StepDone,
+    /// Optional parts the helper window can expand under this step.
+    pub subtasks: &'static [SubTask],
 }
 
 /// An ordered quest from first contact to turn-in.
@@ -133,18 +153,21 @@ const fn fetch_quest(
             x: talk.1,
             y: talk.2,
             done_when: StepDone::Started(id),
+            subtasks: &[],
         },
         QuestStep {
             description: find.0,
             x: find.1,
             y: find.2,
             done_when: StepDone::ItemObtained(id),
+            subtasks: &[],
         },
         QuestStep {
             description: turn_in.0,
             x: turn_in.1,
             y: turn_in.2,
             done_when: StepDone::Completed(id),
+            subtasks: &[],
         },
     ]
 }
@@ -167,30 +190,35 @@ pub static QUEST_CHAINS: &[QuestChain] = &[
                 x: 484,
                 y: 128,
                 done_when: StepDone::Tutorial(3),
+                subtasks: &[],
             },
             QuestStep {
                 description: "Equip the armor and weapon from Zoetje (press I)",
                 x: 484,
                 y: 128,
                 done_when: StepDone::Tutorial(5),
+                subtasks: &[],
             },
             QuestStep {
                 description: "Gather flowers in the garden and brew a potion",
                 x: 491,
                 y: 125,
                 done_when: StepDone::Tutorial(7),
+                subtasks: &[],
             },
             QuestStep {
                 description: "Defeat the practice enemy",
                 x: 498,
                 y: 125,
                 done_when: StepDone::Tutorial(8),
+                subtasks: &[],
             },
             QuestStep {
                 description: "Step through the Magic Portal",
                 x: 484,
                 y: 122,
                 done_when: StepDone::Tutorial(TUTORIAL_STEP_LEFT),
+                subtasks: &[],
             },
         ],
     },
@@ -305,15 +333,36 @@ pub static QUEST_CHAINS: &[QuestChain] = &[
     QuestChain {
         name: "Curse (Gordon)",
         min_rank: Rank::StaffSergeant,
-        steps: &fetch_quest(
-            10,
-            ("Talk to Gordon", 564, 443),
-            ("Brew the Potion of Life Gordon wants", 0, 0), // TODO: Revisit this quest.
-            ("Return the Potion of Life to Gordon", 564, 443),
-        ),
-        // Yellow Flower: 517, 531
-        // Green Flower: 632, 550
-        // Blue Flower: 598, 451
+        steps: &{
+            let mut steps = fetch_quest(
+                10,
+                ("Talk to Gordon", 564, 443),
+                ("Brew the Potion of Life Gordon wants", 564, 443),
+                ("Return the Potion of Life to Gordon", 564, 443),
+            );
+            // Bits match `server::quest_completion::QUEST_SUBITEMS`.
+            steps[1].subtasks = &[
+                SubTask {
+                    description: "Collect a Yellow Flower",
+                    x: 517,
+                    y: 531,
+                    done_when: StepDone::SubItemObtained(0),
+                },
+                SubTask {
+                    description: "Collect a Green Flower",
+                    x: 632,
+                    y: 550,
+                    done_when: StepDone::SubItemObtained(1),
+                },
+                SubTask {
+                    description: "Collect a Blue Flower",
+                    x: 598,
+                    y: 451,
+                    done_when: StepDone::SubItemObtained(2),
+                },
+            ];
+            steps
+        },
     },
     QuestChain {
         name: "Sense Magic (Manfred)",
@@ -351,6 +400,46 @@ pub static QUEST_CHAINS: &[QuestChain] = &[
     },
 ];
 
+/// A quest that can be done any number of times; never completes.
+#[derive(Debug)]
+pub struct RepeatableQuest {
+    /// Player-facing name; also identifies the tracked objective.
+    pub name: &'static str,
+    /// Minimum player rank before the quest is suggested.
+    pub min_rank: Rank,
+    /// World tile X the compass points at while this quest is tracked.
+    pub x: u16,
+    /// World tile Y the compass points at while this quest is tracked.
+    pub y: u16,
+    /// Optional progress suffix built from the completion snapshot.
+    pub progress: Option<fn(&CompletionSnapshot) -> String>,
+}
+
+/// Repeatable quests shown in the helper window's collapsible section.
+pub static REPEATABLE_QUESTS: &[RepeatableQuest] = &[
+    RepeatableQuest {
+        name: "Pentagram Quest",
+        min_rank: Rank::Corporal,
+        x: 409,
+        y: 460,
+        progress: Some(|c| format!("solved {} times", c.pentagram_solves)),
+    },
+    RepeatableQuest {
+        name: "Underground I",
+        min_rank: Rank::FirstSergeant,
+        x: 481,
+        y: 442,
+        progress: None,
+    },
+    RepeatableQuest {
+        name: "Underground II",
+        min_rank: Rank::Major,
+        x: 563,
+        y: 542,
+        progress: None,
+    },
+];
+
 /// One suggested objective with a single world coordinate of interest.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct QuestLogEntry {
@@ -365,6 +454,8 @@ pub struct QuestLogEntry {
     pub y: u16,
     /// Minimum rank of the chain this objective belongs to.
     pub min_rank: Rank,
+    /// Unfinished subtasks of the current step, in catalog order.
+    pub subtasks: Vec<&'static SubTask>,
 }
 
 /// Maximum number of objectives suggested at once.
@@ -375,6 +466,8 @@ pub const MAX_QUEST_LOG_ENTRIES: usize = 3;
 pub struct QuestLog {
     /// Objectives in display order.
     pub entries: Vec<QuestLogEntry>,
+    /// Repeatable quests the player's rank allows, lowest `min_rank` first.
+    pub repeatable: Vec<QuestLogEntry>,
 }
 
 impl QuestLog {
@@ -392,7 +485,11 @@ impl QuestLog {
     ///   unfinished chains at most one rank above the player, lowest
     ///   `min_rank` first.
     pub fn build(completion: &CompletionSnapshot, points_total: u32) -> Self {
-        Self::build_from(QUEST_CHAINS, completion, points_total)
+        let mut log = Self::build_from(QUEST_CHAINS, completion, points_total);
+        if completion.tutorial_step == TUTORIAL_STEP_LEFT {
+            log.repeatable = repeatable_entries(REPEATABLE_QUESTS, completion, points_total);
+        }
+        log
     }
 
     /// Builds the objectives from an explicit chain list.
@@ -426,18 +523,68 @@ impl QuestLog {
         let entries = eligible
             .into_iter()
             .filter_map(|chain| {
-                chain.current_step(completion).map(|step| QuestLogEntry {
-                    chain: chain.name,
-                    description: step.description.to_owned(),
-                    x: step.x,
-                    y: step.y,
-                    min_rank: chain.min_rank,
+                chain.current_step(completion).map(|step| {
+                    let subtasks: Vec<&'static SubTask> = step
+                        .subtasks
+                        .iter()
+                        .filter(|t| !t.done_when.is_set(completion))
+                        .collect();
+                    // Point at the next unfinished part when there is one.
+                    let (x, y) = subtasks.first().map_or((step.x, step.y), |t| (t.x, t.y));
+                    QuestLogEntry {
+                        chain: chain.name,
+                        description: step.description.to_owned(),
+                        x,
+                        y,
+                        min_rank: chain.min_rank,
+                        subtasks,
+                    }
                 })
             })
             .take(MAX_QUEST_LOG_ENTRIES)
             .collect();
-        Self { entries }
+        Self {
+            entries,
+            repeatable: Vec::new(),
+        }
     }
+}
+
+/// Builds the repeatable-quest entries a player's rank allows.
+///
+/// # Arguments
+///
+/// * `quests` - Repeatable quest catalog.
+/// * `completion` - Latest server completion snapshot (for progress text).
+/// * `points_total` - The player's total experience points (for rank).
+///
+/// # Returns
+///
+/// * Quests whose `min_rank` is at most one above the player's, sorted by
+///   `min_rank` (catalog order within a rank).
+fn repeatable_entries(
+    quests: &'static [RepeatableQuest],
+    completion: &CompletionSnapshot,
+    points_total: u32,
+) -> Vec<QuestLogEntry> {
+    let max_rank = points2rank(points_total) as usize + 1;
+    let mut entries: Vec<QuestLogEntry> = quests
+        .iter()
+        .filter(|q| q.min_rank.index() <= max_rank)
+        .map(|q| QuestLogEntry {
+            chain: q.name,
+            description: match q.progress {
+                Some(progress) => format!("{} ({})", q.name, progress(completion)),
+                None => q.name.to_owned(),
+            },
+            x: q.x,
+            y: q.y,
+            min_rank: q.min_rank,
+            subtasks: Vec::new(),
+        })
+        .collect();
+    entries.sort_by_key(|e| e.min_rank.index());
+    entries
 }
 
 #[cfg(test)]
@@ -531,6 +678,63 @@ mod tests {
     }
 
     #[test]
+    fn gordon_flowers_hide_once_collected_and_compass_follows_the_next() {
+        let gordon_chain = QUEST_CHAINS
+            .iter()
+            .position(|c| c.name == "Curse (Gordon)")
+            .unwrap();
+        let gordon = |subitems| {
+            let completion = CompletionSnapshot {
+                quest_started_bits: 1 << 10,
+                quest_subitem_bits: subitems,
+                tutorial_step: TUTORIAL_STEP_LEFT,
+                ..CompletionSnapshot::default()
+            };
+            QuestLog::build_from(
+                &QUEST_CHAINS[gordon_chain..=gordon_chain],
+                &completion,
+                u32::MAX,
+            )
+            .entries
+            .pop()
+            .unwrap()
+        };
+        let all = gordon(0);
+        assert_eq!(all.subtasks.len(), 3);
+        assert_eq!((all.x, all.y), (517, 531));
+
+        let yellow_done = gordon(1);
+        let names: Vec<&str> = yellow_done.subtasks.iter().map(|t| t.description).collect();
+        assert_eq!(names, ["Collect a Green Flower", "Collect a Blue Flower"]);
+        assert_eq!((yellow_done.x, yellow_done.y), (632, 550));
+
+        let none_left = gordon(0b111);
+        assert!(none_left.subtasks.is_empty());
+        assert_eq!((none_left.x, none_left.y), (564, 443));
+    }
+
+    #[test]
+    fn repeatable_quests_follow_rank_rule_and_show_progress() {
+        let completion = CompletionSnapshot {
+            pentagram_solves: 4,
+            ..CompletionSnapshot::default()
+        };
+        let names = |points| -> Vec<String> {
+            repeatable_entries(REPEATABLE_QUESTS, &completion, points)
+                .into_iter()
+                .map(|e| e.description)
+                .collect()
+        };
+        // Private: Corporal is two ranks above, so nothing yet.
+        assert!(names(0).is_empty());
+        // Lance Corporal (one below Corporal) sees the pentagram quest.
+        assert_eq!(names(850), ["Pentagram Quest (solved 4 times)"]);
+
+        // Repeatables stay hidden while still in the tutorial.
+        assert!(QuestLog::build(&completion, u32::MAX).repeatable.is_empty());
+    }
+
+    #[test]
     fn every_chain_ends_with_a_distinct_in_range_turn_in() {
         let quest_chains: Vec<&QuestChain> = QUEST_CHAINS
             .iter()
@@ -563,6 +767,7 @@ mod tests {
             x: 7,
             y: 9,
             done_when: StepDone::Completed(5),
+            subtasks: &[],
         }];
         let chain = |name, min_rank| QuestChain {
             name,

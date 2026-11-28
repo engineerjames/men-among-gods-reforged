@@ -1,17 +1,21 @@
 //! Always-on helper window that guides newer players.
 //!
 //! Shows two sections: control hints (reflecting the player's current key
-//! bindings) and an objectives list fed by a [`QuestLog`]. Exactly one
-//! objective is tracked (highlighted, and pointed at by the compass); it
-//! defaults to the top entry and the player can click another to track it.
+//! bindings), an objectives list fed by a [`QuestLog`], and a collapsible
+//! "Repeatable Quests" section. Objectives with subtasks get a `[+]`/`[-]`
+//! toggle that expands them. Exactly one objective or subtask is tracked
+//! (highlighted, and pointed at by the compass); it defaults to the top entry
+//! and the player can click another to track it.
 //! The window is dragged by its title bar and can be hidden from Display
 //! Settings.
+
+use std::collections::HashSet;
 
 use sdl2::pixels::Color;
 use sdl2::render::BlendMode;
 
 use super::settings_panel::consume_mouse_events_in_bounds;
-use crate::font_cache::{self, BITMAP_GLYPH_H, TextStyle};
+use crate::font_cache::{self, BITMAP_GLYPH_ADVANCE, BITMAP_GLYPH_H, TextStyle};
 use crate::quests::{QuestLog, QuestLogEntry};
 use crate::ui::RenderContext;
 use crate::ui::widget::{Bounds, EventResponse, KeyBindings, MouseButton, UiEvent, Widget};
@@ -39,6 +43,25 @@ const TRACKED_BG_COLOR: Color = Color::RGBA(200, 170, 60, 70);
 const TRACKED_TEXT_COLOR: Color = Color::RGB(255, 220, 120);
 /// Placeholder shown when the quest log has no entries.
 const NO_OBJECTIVES_TEXT: &str = "No current objectives.";
+/// Header text of the repeatable-quests section (after its toggle).
+const REPEATABLE_HEADER: &str = "Repeatable Quests";
+/// Left indent of subtask lines under their objective.
+const SUBTASK_INDENT: i32 = 12;
+/// Clickable width of an objective's `[+]`/`[-]` toggle.
+const TOGGLE_W: i32 = 3 * BITMAP_GLYPH_ADVANCE as i32;
+
+/// Identifies a trackable line: the objective's chain (or repeatable quest)
+/// name, plus the subtask description when it is a subtask.
+type TrackKey = (&'static str, Option<&'static str>);
+
+/// What clicking a line's `[+]`/`[-]` toggle expands or collapses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Toggle {
+    /// An objective's subtasks, by chain name.
+    Chain(&'static str),
+    /// The whole repeatable-quests section.
+    Repeatable,
+}
 
 /// One pre-wrapped line of window text.
 struct Line {
@@ -46,8 +69,12 @@ struct Line {
     font: usize,
     /// Y offset from the window top.
     dy: i32,
-    /// Index into `HelperWindow::objectives` when this line belongs to one.
-    objective: Option<usize>,
+    /// X offset of the text from the window's inner left edge.
+    indent: i32,
+    /// Objective this line tracks when clicked.
+    track: Option<TrackKey>,
+    /// Toggle at the start of this line (first wrapped line only).
+    toggle: Option<Toggle>,
 }
 
 /// Movable HUD window showing control hints and the current [`QuestLog`].
@@ -58,8 +85,14 @@ pub struct HelperWindow {
     control_hints: Vec<String>,
     /// Current objectives, most relevant first.
     objectives: Vec<QuestLogEntry>,
-    /// Chain name of the tracked objective; `None` only when there are none.
-    tracked: Option<&'static str>,
+    /// Repeatable quests, lowest rank first.
+    repeatable: Vec<QuestLogEntry>,
+    /// Tracked objective or subtask; `None` only when nothing is trackable.
+    tracked: Option<TrackKey>,
+    /// Chains whose subtasks are expanded (in-memory only).
+    expanded: HashSet<&'static str>,
+    /// Whether the repeatable-quests section is expanded.
+    repeatable_expanded: bool,
     /// Pre-wrapped lines to draw.
     lines: Vec<Line>,
 }
@@ -81,7 +114,10 @@ impl HelperWindow {
             title_bar: TitleBar::new_drag_only("Helper", x, y, HELPER_WINDOW_W),
             control_hints: control_hints(&KeyBindings::default()),
             objectives: Vec::new(),
+            repeatable: Vec::new(),
             tracked: None,
+            expanded: HashSet::new(),
+            repeatable_expanded: false,
             lines: Vec::new(),
         };
         window.relayout();
@@ -107,18 +143,29 @@ impl HelperWindow {
         self.relayout();
     }
 
-    /// Replaces the objectives list.
+    /// Replaces the objectives and repeatable-quest lists.
     ///
     /// The tracked objective is kept while its chain is still listed (even if
-    /// the chain advanced to a new step); otherwise the top entry is tracked.
+    /// the chain advanced to a new step). A tracked subtask that is gone
+    /// (e.g. collected) falls back to its objective; otherwise the top
+    /// objective is tracked.
     ///
     /// # Arguments
     ///
     /// * `quest_log` - Objectives to show, most relevant first.
     pub fn set_quest_log(&mut self, quest_log: &QuestLog) {
         self.objectives = quest_log.entries.clone();
-        if self.tracked_index().is_none() {
-            self.tracked = self.objectives.first().map(|e| e.chain);
+        self.repeatable = quest_log.repeatable.clone();
+        if let Some((chain, sub)) = self.tracked
+            && self.target(chain, sub).is_none()
+        {
+            self.tracked = if self.target(chain, None).is_some() {
+                Some((chain, None))
+            } else {
+                self.objectives.first().map(|e| (e.chain, None))
+            };
+        } else if self.tracked.is_none() {
+            self.tracked = self.objectives.first().map(|e| (e.chain, None));
         }
         self.relayout();
     }
@@ -127,65 +174,142 @@ impl HelperWindow {
     ///
     /// # Returns
     ///
-    /// * The tracked objective's `(x, y)`, or `None` when there are no objectives.
+    /// * The tracked objective's or subtask's `(x, y)`, or `None` when
+    ///   nothing is tracked.
     pub fn compass_target(&self) -> Option<(u16, u16)> {
-        self.tracked_index()
-            .map(|i| (self.objectives[i].x, self.objectives[i].y))
+        self.tracked
+            .and_then(|(chain, sub)| self.target(chain, sub))
     }
 
-    /// Returns the index of the tracked objective in `objectives`, if listed.
-    fn tracked_index(&self) -> Option<usize> {
-        self.objectives
+    /// Looks up the coordinate of a listed objective or subtask.
+    ///
+    /// # Arguments
+    ///
+    /// * `chain` - Chain or repeatable-quest name.
+    /// * `sub` - Subtask description, or `None` for the objective itself.
+    ///
+    /// # Returns
+    ///
+    /// * Its `(x, y)`, or `None` when it is no longer listed.
+    fn target(&self, chain: &str, sub: Option<&str>) -> Option<(u16, u16)> {
+        let entry = self
+            .objectives
             .iter()
-            .position(|e| Some(e.chain) == self.tracked)
+            .chain(&self.repeatable)
+            .find(|e| e.chain == chain)?;
+        match sub {
+            None => Some((entry.x, entry.y)),
+            Some(desc) => entry
+                .subtasks
+                .iter()
+                .find(|t| t.description == desc)
+                .map(|t| (t.x, t.y)),
+        }
+    }
+
+    /// Returns the line key to highlight: the tracked one, or the parent
+    /// objective when the tracked subtask is collapsed out of view.
+    fn highlighted(&self) -> Option<TrackKey> {
+        self.tracked.map(|(chain, sub)| match sub {
+            Some(_) if !self.expanded.contains(chain) => (chain, None),
+            _ => (chain, sub),
+        })
     }
 
     /// Re-wraps all text, resizes the window to fit, and re-clamps it on screen.
     fn relayout(&mut self) {
-        let wrap_w = HELPER_WINDOW_W - 2 * PAD as u32;
-        let hints = self
-            .control_hints
-            .iter()
-            .map(|t| (t.clone(), None))
-            .collect();
-        let objectives = if self.objectives.is_empty() {
-            vec![(NO_OBJECTIVES_TEXT.to_owned(), None)]
-        } else {
-            self.objectives
-                .iter()
-                .enumerate()
-                .map(|(i, e)| (format!("- {}", e.description), Some(i)))
-                .collect()
-        };
-        let mut lines = Vec::new();
+        let mut lines: Vec<Line> = Vec::new();
         let mut y = TITLE_BAR_H + PAD;
-        let sections: [(&str, Vec<(String, Option<usize>)>); 2] = [
-            ("Controls", hints),
-            ("Objectives (click to track)", objectives),
-        ];
-        for (header, body) in sections {
-            lines.push(Line {
-                text: header.to_owned(),
-                font: HEADER_FONT,
-                dy: y,
-                objective: None,
-            });
-            y += LINE_H;
-            for (text, objective) in body {
-                for line in font_cache::wrap_lines_bitmap(&text, wrap_w) {
-                    lines.push(Line {
-                        text: line,
-                        font: BODY_FONT,
-                        dy: y,
-                        objective,
-                    });
-                    y += LINE_H;
+        let mut push = |y: &mut i32, text: &str, font, indent, track, toggle| {
+            let wrap_w = HELPER_WINDOW_W - 2 * PAD as u32 - indent as u32;
+            for (i, wrapped) in font_cache::wrap_lines_bitmap(text, wrap_w)
+                .into_iter()
+                .enumerate()
+            {
+                lines.push(Line {
+                    text: wrapped,
+                    font,
+                    dy: *y,
+                    indent,
+                    track,
+                    toggle: if i == 0 { toggle } else { None },
+                });
+                *y += LINE_H;
+            }
+        };
+        let toggle_text = |open: bool| if open { "[-]" } else { "[+]" };
+
+        push(&mut y, "Controls", HEADER_FONT, 0, None, None);
+        for hint in &self.control_hints {
+            push(&mut y, hint, BODY_FONT, 0, None, None);
+        }
+        y += SECTION_GAP;
+
+        push(
+            &mut y,
+            "Objectives (click to track)",
+            HEADER_FONT,
+            0,
+            None,
+            None,
+        );
+        if self.objectives.is_empty() {
+            push(&mut y, NO_OBJECTIVES_TEXT, BODY_FONT, 0, None, None);
+        }
+        for e in &self.objectives {
+            let track = Some((e.chain, None));
+            if e.subtasks.is_empty() {
+                push(
+                    &mut y,
+                    &format!("- {}", e.description),
+                    BODY_FONT,
+                    0,
+                    track,
+                    None,
+                );
+                continue;
+            }
+            let open = self.expanded.contains(e.chain);
+            let text = format!("{} {}", toggle_text(open), e.description);
+            push(
+                &mut y,
+                &text,
+                BODY_FONT,
+                0,
+                track,
+                Some(Toggle::Chain(e.chain)),
+            );
+            if open {
+                for t in &e.subtasks {
+                    let track = Some((e.chain, Some(t.description)));
+                    let text = format!("- {}", t.description);
+                    push(&mut y, &text, BODY_FONT, SUBTASK_INDENT, track, None);
                 }
             }
-            y += SECTION_GAP;
         }
+
+        if !self.repeatable.is_empty() {
+            y += SECTION_GAP;
+            let open = self.repeatable_expanded;
+            let header = format!("{} {REPEATABLE_HEADER}", toggle_text(open));
+            push(
+                &mut y,
+                &header,
+                HEADER_FONT,
+                0,
+                None,
+                Some(Toggle::Repeatable),
+            );
+            if open {
+                for e in &self.repeatable {
+                    let text = format!("- {}", e.description);
+                    push(&mut y, &text, BODY_FONT, 0, Some((e.chain, None)), None);
+                }
+            }
+        }
+
         self.lines = lines;
-        self.bounds.height = (y - SECTION_GAP + PAD) as u32;
+        self.bounds.height = (y + PAD) as u32;
         self.set_position(self.bounds.x, self.bounds.y);
     }
 }
@@ -240,13 +364,32 @@ impl Widget for HelperWindow {
             ..
         } = *event
             && self.bounds.contains_point(x, y)
-            && let Some(i) = self
+            && let Some(line) = self
                 .lines
                 .iter()
                 .find(|l| (0..LINE_H).contains(&(y - self.bounds.y - l.dy)))
-                .and_then(|l| l.objective)
         {
-            self.tracked = Some(self.objectives[i].chain);
+            let (track, toggle, indent) = (line.track, line.toggle, line.indent);
+            let toggle = toggle.filter(|t| match t {
+                Toggle::Repeatable => true,
+                Toggle::Chain(_) => x - (self.bounds.x + PAD + indent) < TOGGLE_W,
+            });
+            match (toggle, track) {
+                (Some(Toggle::Repeatable), _) => {
+                    self.repeatable_expanded = !self.repeatable_expanded;
+                }
+                (Some(Toggle::Chain(chain)), _) => {
+                    if !self.expanded.remove(chain) {
+                        self.expanded.insert(chain);
+                    }
+                }
+                (None, Some(key)) => {
+                    self.tracked = Some(key);
+                    return EventResponse::Consumed;
+                }
+                (None, None) => return consume_mouse_events_in_bounds(&self.bounds, event),
+            }
+            self.relayout();
             return EventResponse::Consumed;
         }
         // Keep clicks on the window body from reaching the world map.
@@ -267,10 +410,10 @@ impl Widget for HelperWindow {
         ctx.canvas.draw_rect(rect)?;
         self.title_bar.render(ctx)?;
 
-        let tracked = self.tracked_index();
+        let highlighted = self.highlighted();
         for line in &self.lines {
             let y = self.bounds.y + line.dy;
-            let style = if line.objective.is_some() && line.objective == tracked {
+            let style = if line.track.is_some() && line.track == highlighted {
                 ctx.canvas.set_draw_color(TRACKED_BG_COLOR);
                 ctx.canvas.fill_rect(sdl2::rect::Rect::new(
                     self.bounds.x + PAD / 2,
@@ -287,7 +430,7 @@ impl Widget for HelperWindow {
                 ctx.gfx,
                 line.font,
                 &line.text,
-                self.bounds.x + PAD,
+                self.bounds.x + PAD + line.indent,
                 y,
                 style,
             )?;
@@ -313,6 +456,14 @@ mod tests {
             x,
             y: 1,
             min_rank: mag_core::ranks::Rank::Private,
+            subtasks: Vec::new(),
+        }
+    }
+
+    fn log(entries: Vec<QuestLogEntry>) -> QuestLog {
+        QuestLog {
+            entries,
+            repeatable: Vec::new(),
         }
     }
 
@@ -336,7 +487,6 @@ mod tests {
         let mut window = HelperWindow::new(0, 0);
         assert_eq!(window.compass_target(), None);
 
-        let log = |entries| QuestLog { entries };
         window.set_quest_log(&log(vec![entry("a", 10), entry("b", 20)]));
         assert_eq!(window.compass_target(), Some((10, 1)), "defaults to top");
 
@@ -368,7 +518,9 @@ mod tests {
                 x: 512,
                 y: 498,
                 min_rank: mag_core::ranks::Rank::Private,
+                subtasks: Vec::new(),
             }],
+            repeatable: Vec::new(),
         });
 
         assert!(!has_line(&window, NO_OBJECTIVES_TEXT));
@@ -376,6 +528,62 @@ mod tests {
         assert!(window.bounds().height > empty_h);
         let last_y = window.lines.last().unwrap().dy;
         assert!(last_y + LINE_H <= window.bounds().height as i32);
+    }
+
+    #[test]
+    fn subtasks_expand_track_and_fall_back_to_their_objective() {
+        static FLOWERS: [crate::quests::SubTask; 2] = [
+            crate::quests::SubTask {
+                description: "Collect yellow",
+                x: 30,
+                y: 3,
+                done_when: crate::quests::StepDone::SubItemObtained(0),
+            },
+            crate::quests::SubTask {
+                description: "Collect blue",
+                x: 40,
+                y: 4,
+                done_when: crate::quests::StepDone::SubItemObtained(1),
+            },
+        ];
+        let brew = |subtasks: &'static [crate::quests::SubTask]| QuestLogEntry {
+            subtasks: subtasks.iter().collect(),
+            ..entry("brew", 30)
+        };
+        let mut window = HelperWindow::new(0, 0);
+        window.set_quest_log(&log(vec![brew(&FLOWERS)]));
+        assert!(has_line(&window, "[+] Do brew"));
+        assert!(!has_line(&window, "Collect blue"));
+
+        // Clicking the toggle expands; clicking a subtask tracks it.
+        click_line(&mut window, "[+] Do brew");
+        assert!(has_line(&window, "[-] Do brew"));
+        click_line(&mut window, "Collect blue");
+        assert_eq!(window.compass_target(), Some((40, 4)));
+
+        // Collapsing keeps the subtask tracked (parent is highlighted).
+        click_line(&mut window, "[-] Do brew");
+        assert_eq!(window.compass_target(), Some((40, 4)));
+        assert_eq!(window.highlighted(), Some(("brew", None)));
+
+        // Blue collected: tracking falls back to the objective.
+        window.set_quest_log(&log(vec![brew(&FLOWERS[..1])]));
+        assert_eq!(window.compass_target(), Some((30, 1)));
+    }
+
+    #[test]
+    fn repeatable_section_starts_collapsed_and_entries_are_trackable() {
+        let mut window = HelperWindow::new(0, 0);
+        window.set_quest_log(&QuestLog {
+            entries: vec![entry("main", 10)],
+            repeatable: vec![entry("penta", 99)],
+        });
+        assert!(has_line(&window, "[+] Repeatable Quests"));
+        assert!(!has_line(&window, "Do penta"));
+
+        click_line(&mut window, "Repeatable Quests");
+        click_line(&mut window, "Do penta");
+        assert_eq!(window.compass_target(), Some((99, 1)));
     }
 
     #[test]

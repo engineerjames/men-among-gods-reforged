@@ -94,6 +94,9 @@ pub struct CompletionSnapshot {
     /// Zoetje tutorial step, or `TUTORIAL_STEP_LEFT` once the starting area
     /// has been left.
     pub tutorial_step: u8,
+    /// Quest ingredients picked up while their quest was started (bit index
+    /// = server `QuestSubItem::bit`).
+    pub quest_subitem_bits: u32,
 }
 
 impl Default for PlayerState {
@@ -573,6 +576,7 @@ impl PlayerState {
                 quest_started_bits,
                 quest_item_obtained_bits,
                 tutorial_step,
+                quest_subitem_bits,
             } => {
                 self.completion = CompletionSnapshot {
                     labyrinth_progress: *labyrinth_progress,
@@ -583,6 +587,7 @@ impl PlayerState {
                     quest_started_bits: *quest_started_bits,
                     quest_item_obtained_bits: *quest_item_obtained_bits,
                     tutorial_step: *tutorial_step,
+                    quest_subitem_bits: *quest_subitem_bits,
                 };
             }
             ServerCommandData::SetCharHp { values } => {

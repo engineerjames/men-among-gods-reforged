@@ -1854,8 +1854,8 @@ pub fn send_set_char_rune_state(gs: &mut GameState, nr: usize) {
 /// `labyrinth_progress` (1 byte), `pentagram_solves` (u32 LE), 4x
 /// `first_kill_bits` (u32 LE each), 4x `explorer_point_bits` (u32 LE each),
 /// `quest_completion_bits`, `quest_started_bits` and
-/// `quest_item_obtained_bits` (u32 LE each), then `tutorial_step` (1 byte) --
-/// 51 bytes total. Always sent as a full snapshot (no delta mode); see
+/// `quest_item_obtained_bits` (u32 LE each), `tutorial_step` (1 byte) and
+/// `quest_subitem_bits` (u32 LE) -- 55 bytes total. Always sent as a full snapshot (no delta mode); see
 /// `core::server_commands::ServerCommandType::SetCompletionData`.
 ///
 /// # Arguments
@@ -1885,8 +1885,9 @@ pub fn send_set_completion_data(gs: &mut GameState, nr: usize) {
     let quest_item_obtained_bits =
         ch.future3[crate::quest_completion::QUEST_ITEM_OBTAINED_IDX] as u32;
     let tutorial_step = crate::driver::special::zoetje_tutorial_step_for_client(ch);
+    let quest_subitem_bits = ch.future3[crate::quest_completion::QUEST_SUBITEM_OBTAINED_IDX] as u32;
 
-    let mut buf: [u8; 51] = [0; 51];
+    let mut buf: [u8; 55] = [0; 55];
     buf[0] = ServerCommandType::SetCompletionData as u8;
     buf[1] = labyrinth_progress;
     buf[2..6].copy_from_slice(&pentagram_solves.to_le_bytes());
@@ -1902,7 +1903,8 @@ pub fn send_set_completion_data(gs: &mut GameState, nr: usize) {
     buf[42..46].copy_from_slice(&quest_started_bits.to_le_bytes());
     buf[46..50].copy_from_slice(&quest_item_obtained_bits.to_le_bytes());
     buf[50] = tutorial_step;
-    network_manager::xsend(gs, nr, &buf, 51);
+    buf[51..55].copy_from_slice(&quest_subitem_bits.to_le_bytes());
+    network_manager::xsend(gs, nr, &buf, 55);
 }
 
 /// Resends the Journal completion-data snapshot for character `cn`, if `cn`
@@ -1912,7 +1914,8 @@ pub fn send_set_completion_data(gs: &mut GameState, nr: usize) {
 /// Call this after any change to the completion-tracked state: labyrinth
 /// progress (`data[20]`), pentagram solve count (`future3[0]`), first-kill
 /// bits (`data[60..=63]`), explorer-point bits (`data[46..=49]`), or quest
-/// completion/started/item-obtained bits (`future3[1]`, `[7]`, `[8]`), or the
+/// completion/started/item-obtained/sub-item bits (`future3[1]`, `[7]`, `[8]`,
+/// `[9]`), or the
 /// Zoetje tutorial step / starting-area home (`future3[5]`, temple coords).
 ///
 /// # Arguments

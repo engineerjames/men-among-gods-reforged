@@ -184,6 +184,7 @@ impl GameState {
     const TIMER_MIGRATION_KEY: &'static str = "game:meta:timers_migrated_v1";
     const COMPLETION_SCRATCH_MIGRATION_KEY: &'static str = "game:meta:completion_future3_reset_v1";
     const QUEST_PROGRESS_MIGRATION_KEY: &'static str = "game:meta:quest_progress_future3_reset_v1";
+    const QUEST_SUBITEM_MIGRATION_KEY: &'static str = "game:meta:quest_subitem_future3_reset_v1";
 
     /// Normalize MOTD text for safe client display.
     ///
@@ -339,7 +340,21 @@ impl GameState {
 
         self.migrate_legacy_timer_data_once(&mut con, &mut data)?;
         self.migrate_completion_scratch_once(&mut con, &mut data)?;
-        Self::migrate_quest_progress_scratch_once(&mut con, &mut data)?;
+        Self::migrate_quest_progress_scratch_once(
+            &mut con,
+            &mut data,
+            Self::QUEST_PROGRESS_MIGRATION_KEY,
+            &[
+                crate::quest_completion::QUEST_STARTED_IDX,
+                crate::quest_completion::QUEST_ITEM_OBTAINED_IDX,
+            ],
+        )?;
+        Self::migrate_quest_progress_scratch_once(
+            &mut con,
+            &mut data,
+            Self::QUEST_SUBITEM_MIGRATION_KEY,
+            &[crate::quest_completion::QUEST_SUBITEM_OBTAINED_IDX],
+        )?;
 
         self.map = data.map;
         self.items = data.items;
@@ -459,18 +474,20 @@ impl GameState {
         Ok(())
     }
 
-    /// Performs a one-time migration that zeroes the quest started /
-    /// item-obtained bitsets (`future3[7]`/`[8]`, see
-    /// [`crate::quest_completion`]).
+    /// Performs a one-time migration (marked by `key`) that zeroes quest
+    /// progress bitsets in `future3` (see [`crate::quest_completion`]).
     ///
     /// Characters copied from templates during a race change inherited
     /// template garbage in these previously unused slots, which would show
-    /// up as bogus quest progress.
+    /// up as bogus quest progress. Each newly used slot gets its own `key` so
+    /// earlier slots' real progress is never cleared again.
     ///
     /// # Arguments
     ///
     /// * `con` - Open KeyDB connection used to read/write migration marker.
     /// * `data` - Loaded snapshot data whose characters are cleared.
+    /// * `key` - KeyDB marker key recording that this migration ran.
+    /// * `slots` - `future3` indices to zero.
     ///
     /// # Returns
     ///
@@ -479,8 +496,9 @@ impl GameState {
     fn migrate_quest_progress_scratch_once(
         con: &mut redis::Connection,
         data: &mut store::GameData,
+        key: &str,
+        slots: &[usize],
     ) -> Result<(), String> {
-        let key = Self::QUEST_PROGRESS_MIGRATION_KEY;
         let already_migrated: bool = con
             .exists(key)
             .map_err(|e| format!("KeyDB EXISTS {key}: {e}"))?;
@@ -488,30 +506,29 @@ impl GameState {
             return Ok(());
         }
 
-        let changed = Self::clear_quest_progress_slots(&mut data.characters);
+        let changed = Self::clear_quest_progress_slots(&mut data.characters, slots);
         con.set::<_, _, ()>(key, 1)
             .map_err(|e| format!("KeyDB SET {key}: {e}"))?;
         log::info!(
-            "Applied quest-progress scratch migration v1: cleared future3[7..=8] on {changed} characters"
+            "Applied quest-progress migration {key}: cleared future3{slots:?} on {changed} characters"
         );
         Ok(())
     }
 
-    /// Zeroes the quest started / item-obtained slots on every non-empty
-    /// character.
+    /// Zeroes the given `future3` slots on every non-empty character.
     ///
     /// # Arguments
     ///
     /// * `characters` - Character slots to clear in-place.
+    /// * `slots` - `future3` indices to zero.
     ///
     /// # Returns
     ///
     /// * Number of characters that had a nonzero value cleared.
-    pub(crate) fn clear_quest_progress_slots(characters: &mut [core::types::Character]) -> usize {
-        let slots = [
-            crate::quest_completion::QUEST_STARTED_IDX,
-            crate::quest_completion::QUEST_ITEM_OBTAINED_IDX,
-        ];
+    pub(crate) fn clear_quest_progress_slots(
+        characters: &mut [core::types::Character],
+        slots: &[usize],
+    ) -> usize {
         let mut changed = 0usize;
         for character in characters.iter_mut().filter(|c| c.used != USE_EMPTY) {
             if slots.iter().any(|&i| character.future3[i] != 0) {
@@ -915,7 +932,10 @@ mod tests {
         // Empty slot: left untouched.
         characters[1].future3[7] = 9;
 
-        assert_eq!(GameState::clear_quest_progress_slots(&mut characters), 1);
+        assert_eq!(
+            GameState::clear_quest_progress_slots(&mut characters, &[7, 8]),
+            1
+        );
         let mut expected = [5; 12];
         expected[7] = 0;
         expected[8] = 0;
