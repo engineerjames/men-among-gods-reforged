@@ -196,7 +196,7 @@ pub static QUEST_CHAINS: &[QuestChain] = &[
     },
     QuestChain {
         name: "Black Candle (Cityguard)",
-        min_rank: Rank::Private,
+        min_rank: Rank::General,
         steps: &fetch_quest(
             0,
             ("Talk to the Cityguard", 0, 0),
@@ -205,7 +205,7 @@ pub static QUEST_CHAINS: &[QuestChain] = &[
         ),
     },
     QuestChain {
-        name: "Barter (Jamil)",
+        name: "Bartering (Jamil)",
         min_rank: Rank::Private,
         steps: &fetch_quest(
             1,
@@ -216,7 +216,7 @@ pub static QUEST_CHAINS: &[QuestChain] = &[
     },
     QuestChain {
         name: "Enhance Weapon (Sirjan)",
-        min_rank: Rank::Private,
+        min_rank: Rank::PrivateFirstClass,
         steps: &fetch_quest(
             2,
             ("Talk to Sirjan", 559, 500),
@@ -226,7 +226,7 @@ pub static QUEST_CHAINS: &[QuestChain] = &[
     },
     QuestChain {
         name: "Recall (Inga)",
-        min_rank: Rank::Private,
+        min_rank: Rank::Corporal,
         steps: &fetch_quest(
             3,
             ("Talk to Inga", 568, 528),
@@ -236,7 +236,7 @@ pub static QUEST_CHAINS: &[QuestChain] = &[
     },
     QuestChain {
         name: "Repair (Jefferson)",
-        min_rank: Rank::Private,
+        min_rank: Rank::Sergeant,
         steps: &fetch_quest(
             4,
             ("Talk to Jefferson", 583, 523),
@@ -246,7 +246,7 @@ pub static QUEST_CHAINS: &[QuestChain] = &[
     },
     QuestChain {
         name: "Stun (Ingrid)",
-        min_rank: Rank::Private,
+        min_rank: Rank::Sergeant,
         steps: &fetch_quest(
             5,
             ("Talk to Ingrid", 595, 499),
@@ -260,7 +260,7 @@ pub static QUEST_CHAINS: &[QuestChain] = &[
     },
     QuestChain {
         name: "Lockpicking (Steven)",
-        min_rank: Rank::Private,
+        min_rank: Rank::StaffSergeant,
         steps: &fetch_quest(
             6,
             ("Talk to Steven", 527, 470),
@@ -274,7 +274,7 @@ pub static QUEST_CHAINS: &[QuestChain] = &[
     },
     QuestChain {
         name: "Bless (Cirrus)",
-        min_rank: Rank::Private,
+        min_rank: Rank::StaffSergeant,
         steps: &fetch_quest(
             7,
             ("Talk to Cirrus", 541, 450),
@@ -284,7 +284,7 @@ pub static QUEST_CHAINS: &[QuestChain] = &[
     },
     QuestChain {
         name: "Identify (Nasir)",
-        min_rank: Rank::Private,
+        min_rank: Rank::StaffSergeant,
         steps: &fetch_quest(
             8,
             ("Talk to Nasir", 572, 443),
@@ -294,7 +294,7 @@ pub static QUEST_CHAINS: &[QuestChain] = &[
     },
     QuestChain {
         name: "Resist (Serena)",
-        min_rank: Rank::Private,
+        min_rank: Rank::FirstSergeant,
         steps: &fetch_quest(
             9,
             ("Talk to Serena", 527, 452),
@@ -304,7 +304,7 @@ pub static QUEST_CHAINS: &[QuestChain] = &[
     },
     QuestChain {
         name: "Curse (Gordon)",
-        min_rank: Rank::Private,
+        min_rank: Rank::StaffSergeant,
         steps: &fetch_quest(
             10,
             ("Talk to Gordon", 564, 443),
@@ -317,7 +317,7 @@ pub static QUEST_CHAINS: &[QuestChain] = &[
     },
     QuestChain {
         name: "Sense Magic (Manfred)",
-        min_rank: Rank::Private,
+        min_rank: Rank::Sergeant,
         steps: &fetch_quest(
             11,
             ("Talk to Manfred", 543, 429),
@@ -327,7 +327,7 @@ pub static QUEST_CHAINS: &[QuestChain] = &[
     },
     QuestChain {
         name: "Rest (Leopold)",
-        min_rank: Rank::Private,
+        min_rank: Rank::Sergeant,
         steps: &fetch_quest(
             12,
             ("Talk to Leopold", 554, 429),
@@ -337,7 +337,7 @@ pub static QUEST_CHAINS: &[QuestChain] = &[
     },
     QuestChain {
         name: "Heal (Gunther)",
-        min_rank: Rank::Private,
+        min_rank: Rank::StaffSergeant,
         steps: &fetch_quest(
             13,
             ("Talk to Gunther", 623, 443),
