@@ -239,9 +239,9 @@ pub static QUEST_CHAINS: &[QuestChain] = &[
         min_rank: Rank::Private,
         steps: &fetch_quest(
             4,
-            ("Talk to Jefferson", 0, 0),
-            ("Find the Bronze Armor Jefferson wants", 0, 0),
-            ("Return the Bronze Armor to Jefferson", 0, 0),
+            ("Talk to Jefferson", 583, 523),
+            ("Take the Bronze Armor from Joe", 569, 512),
+            ("Return the Bronze Armor to Jefferson", 583, 523),
         ),
     },
     QuestChain {
@@ -277,9 +277,9 @@ pub static QUEST_CHAINS: &[QuestChain] = &[
         min_rank: Rank::Private,
         steps: &fetch_quest(
             7,
-            ("Talk to Cirrus", 0, 0),
-            ("Find the Ruby Amulet Cirrus wants", 0, 0),
-            ("Return the Ruby Amulet to Cirrus", 0, 0),
+            ("Talk to Cirrus", 541, 450),
+            ("Find the Ruby Amulet Cirrus wants", 511, 540),
+            ("Return the Ruby Amulet to Cirrus", 541, 450),
         ),
     },
     QuestChain {
@@ -287,9 +287,9 @@ pub static QUEST_CHAINS: &[QuestChain] = &[
         min_rank: Rank::Private,
         steps: &fetch_quest(
             8,
-            ("Talk to Nasir", 0, 0),
-            ("Find the Greater Mana Potion Nasir wants", 0, 0),
-            ("Return the Greater Mana Potion to Nasir", 0, 0),
+            ("Talk to Nasir", 572, 443),
+            ("Find the Greater Mana Potion in the Magic Maze", 540, 473),
+            ("Return the Greater Mana Potion to Nasir", 572, 443),
         ),
     },
     QuestChain {
@@ -297,9 +297,9 @@ pub static QUEST_CHAINS: &[QuestChain] = &[
         min_rank: Rank::Private,
         steps: &fetch_quest(
             9,
-            ("Talk to Serena", 0, 0),
-            ("Find the Sword of Stealth Serena wants", 0, 0),
-            ("Return the Sword of Stealth to Serena", 0, 0),
+            ("Talk to Serena", 527, 452),
+            ("Find the Sword of Stealth Serena wants", 527, 452),
+            ("Return the Sword of Stealth to Serena", 527, 452),
         ),
     },
     QuestChain {
