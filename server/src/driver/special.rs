@@ -1193,7 +1193,7 @@ fn zoetje_tutorial_dialogue(
             ZoetjeGate::Pause,
         )),
         ZOETJE_POTION_STEP => Some((
-            "In the next room there is an enemy to practice your attacks on. You must remember how to fight! Hold Ctrl + Left-Click to attack."
+            "In the next room there is an enemy to practice your attacks on. You must remember how to fight! Always ensure your spells are active before approaching an enemy - cast Light and Protect on yourself, then hold Ctrl + Left-Click to attack."
                 .to_owned(),
             ZoetjeGate::Potion,
         )),
@@ -1459,7 +1459,7 @@ fn zoetje_retry_practice_fight(gs: &mut GameState, cn: usize, player: usize) -> 
         gs,
         cn,
         player,
-        "Back on your feet? Good- let's try that again. Hold Ctrl + Left-Click to attack.",
+        "Back on your feet? Good - let's try that again. Cast Light and Protect on yourself first, then hold Ctrl + Left-Click to attack.",
     );
     if !zoetje_start_practice_fight(gs, player) {
         zoetje_send_to_aston(gs, cn, player);
@@ -2304,12 +2304,14 @@ mod tests {
 
     #[test]
     fn zoetje_tell_parts_preserve_long_messages_without_exceeding_tell_limit() {
-        let (message, _) = zoetje_tutorial_dialogue(2, "Ada", Class::Templar).unwrap();
-        let parts = zoetje_tell_parts(&message);
+        for step in [2, ZOETJE_POTION_STEP] {
+            let (message, _) = zoetje_tutorial_dialogue(step, "Ada", Class::Templar).unwrap();
+            let parts = zoetje_tell_parts(&message);
 
-        assert_eq!(parts.len(), 2);
-        assert!(parts.iter().all(|part| part.chars().count() <= 200));
-        assert_eq!(format!("{} {}", parts[0], parts[1]), message);
+            assert_eq!(parts.len(), 2);
+            assert!(parts.iter().all(|part| part.chars().count() <= 200));
+            assert_eq!(format!("{} {}", parts[0], parts[1]), message);
+        }
     }
 
     #[test]

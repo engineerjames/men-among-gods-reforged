@@ -73,8 +73,10 @@ pub struct QuestDef {
     /// entries).
     pub id: u8,
     /// Template number (`Character.temp`) of the NPC that accepts the
-    /// quest-completing item turn-in.
-    pub npc_temp: u16,
+    /// quest-completing item turn-in, or `None` for quests completed by a
+    /// player action instead (see [`record_self_buffed`],
+    /// [`record_points_spent`]).
+    pub npc_temp: Option<u16>,
     /// Human-readable label shown on the client's Journal quest checklist.
     #[allow(dead_code)]
     pub label: &'static str,
@@ -85,7 +87,7 @@ pub struct QuestDef {
 pub const QUEST_DEFS: &[QuestDef] = &[
     QuestDef {
         id: 0,
-        npc_temp: 518,
+        npc_temp: Some(518),
         label: "Black Candle (Cityguard)",
     },
     // Skill turn-in quests (NPC `data[49]` is the required item, `data[50]`
@@ -93,68 +95,78 @@ pub const QUEST_DEFS: &[QuestDef] = &[
     // character templates with `data[49] != 0` and `data[50] != 0`.
     QuestDef {
         id: 1,
-        npc_temp: 25,
+        npc_temp: Some(25),
         label: "Barter (Jamil)",
     },
     QuestDef {
         id: 2,
-        npc_temp: 28,
+        npc_temp: Some(28),
         label: "Enhance Weapon (Sirjan)",
     },
     QuestDef {
         id: 3,
-        npc_temp: 50,
+        npc_temp: Some(50),
         label: "Recall (Inga)",
     },
     QuestDef {
         id: 4,
-        npc_temp: 64,
+        npc_temp: Some(64),
         label: "Repair (Jefferson)",
     },
     QuestDef {
         id: 5,
-        npc_temp: 90,
+        npc_temp: Some(90),
         label: "Stun (Ingrid)",
     },
     QuestDef {
         id: 6,
-        npc_temp: 91,
+        npc_temp: Some(91),
         label: "Lock (Steven)",
     },
     QuestDef {
         id: 7,
-        npc_temp: 107,
+        npc_temp: Some(107),
         label: "Bless (Cirrus)",
     },
     QuestDef {
         id: 8,
-        npc_temp: 108,
+        npc_temp: Some(108),
         label: "Identify (Nasir)",
     },
     QuestDef {
         id: 9,
-        npc_temp: 109,
+        npc_temp: Some(109),
         label: "Resist (Serena)",
     },
     QuestDef {
         id: 10,
-        npc_temp: 111,
+        npc_temp: Some(111),
         label: "Curse (Gordon)",
     },
     QuestDef {
         id: 11,
-        npc_temp: 342,
+        npc_temp: Some(342),
         label: "Sense (Manfred)",
     },
     QuestDef {
         id: 12,
-        npc_temp: 343,
+        npc_temp: Some(343),
         label: "Rest (Leopold)",
     },
     QuestDef {
         id: 13,
-        npc_temp: 363,
+        npc_temp: Some(363),
         label: "Heal (Gunther)",
+    },
+    QuestDef {
+        id: 14,
+        npc_temp: None,
+        label: "Light and Protect",
+    },
+    QuestDef {
+        id: 15,
+        npc_temp: None,
+        label: "Spend Experience",
     },
 ];
 
@@ -169,7 +181,7 @@ pub const QUEST_DEFS: &[QuestDef] = &[
 /// * `Some(&QuestDef)` when `npc_temp` matches a known quest, otherwise
 ///   `None`.
 pub fn find_by_npc_temp(npc_temp: u16) -> Option<&'static QuestDef> {
-    QUEST_DEFS.iter().find(|q| q.npc_temp == npc_temp)
+    QUEST_DEFS.iter().find(|q| q.npc_temp == Some(npc_temp))
 }
 
 /// Sets quest bit `id` in `future3[slot]` of character `cn` and resends the
@@ -225,7 +237,10 @@ pub fn record_quest_items_obtained(gs: &mut GameState, cn: usize, item_temps: &[
         return;
     }
     for quest in QUEST_DEFS {
-        let Some(giver) = gs.character_templates.get(usize::from(quest.npc_temp)) else {
+        let Some(giver) = quest
+            .npc_temp
+            .and_then(|temp| gs.character_templates.get(usize::from(temp)))
+        else {
             continue;
         };
         let wanted = giver.data[49];
@@ -238,6 +253,41 @@ pub fn record_quest_items_obtained(gs: &mut GameState, cn: usize, item_temps: &[
         if started & (1 << sub.quest_id) != 0 && item_temps.contains(&sub.item_temp) {
             set_quest_bit(gs, cn, QUEST_SUBITEM_OBTAINED_IDX, sub.bit);
         }
+    }
+}
+
+/// Completes the "Light and Protect" quest (id 14) for player `cn` once Light
+/// and Protect are both among their active spells. Call after `cn` buffs
+/// themselves.
+///
+/// # Arguments
+///
+/// * `gs` - Active game state.
+/// * `cn` - Character index that just cast Light or Protect on themselves.
+pub fn record_self_buffed(gs: &mut GameState, cn: usize) {
+    let ch = &gs.characters[cn];
+    if ch.flags & CharacterFlags::Player.bits() == 0 {
+        return;
+    }
+    let has_spell = |skill: usize| {
+        ch.spell
+            .iter()
+            .any(|&item| item != 0 && gs.items[item as usize].temp == skill as u16)
+    };
+    if has_spell(core::skills::SK_LIGHT) && has_spell(core::skills::SK_PROTECT) {
+        set_quest_bit(gs, cn, 1, 14);
+    }
+}
+
+/// Completes the "Spend Experience" quest (id 15) for player `cn`.
+///
+/// # Arguments
+///
+/// * `gs` - Active game state.
+/// * `cn` - Character index that just spent experience points.
+pub fn record_points_spent(gs: &mut GameState, cn: usize) {
+    if gs.characters[cn].flags & CharacterFlags::Player.bits() != 0 {
+        set_quest_bit(gs, cn, 1, 15);
     }
 }
 
@@ -350,5 +400,24 @@ mod tests {
     #[test]
     fn ids_fit_in_32_bit_bitset() {
         assert!(QUEST_DEFS.iter().all(|q| q.id < 32));
+    }
+
+    #[test]
+    fn self_buff_quest_needs_both_light_and_protect_active() {
+        with_test_gs(|gs| {
+            let player = 2;
+            gs.characters[player].flags = CharacterFlags::Player.bits();
+            let done = |gs: &GameState| gs.characters[player].future3[1] & (1 << 14) != 0;
+
+            gs.items[10].temp = core::skills::SK_LIGHT as u16;
+            gs.characters[player].spell[0] = 10;
+            record_self_buffed(gs, player);
+            assert!(!done(gs));
+
+            gs.items[11].temp = core::skills::SK_PROTECT as u16;
+            gs.characters[player].spell[3] = 11;
+            record_self_buffed(gs, player);
+            assert!(done(gs));
+        });
     }
 }

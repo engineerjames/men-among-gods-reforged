@@ -76,7 +76,8 @@ pub struct SubTask {
 pub struct QuestStep {
     /// Player-facing objective text.
     pub description: &'static str,
-    /// World tile X the compass points at while this step is current.
+    /// World tile X the compass points at while this step is current;
+    /// `(0, 0)` means the step has no location.
     pub x: u16,
     /// World tile Y the compass points at while this step is current.
     pub y: u16,
@@ -241,6 +242,29 @@ pub static QUEST_CHAINS: &[QuestChain] = &[
             ("Find Jamil's amulet in the Thieves House", 529, 543),
             ("Return the amulet to Jamil", 542, 529), // TODO: Simplify to just providing two coordinates?
         ),
+    },
+    // Completed by player actions, not an NPC turn-in.
+    QuestChain {
+        name: "Light and Protect",
+        min_rank: Rank::Private,
+        steps: &[QuestStep {
+            description: "Cast Light and Protect on yourself",
+            x: 0,
+            y: 0,
+            done_when: StepDone::Completed(14),
+            subtasks: &[],
+        }],
+    },
+    QuestChain {
+        name: "Spend Experience",
+        min_rank: Rank::Private,
+        steps: &[QuestStep {
+            description: "Spend your experience points on an attribute or skill",
+            x: 0,
+            y: 0,
+            done_when: StepDone::Completed(15),
+            subtasks: &[],
+        }],
     },
     QuestChain {
         name: "Enhance Weapon (Sirjan)",
@@ -714,6 +738,29 @@ mod tests {
             ..CompletionSnapshot::default()
         };
         assert!(!QuestLog::build(&left, 0).entries.is_empty());
+    }
+
+    #[test]
+    fn starter_habits_show_after_the_tutorial_until_their_bits_are_set() {
+        let chains = |step, completed| -> Vec<&str> {
+            let completion = CompletionSnapshot {
+                quest_completion_bits: completed,
+                tutorial_step: step,
+                ..CompletionSnapshot::default()
+            };
+            QuestLog::build(&completion, 0)
+                .entries
+                .iter()
+                .map(|e| e.chain)
+                .collect()
+        };
+        assert!(!chains(7, 0).contains(&"Light and Protect"));
+        assert_eq!(
+            chains(TUTORIAL_STEP_LEFT, 0),
+            ["Bartering (Jamil)", "Light and Protect", "Spend Experience"]
+        );
+        let left = chains(TUTORIAL_STEP_LEFT, (1 << 14) | (1 << 15));
+        assert!(!left.contains(&"Light and Protect") && !left.contains(&"Spend Experience"));
     }
 
     #[test]

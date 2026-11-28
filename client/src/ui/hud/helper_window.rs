@@ -1,8 +1,9 @@
 //! Always-on helper window that guides newer players.
 //!
-//! Shows two sections: control hints (reflecting the player's current key
-//! bindings), an objectives list fed by a [`QuestLog`], and a collapsible
-//! "Repeatable Quests" section. Objectives with subtasks get a `[+]`/`[-]`
+//! Shows three sections, each collapsible by clicking its `[+]`/`[-]` header:
+//! control hints (reflecting the player's current key bindings), an
+//! objectives list fed by a [`QuestLog`], and "Repeatable Quests" (collapsed
+//! by default). Objectives with subtasks get a `[+]`/`[-]`
 //! toggle that expands them. Exactly one objective or subtask is tracked
 //! (highlighted, and pointed at by the compass); it defaults to the top entry
 //! and the player can click another to track it.
@@ -43,8 +44,6 @@ const TRACKED_BG_COLOR: Color = Color::RGBA(200, 170, 60, 70);
 const TRACKED_TEXT_COLOR: Color = Color::RGB(255, 220, 120);
 /// Placeholder shown when the quest log has no entries.
 const NO_OBJECTIVES_TEXT: &str = "No current objectives.";
-/// Header text of the repeatable-quests section (after its toggle).
-const REPEATABLE_HEADER: &str = "Repeatable Quests";
 /// Left indent of subtask lines under their objective.
 const SUBTASK_INDENT: i32 = 12;
 /// Clickable width of an objective's `[+]`/`[-]` toggle.
@@ -59,7 +58,18 @@ type TrackKey = (&'static str, Option<&'static str>);
 enum Toggle {
     /// An objective's subtasks, by chain name.
     Chain(&'static str),
-    /// The whole repeatable-quests section.
+    /// A whole top-level section.
+    Section(Section),
+}
+
+/// A collapsible top-level section of the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Section {
+    /// Control hints.
+    Controls,
+    /// Current objectives.
+    Objectives,
+    /// Repeatable quests.
     Repeatable,
 }
 
@@ -91,8 +101,8 @@ pub struct HelperWindow {
     tracked: Option<TrackKey>,
     /// Chains whose subtasks are expanded (in-memory only).
     expanded: HashSet<&'static str>,
-    /// Whether the repeatable-quests section is expanded.
-    repeatable_expanded: bool,
+    /// Top-level sections that are expanded (in-memory only).
+    open_sections: HashSet<Section>,
     /// Pre-wrapped lines to draw.
     lines: Vec<Line>,
 }
@@ -117,7 +127,7 @@ impl HelperWindow {
             repeatable: Vec::new(),
             tracked: None,
             expanded: HashSet::new(),
-            repeatable_expanded: false,
+            open_sections: HashSet::from([Section::Controls, Section::Objectives]),
             lines: Vec::new(),
         };
         window.relayout();
@@ -175,10 +185,11 @@ impl HelperWindow {
     /// # Returns
     ///
     /// * The tracked objective's or subtask's `(x, y)`, or `None` when
-    ///   nothing is tracked.
+    ///   nothing is tracked or it has no location (`(0, 0)`).
     pub fn compass_target(&self) -> Option<(u16, u16)> {
         self.tracked
             .and_then(|(chain, sub)| self.target(chain, sub))
+            .filter(|&pos| pos != (0, 0))
     }
 
     /// Looks up the coordinate of a listed objective or subtask.
@@ -238,25 +249,42 @@ impl HelperWindow {
             }
         };
         let toggle_text = |open: bool| if open { "[-]" } else { "[+]" };
+        let open = |s: Section| self.open_sections.contains(&s);
+        let header = |s: Section, title: &str| format!("{} {title}", toggle_text(open(s)));
 
-        push(&mut y, "Controls", HEADER_FONT, 0, None, None);
-        for hint in &self.control_hints {
-            push(&mut y, hint, BODY_FONT, 0, None, None);
+        let toggle = Some(Toggle::Section(Section::Controls));
+        push(
+            &mut y,
+            &header(Section::Controls, "Controls"),
+            HEADER_FONT,
+            0,
+            None,
+            toggle,
+        );
+        if open(Section::Controls) {
+            for hint in &self.control_hints {
+                push(&mut y, hint, BODY_FONT, 0, None, None);
+            }
         }
         y += SECTION_GAP;
 
         push(
             &mut y,
-            "Objectives (click to track)",
+            &header(Section::Objectives, "Objectives (click to track)"),
             HEADER_FONT,
             0,
             None,
-            None,
+            Some(Toggle::Section(Section::Objectives)),
         );
-        if self.objectives.is_empty() {
-            push(&mut y, NO_OBJECTIVES_TEXT, BODY_FONT, 0, None, None);
-        }
-        for e in &self.objectives {
+        let objectives: &[QuestLogEntry] = if open(Section::Objectives) {
+            if self.objectives.is_empty() {
+                push(&mut y, NO_OBJECTIVES_TEXT, BODY_FONT, 0, None, None);
+            }
+            &self.objectives
+        } else {
+            &[]
+        };
+        for e in objectives {
             let track = Some((e.chain, None));
             if e.subtasks.is_empty() {
                 push(
@@ -290,17 +318,15 @@ impl HelperWindow {
 
         if !self.repeatable.is_empty() {
             y += SECTION_GAP;
-            let open = self.repeatable_expanded;
-            let header = format!("{} {REPEATABLE_HEADER}", toggle_text(open));
             push(
                 &mut y,
-                &header,
+                &header(Section::Repeatable, "Repeatable Quests"),
                 HEADER_FONT,
                 0,
                 None,
-                Some(Toggle::Repeatable),
+                Some(Toggle::Section(Section::Repeatable)),
             );
-            if open {
+            if open(Section::Repeatable) {
                 for e in &self.repeatable {
                     let text = format!("- {}", e.description);
                     push(&mut y, &text, BODY_FONT, 0, Some((e.chain, None)), None);
@@ -371,12 +397,14 @@ impl Widget for HelperWindow {
         {
             let (track, toggle, indent) = (line.track, line.toggle, line.indent);
             let toggle = toggle.filter(|t| match t {
-                Toggle::Repeatable => true,
+                Toggle::Section(_) => true,
                 Toggle::Chain(_) => x - (self.bounds.x + PAD + indent) < TOGGLE_W,
             });
             match (toggle, track) {
-                (Some(Toggle::Repeatable), _) => {
-                    self.repeatable_expanded = !self.repeatable_expanded;
+                (Some(Toggle::Section(s)), _) => {
+                    if !self.open_sections.remove(&s) {
+                        self.open_sections.insert(s);
+                    }
                 }
                 (Some(Toggle::Chain(chain)), _) => {
                     if !self.expanded.remove(chain) {
@@ -502,6 +530,14 @@ mod tests {
         // Chain "b" finished: fall back to the top entry.
         window.set_quest_log(&log(vec![entry("c", 5), entry("a", 10)]));
         assert_eq!(window.compass_target(), Some((5, 1)));
+
+        // A tracked objective without a location hides the compass.
+        let habit = QuestLogEntry {
+            y: 0,
+            ..entry("habit", 0)
+        };
+        window.set_quest_log(&log(vec![habit]));
+        assert_eq!(window.compass_target(), None);
     }
 
     #[test]
@@ -567,6 +603,28 @@ mod tests {
         // Blue collected: tracking falls back to the objective.
         window.set_quest_log(&log(vec![brew(&FLOWERS[..1])]));
         assert_eq!(window.compass_target(), Some((30, 1)));
+    }
+
+    #[test]
+    fn controls_and_objectives_headers_collapse_and_expand() {
+        let mut window = HelperWindow::new(0, 0);
+        window.set_quest_log(&log(vec![entry("a", 10)]));
+        let full_h = window.bounds().height;
+
+        click_line(&mut window, "[-] Controls");
+        click_line(&mut window, "[-] Objectives");
+        assert!(has_line(&window, "[+] Controls"));
+        assert!(!has_line(&window, "Ctrl+L-click"));
+        assert!(!has_line(&window, "Do a"));
+        assert!(window.bounds().height < full_h);
+        // Collapsing doesn't drop tracking.
+        assert_eq!(window.compass_target(), Some((10, 1)));
+
+        click_line(&mut window, "[+] Controls");
+        click_line(&mut window, "[+] Objectives");
+        assert!(has_line(&window, "Ctrl+L-click"));
+        assert!(has_line(&window, "Do a"));
+        assert_eq!(window.bounds().height, full_h);
     }
 
     #[test]

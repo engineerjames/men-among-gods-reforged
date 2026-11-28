@@ -113,6 +113,7 @@ pub fn spell_light(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool
         if (flags & CharacterFlags::Player.bits()) != 0 {
             chlog!(cn, "Cast Light");
         }
+        crate::quest_completion::record_self_buffed(gs, cn);
         let (x, y) = (gs.characters[cn].x, gs.characters[cn].y);
         EffectManager::fx_add_effect(gs, 7, 0, i32::from(x), i32::from(y), 0);
     }
@@ -292,6 +293,7 @@ pub fn spell_protect(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bo
         if (flags & CharacterFlags::Player.bits()) != 0 {
             chlog!(cn, "Cast Protect");
         }
+        crate::quest_completion::record_self_buffed(gs, cn);
         let (x, y) = (gs.characters[cn].x, gs.characters[cn].y);
         EffectManager::fx_add_effect(gs, 6, 0, i32::from(x), i32::from(y), 0);
     }

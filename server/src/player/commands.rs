@@ -62,6 +62,7 @@ pub fn plr_cmd_stat(gs: &mut GameState, _nr: usize) {
     }
 
     // perform raises
+    let points_before = gs.characters[cn].points;
     if n < 5 {
         for _ in 0..v {
             let _ = gs.do_raise_attrib(cn, n as i32);
@@ -82,6 +83,9 @@ pub fn plr_cmd_stat(gs: &mut GameState, _nr: usize) {
         for _ in 0..v {
             let _ = gs.do_raise_skill(cn, (n - 8) as i32);
         }
+    }
+    if gs.characters[cn].points < points_before {
+        crate::quest_completion::record_points_spent(gs, cn);
     }
 
     // request character update
