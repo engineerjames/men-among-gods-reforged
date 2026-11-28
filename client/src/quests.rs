@@ -259,7 +259,7 @@ pub static QUEST_CHAINS: &[QuestChain] = &[
         name: "Spend Experience",
         min_rank: Rank::Private,
         steps: &[QuestStep {
-            description: "Spend your experience points on an attribute or skill",
+            description: "Spend your experience points (press S)",
             x: 0,
             y: 0,
             done_when: StepDone::Completed(15),
