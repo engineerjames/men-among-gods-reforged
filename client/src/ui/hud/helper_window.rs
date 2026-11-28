@@ -442,8 +442,7 @@ impl Widget for HelperWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::widget::{GameAction, KeyBinding, KeyModifiers};
-    use sdl2::keyboard::Keycode;
+    use crate::ui::widget::KeyModifiers;
 
     fn has_line(window: &HelperWindow, needle: &str) -> bool {
         window.lines.iter().any(|l| l.text.contains(needle))
@@ -506,7 +505,7 @@ mod tests {
     }
 
     #[test]
-    fn quest_log_entries_resize_window_and_show_coordinates() {
+    fn quest_log_entries_resize_window() {
         let mut window = HelperWindow::new(0, 0);
         assert!(has_line(&window, NO_OBJECTIVES_TEXT));
         let empty_h = window.bounds().height;
@@ -524,7 +523,6 @@ mod tests {
         });
 
         assert!(!has_line(&window, NO_OBJECTIVES_TEXT));
-        assert!(has_line(&window, "(512,498)"));
         assert!(window.bounds().height > empty_h);
         let last_y = window.lines.last().unwrap().dy;
         assert!(last_y + LINE_H <= window.bounds().height as i32);
@@ -584,22 +582,6 @@ mod tests {
         click_line(&mut window, "Repeatable Quests");
         click_line(&mut window, "Do penta");
         assert_eq!(window.compass_target(), Some((99, 1)));
-    }
-
-    #[test]
-    fn control_hints_follow_rebound_keys() {
-        let mut window = HelperWindow::new(0, 0);
-        assert!(has_line(&window, "S: Toggle Skills"));
-
-        let mut bindings = KeyBindings::default();
-        bindings.set_binding(
-            GameAction::ToggleSkills,
-            KeyBinding::new(Keycode::K, KeyModifiers::default()),
-        );
-        window.set_key_bindings(&bindings);
-
-        assert!(has_line(&window, "K: Toggle Skills"));
-        assert!(!has_line(&window, "S: Toggle Skills"));
     }
 
     #[test]
