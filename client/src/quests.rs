@@ -307,19 +307,22 @@ pub static QUEST_CHAINS: &[QuestChain] = &[
         min_rank: Rank::Private,
         steps: &fetch_quest(
             10,
-            ("Talk to Gordon", 0, 0),
-            ("Find the Potion of Life Gordon wants", 0, 0),
-            ("Return the Potion of Life to Gordon", 0, 0),
+            ("Talk to Gordon", 564, 443),
+            ("Brew the Potion of Life Gordon wants", 0, 0), // TODO: Revisit this quest.
+            ("Return the Potion of Life to Gordon", 564, 443),
         ),
+        // Yellow Flower: 517, 531
+        // Green Flower: 632, 550
+        // Blue Flower: 598, 451
     },
     QuestChain {
-        name: "Sense (Manfred)",
+        name: "Sense Magic (Manfred)",
         min_rank: Rank::Private,
         steps: &fetch_quest(
             11,
-            ("Talk to Manfred", 0, 0),
-            ("Find the Silver Small Ruby Ring Manfred wants", 0, 0),
-            ("Return the Silver Small Ruby Ring to Manfred", 0, 0),
+            ("Talk to Manfred", 543, 429),
+            ("Forge a Silver Small Ruby Ring", 456, 491),
+            ("Return the Silver Small Ruby Ring to Manfred", 543, 429),
         ),
     },
     QuestChain {
@@ -327,9 +330,9 @@ pub static QUEST_CHAINS: &[QuestChain] = &[
         min_rank: Rank::Private,
         steps: &fetch_quest(
             12,
-            ("Talk to Leopold", 0, 0),
-            ("Find the Ratling Fighter's Eye Leopold wants", 0, 0),
-            ("Return the Ratling Fighter's Eye to Leopold", 0, 0),
+            ("Talk to Leopold", 554, 429),
+            ("Find the Ratling Fighter's Eye Leopold wants", 481, 442),
+            ("Return the Ratling Fighter's Eye to Leopold", 554, 429),
         ),
     },
     QuestChain {
@@ -337,9 +340,13 @@ pub static QUEST_CHAINS: &[QuestChain] = &[
         min_rank: Rank::Private,
         steps: &fetch_quest(
             13,
-            ("Talk to Gunther", 0, 0),
-            ("Find the Amulet of Resistance Gunther wants", 0, 0),
-            ("Return the Amulet of Resistance to Gunther", 0, 0),
+            ("Talk to Gunther", 623, 443),
+            (
+                "Find the Amulet of Resistance in the Dungeon of Doors",
+                562,
+                430,
+            ),
+            ("Return the Amulet of Resistance to Gunther", 623, 443),
         ),
     },
 ];
