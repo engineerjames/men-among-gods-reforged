@@ -415,6 +415,45 @@ pub struct RepeatableQuest {
     pub progress: Option<fn(&CompletionSnapshot) -> String>,
 }
 
+/// Explorer-pole bits inside Underground I (ratlings), from `world_seed.wsnap`.
+const UNDERGROUND_I_POLES: &[u16] = &[45, 46, 47, 48, 49, 51, 52, 53];
+/// Explorer-pole bits inside Underground II (greenlings), from `world_seed.wsnap`.
+const UNDERGROUND_II_POLES: &[u16] = &[55, 56, 57, 58, 59, 60];
+
+/// Formats an underground area's exploration progress.
+///
+/// # Arguments
+///
+/// * `completion` - Latest server completion snapshot.
+/// * `poles` - Explorer-pole bit indices inside the area.
+/// * `kills` - First-kill class ids of the area's monsters (see
+///   `assets/journal/first_kill.md`).
+/// * `monster` - Plural monster name for the kill count.
+///
+/// # Returns
+///
+/// * e.g. `"3/8 poles, 4/9 ratlings"`.
+fn area_progress(
+    completion: &CompletionSnapshot,
+    poles: &[u16],
+    kills: std::ops::RangeInclusive<u16>,
+    monster: &str,
+) -> String {
+    let set = |bits: &[u32; 4], i: u16| (bits[usize::from(i / 32)] >> (i % 32)) & 1 != 0;
+    let poles_found = poles
+        .iter()
+        .filter(|&&i| set(&completion.explorer_point_bits, i))
+        .count();
+    let kinds = kills.clone().count();
+    let killed = kills
+        .filter(|&i| set(&completion.first_kill_bits, i))
+        .count();
+    format!(
+        "{poles_found}/{} poles, {killed}/{kinds} {monster}",
+        poles.len()
+    )
+}
+
 /// Repeatable quests shown in the helper window's collapsible section.
 pub static REPEATABLE_QUESTS: &[RepeatableQuest] = &[
     RepeatableQuest {
@@ -429,14 +468,14 @@ pub static REPEATABLE_QUESTS: &[RepeatableQuest] = &[
         min_rank: Rank::FirstSergeant,
         x: 481,
         y: 442,
-        progress: None,
+        progress: Some(|c| area_progress(c, UNDERGROUND_I_POLES, 17..=25, "ratlings")),
     },
     RepeatableQuest {
         name: "Underground II",
         min_rank: Rank::Major,
         x: 563,
         y: 542,
-        progress: None,
+        progress: Some(|c| area_progress(c, UNDERGROUND_II_POLES, 66..=74, "greenlings")),
     },
 ];
 
@@ -729,6 +768,18 @@ mod tests {
         assert!(names(0).is_empty());
         // Lance Corporal (one below Corporal) sees the pentagram quest.
         assert_eq!(names(850), ["Pentagram Quest (solved 4 times)"]);
+
+        // Underground I: poles 45 and 46, ratling classes 17 and 25 killed.
+        let underground = CompletionSnapshot {
+            explorer_point_bits: [0, (1 << 13) | (1 << 14), 0, 0],
+            first_kill_bits: [(1 << 17) | (1 << 25), 0, 0, 0],
+            ..CompletionSnapshot::default()
+        };
+        let first_sergeant = repeatable_entries(REPEATABLE_QUESTS, &underground, 233_800);
+        assert_eq!(
+            first_sergeant[1].description,
+            "Underground I (2/8 poles, 2/9 ratlings)"
+        );
 
         // Repeatables stay hidden while still in the tutorial.
         assert!(QuestLog::build(&completion, u32::MAX).repeatable.is_empty());
