@@ -94,7 +94,8 @@ pub struct WeatherState {
     needs_initial_fill: bool,
     /// Visibility multiplier (0.0 = fully hidden, 1.0 = fully visible) ramped
     /// toward 0 while the player's tile is [`mag_core::constants::MF_INDOORS`]
-    /// and back toward 1 otherwise. Only affects rendered alpha; particle
+    /// and back toward 1 otherwise. Reset to 0 when a new weather kind
+    /// starts so it fades in. Only affects rendered alpha; particle
     /// simulation and earthquake shake are unaffected.
     indoor_fade: f32,
     /// World coordinates of the player's tile at the previous update. A jump
@@ -230,6 +231,10 @@ impl WeatherState {
             self.lightning_flash = 0.0;
             self.next_lightning_at = 4.0;
             self.needs_initial_fill = true;
+            // Ramp the new effect in via the shared fade instead of popping
+            // it on at full strength. A position jump (login/teleport) in
+            // `update_auto` still snaps it.
+            self.indoor_fade = 0.0;
         }
         self.kind = new_kind;
         self.intensity = intensity;
@@ -675,7 +680,7 @@ impl WeatherState {
                 let r = (60.0 + 40.0 * phase.sin().abs()) as u8;
                 let g = (180.0 + 60.0 * (phase * 1.3).cos().abs()) as u8;
                 let b = (180.0 + 60.0 * (phase * 0.7).sin().abs()) as u8;
-                let a = ((1.0 - t) * 90.0 * self.intensity_scale) as u8;
+                let a = ((1.0 - t) * 90.0 * self.indoor_fade * self.intensity_scale) as u8;
                 canvas.set_draw_color(Color::RGBA(r, g, b, a));
                 canvas.draw_line(Point::new(0, y), Point::new(view_w, y))?;
             }
@@ -898,7 +903,7 @@ mod tests {
     fn indoor_fade_ramps_down_then_back_up() {
         let mut w = WeatherState::new();
         w.apply_packet(WeatherKind::Rain as u8, 200, 0, [0; 4], 0);
-        assert_eq!(w.indoor_fade, 1.0);
+        w.indoor_fade = 1.0;
 
         // Stepping indoors ramps the fade toward 0 over ~1 second.
         for _ in 0..30 {
@@ -911,6 +916,24 @@ mod tests {
             w.update(0.05, 800, 600, false);
         }
         assert_eq!(w.indoor_fade, 1.0, "should fully fade back in outdoors");
+    }
+
+    #[test]
+    fn new_kind_fades_in_but_intensity_change_does_not() {
+        let mut w = WeatherState::new();
+        w.update_auto(800, 600, false, Some((100, 100)));
+        w.apply_packet(WeatherKind::Rain as u8, 200, 0, [0; 4], 0);
+        assert_eq!(w.indoor_fade, 0.0, "new weather should start hidden");
+
+        w.update_auto(800, 600, false, Some((100, 100)));
+        assert!(
+            w.indoor_fade > 0.0 && w.indoor_fade < 1.0,
+            "should ramp, not snap"
+        );
+
+        w.indoor_fade = 1.0;
+        w.apply_packet(WeatherKind::Rain as u8, 100, 0, [0; 4], 0);
+        assert_eq!(w.indoor_fade, 1.0, "same-kind update must not re-fade");
     }
 
     #[test]
