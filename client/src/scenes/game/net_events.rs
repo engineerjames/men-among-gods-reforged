@@ -794,6 +794,19 @@ impl GameScene {
             return UiHandleResult::Consumed;
         }
 
+        // An active compass drag must keep receiving moves/release even over other widgets.
+        if self.compass.is_dragging()
+            && self.compass.handle_event(ui_event) == crate::ui::widget::EventResponse::Consumed
+        {
+            return UiHandleResult::Consumed;
+        }
+        if self.helper_window.is_dragging()
+            && self.helper_window.handle_event(ui_event)
+                == crate::ui::widget::EventResponse::Consumed
+        {
+            return UiHandleResult::Consumed;
+        }
+
         // --- Skill picker popup (modal — must come before skill bar) ---
         if self.skill_picker.handle_event(ui_event) == crate::ui::widget::EventResponse::Consumed {
             self.process_skill_picker_actions(app_state);
@@ -837,6 +850,16 @@ impl GameScene {
             return result;
         }
 
+        // The helper window renders above the chat box but below the HUD panels.
+        if app_state.settings.show_helper_window
+            && self.helper_window.handle_event(ui_event)
+                == crate::ui::widget::EventResponse::Consumed
+        {
+            // A click may have changed the tracked objective.
+            self.compass.set_target(self.helper_window.compass_target());
+            return UiHandleResult::Consumed;
+        }
+
         if self.chat_box.handle_event(ui_event) == crate::ui::widget::EventResponse::Consumed {
             self.process_chat_box_actions(app_state);
             return UiHandleResult::Consumed;
@@ -851,6 +874,11 @@ impl GameScene {
         // --- Dispatch to minimap toggle button / panel ---
         if self.minimap_widget.handle_event(ui_event) == crate::ui::widget::EventResponse::Consumed
         {
+            return UiHandleResult::Consumed;
+        }
+
+        // --- Dispatch to compass (drag to reposition) ---
+        if self.compass.handle_event(ui_event) == crate::ui::widget::EventResponse::Consumed {
             return UiHandleResult::Consumed;
         }
 

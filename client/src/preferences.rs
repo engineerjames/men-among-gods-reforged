@@ -62,6 +62,12 @@ pub struct CharacterSettings {
     /// Saved position of the expanded minimap window, or `None` for default.
     #[serde(default)]
     pub minimap_window_pos: Option<(i32, i32)>,
+    /// Saved top-left position of the HUD compass, or `None` for default.
+    #[serde(default)]
+    pub compass_pos: Option<(i32, i32)>,
+    /// Saved top-left position of the helper window, or `None` for default.
+    #[serde(default)]
+    pub helper_window_pos: Option<(i32, i32)>,
     /// Keyboard bindings mapping game actions to key combinations.
     #[serde(default)]
     pub key_bindings: KeyBindings,
@@ -97,6 +103,8 @@ impl Default for CharacterSettings {
             settings_panel_pos: None,
             chat_window: None,
             minimap_window_pos: None,
+            compass_pos: None,
+            helper_window_pos: None,
             key_bindings: KeyBindings::default(),
             controller_bindings: ControllerBindings::default(),
             mouse_modifier_bindings: MouseModifierBindings::default(),
@@ -109,9 +117,9 @@ impl Default for CharacterSettings {
 /// Window display mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum DisplayMode {
-    #[default]
     Windowed,
     Fullscreen,
+    #[default]
     BorderlessFullscreen,
 }
 
@@ -188,7 +196,7 @@ pub struct Settings {
     #[serde(default = "default_master_volume")]
     pub master_volume: f32,
     /// Wall-hiding toggle.
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub hide: bool,
     /// Overhead player name display toggle.
     #[serde(default = "default_true")]
@@ -205,6 +213,12 @@ pub struct Settings {
     /// Whether helper text is replaced with the cursor's logical screen position.
     #[serde(default)]
     pub show_positions: bool,
+    /// Whether the helper window (control hints + next objectives) is shown.
+    #[serde(default = "default_true")]
+    pub show_helper_window: bool,
+    /// Whether the chat box fades out after a period of inactivity.
+    #[serde(default)]
+    pub chat_auto_hide: bool,
     /// Per-character settings (skill keybinds and UI panel positions).
     #[serde(default)]
     pub character: CharacterSettings,
@@ -222,12 +236,14 @@ impl Default for Settings {
             weather_enabled: true,
             weather_intensity: 1.0,
             master_volume: default_master_volume(),
-            hide: false,
+            hide: true,
             show_names: true,
             show_proz: true,
             show_danger_glyphs: true,
             show_helper_text: true,
             show_positions: false,
+            show_helper_window: true,
+            chat_auto_hide: false,
             character: CharacterSettings::default(),
         }
     }
@@ -303,6 +319,8 @@ fn global_settings_only(settings: &Settings) -> Settings {
         show_danger_glyphs: settings.show_danger_glyphs,
         show_helper_text: settings.show_helper_text,
         show_positions: settings.show_positions,
+        show_helper_window: settings.show_helper_window,
+        chat_auto_hide: settings.chat_auto_hide,
         character: CharacterSettings::default(),
     }
 }
@@ -628,6 +646,10 @@ mod tests {
         assert_eq!(deserialized.show_helper_text, defaults.show_helper_text);
         assert_eq!(deserialized.show_positions, defaults.show_positions);
         assert_eq!(deserialized.show_danger_glyphs, defaults.show_danger_glyphs);
+        assert!(
+            !deserialized.chat_auto_hide,
+            "chat must stay visible by default"
+        );
         assert_eq!(
             deserialized.character.skill_keybinds,
             defaults.character.skill_keybinds
@@ -749,7 +771,7 @@ mod tests {
         let s = Settings::default();
         assert!(s.show_names);
         assert!(s.show_proz);
-        assert!(!s.hide);
+        assert!(s.hide);
         assert!(s.show_helper_text);
         assert!(!s.show_positions);
         assert!(s.spell_effects_enabled);

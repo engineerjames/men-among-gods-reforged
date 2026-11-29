@@ -82,6 +82,13 @@ impl GameScene {
         let (minimap_x, minimap_y) = Self::default_minimap_window_position();
         self.minimap_widget
             .set_expanded_position(minimap_x, minimap_y);
+        // Reposition only: recreating the compass would drop its quest target.
+        let default_compass =
+            crate::ui::hud::compass::Compass::new(super::COMPASS_CX, super::COMPASS_CY);
+        self.compass
+            .set_position(default_compass.bounds().x, default_compass.bounds().y);
+        self.helper_window
+            .set_position(super::HELPER_WINDOW_X, super::HELPER_WINDOW_Y);
     }
 
     /// Applies any saved per-character panel positions on top of the defaults.
@@ -119,6 +126,14 @@ impl GameScene {
         if let Some((x, y)) = settings.minimap_window_pos {
             self.minimap_widget.set_expanded_position(x, y);
         }
+        if let Some((x, y)) = settings.compass_pos {
+            let b = self.compass.bounds();
+            let (cx, cy) = clamp_to_viewport(x, y, b.width, b.height);
+            self.compass.set_position(cx, cy);
+        }
+        if let Some((x, y)) = settings.helper_window_pos {
+            self.helper_window.set_position(x, y);
+        }
     }
 
     /// Loads a persisted profile for the given character identity and applies
@@ -136,6 +151,8 @@ impl GameScene {
         // characters do not inherit another character's bindings or HUD layout.
         app_state.settings = preferences::load_settings(identity);
         self.apply_character_panel_positions(&app_state.settings.character);
+        self.helper_window
+            .set_key_bindings(&app_state.settings.character.key_bindings);
 
         log::info!(
             "Applied SDL profile state for character '{}' (id={})",
@@ -174,6 +191,9 @@ impl GameScene {
             height: chat.height,
         });
         snapshot.character.minimap_window_pos = Some(self.minimap_widget.expanded_position());
+        snapshot.character.compass_pos = Some((self.compass.bounds().x, self.compass.bounds().y));
+        snapshot.character.helper_window_pos =
+            Some((self.helper_window.bounds().x, self.helper_window.bounds().y));
 
         Some(snapshot)
     }
@@ -212,6 +232,8 @@ mod tests {
             .chat_box
             .set_window_bounds(crate::ui::widget::Bounds::new(40, 50, 500, 240));
         scene.minimap_widget.set_expanded_position(20, 30);
+        scene.compass.set_position(5, 5);
+        scene.helper_window.set_position(5, 5);
 
         let settings = CharacterSettings {
             inventory_panel_pos: Some((12, 34)),
@@ -220,6 +242,11 @@ mod tests {
 
         scene.apply_character_panel_positions(&settings);
 
+        assert_eq!(*scene.compass.bounds(), *GameScene::new().compass.bounds());
+        assert_eq!(
+            *scene.helper_window.bounds(),
+            *GameScene::new().helper_window.bounds()
+        );
         assert_eq!(
             (
                 scene.inventory_panel.bounds().x,
@@ -296,11 +323,17 @@ mod tests {
                 height: 1,
             }),
             minimap_window_pos: Some((i32::MAX, i32::MAX)),
+            compass_pos: Some((i32::MAX, i32::MAX)),
             ..CharacterSettings::default()
         };
 
         scene.apply_character_panel_positions(&settings);
 
+        let compass = *scene.compass.bounds();
+        assert_eq!(
+            (compass.x, compass.y),
+            clamp_to_viewport(i32::MAX, i32::MAX, compass.width, compass.height)
+        );
         assert_eq!(
             (
                 scene.chat_box.bounds().width,

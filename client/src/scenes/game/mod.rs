@@ -54,8 +54,9 @@ use crate::{
     constants::{TARGET_HEIGHT_INT, TARGET_WIDTH_INT},
     gfx_cache::GraphicsCache,
     network::NetworkRuntime,
-    player_state::PlayerState,
+    player_state::{CompletionSnapshot, PlayerState},
     preferences::{self, CharacterIdentity},
+    quests::QuestLog,
     scenes::scene::{Scene, SceneType},
     state::{AppState, apply_global_settings_action},
     types::mouse::{
@@ -66,6 +67,8 @@ use crate::{
         forms::cert_dialog::CertDialog,
         hud::button_bar::HudButtonBar,
         hud::chat_box::ChatBox,
+        hud::compass::Compass,
+        hud::helper_window::{HELPER_WINDOW_W, HelperWindow},
         hud::inventory_panel::InventoryPanel,
         hud::journal_panel::{JOURNAL_PANEL_H, JOURNAL_PANEL_W, JournalPanel},
         hud::look_panel::LookPanel,
@@ -461,6 +464,20 @@ const MODE_BTN_CY: i32 = crate::constants::TARGET_HEIGHT_INT as i32 - 30;
 /// Radius of the circular speed-mode button.
 const MODE_BTN_RADIUS: u32 = 18;
 
+// ---- Compass (lower-right, left of the mode button) ---- //
+
+/// X center of the compass, just left of the speed-mode button.
+const COMPASS_CX: i32 = MODE_BTN_CX - MODE_BTN_RADIUS as i32 - 28;
+/// Y center of the compass, level with the speed-mode button.
+const COMPASS_CY: i32 = MODE_BTN_CY;
+
+// ---- Helper window (right side, below the chat box) ---- //
+
+/// Default left edge of the helper window, just left of the HUD button column.
+const HELPER_WINDOW_X: i32 = HUD_BTN_CX - HUD_BUTTON_RADIUS as i32 - 8 - HELPER_WINDOW_W as i32;
+/// Default top edge of the helper window, just below the chat box.
+const HELPER_WINDOW_Y: i32 = CHATBOX_Y + CHATBOX_H as i32 + 6;
+
 // ---- Look panel (center-right) ---- //
 
 /// Width of the look panel.
@@ -640,6 +657,13 @@ pub struct GameScene {
     pub(super) settings_panel: SettingsPanel,
     pub(super) minimap_widget: MinimapWidget,
     pub(super) mode_button: ModeButton,
+    /// N/E/W/S compass (lower-right by default; draggable, position persisted).
+    pub(super) compass: Compass,
+    /// Control hints + "what to do next" window (hideable via Display Settings).
+    pub(super) helper_window: HelperWindow,
+    /// Completion snapshot and total points the quest log was last built
+    /// from; the log is rebuilt only when these change.
+    quest_log_inputs: Option<(CompletionSnapshot, i32)>,
     pub(super) look_panel: LookPanel,
     pub(super) shop_panel: ShopPanel,
     pub(super) vitality_bars: VitalityChevrons,
@@ -873,6 +897,9 @@ impl GameScene {
             ),
             minimap_widget: MinimapWidget::new(MINIMAP_BTN_CX, MINIMAP_BTN_CY, MINIMAP_BTN_RADIUS),
             mode_button: ModeButton::new(MODE_BTN_CX, MODE_BTN_CY, MODE_BTN_RADIUS),
+            compass: Compass::new(COMPASS_CX, COMPASS_CY),
+            helper_window: HelperWindow::new(HELPER_WINDOW_X, HELPER_WINDOW_Y),
+            quest_log_inputs: None,
             vitality_bars: VitalityChevrons::new(VITALITY_BARS_X, VITALITY_BARS_Y),
             spell_effect_icons: SpellEffectIcons::new(
                 positive_start_x,
@@ -1015,8 +1042,36 @@ impl GameScene {
             } else {
                 None
             },
+            compass_debug_target: self.compass.debug_target(),
             ..SettingsPanelData::from_settings(&app_state.settings)
         }
+    }
+
+    /// Rebuilds the objectives list and compass target when the player's
+    /// completion data or total points have changed.
+    ///
+    /// # Arguments
+    ///
+    /// * `ps` - Current player state.
+    fn sync_quest_log(&mut self, ps: &PlayerState) {
+        let inputs = (*ps.completion(), ps.character_info().points_tot);
+        if self.quest_log_inputs == Some(inputs) {
+            return;
+        }
+        self.quest_log_inputs = Some(inputs);
+        let log = QuestLog::build(&inputs.0, inputs.1.max(0) as u32);
+        self.helper_window.set_quest_log(&log);
+        self.compass.set_target(self.helper_window.compass_target());
+    }
+
+    /// Returns whether a text field (chat or a settings input) has keyboard
+    /// focus, in which case keyboard hotkeys must not fire.
+    ///
+    /// # Returns
+    ///
+    /// * `true` while the player is typing into any text field.
+    pub(super) fn text_entry_focused(&self) -> bool {
+        self.chat_box.is_focused() || self.settings_panel.has_text_focus()
     }
 
     /// Returns whether Ctrl-like behavior is currently active.
@@ -1233,12 +1288,17 @@ impl GameScene {
                     self.settings_panel.close();
                     self.start_network_test(app_state);
                 }
+                WidgetAction::SetCompassDebugTarget(target) => {
+                    self.compass.set_debug_target(target);
+                }
                 WidgetAction::UpdateKeyBinding { action, binding } => {
                     app_state
                         .settings
                         .character
                         .key_bindings
                         .set_binding(action, binding);
+                    self.helper_window
+                        .set_key_bindings(&app_state.settings.character.key_bindings);
                     profile_changed = true;
                 }
                 WidgetAction::UpdateControllerBinding { slot, button } => {
@@ -1714,8 +1774,19 @@ impl GameScene {
 
     /// Returns `true` when the mouse cursor is hovering over any visible UI
     /// widget, in which case helper text should be suppressed.
-    fn is_mouse_over_ui(&self) -> bool {
+    ///
+    /// # Arguments
+    ///
+    /// * `show_helper_window` - Whether the helper window is visible.
+    ///
+    /// # Returns
+    ///
+    /// * `true` when a visible widget is under the cursor.
+    fn is_mouse_over_ui(&self, show_helper_window: bool) -> bool {
         let (mx, my) = (self.mouse_x, self.mouse_y);
+        if show_helper_window && self.helper_window.bounds().contains_point(mx, my) {
+            return true;
+        }
         if self.chat_box.is_focused() && self.chat_box.bounds().contains_point(mx, my) {
             return true;
         }
@@ -1786,6 +1857,9 @@ impl GameScene {
     /// * `canvas` - SDL2 canvas.
     /// * `gfx` - Graphics/texture cache.
     /// * `ps` - Current player state.
+    /// * `show_helper_text` - Whether cursor helper text is enabled.
+    /// * `show_positions` - Whether to show raw cursor coordinates instead.
+    /// * `show_helper_window` - Whether the helper window is visible.
     ///
     /// # Returns
     ///
@@ -1797,6 +1871,7 @@ impl GameScene {
         ps: &PlayerState,
         show_helper_text: bool,
         show_positions: bool,
+        show_helper_window: bool,
     ) -> Result<(), String> {
         if !show_helper_text {
             return Ok(());
@@ -1835,7 +1910,7 @@ impl GameScene {
         {
             return self.draw_cursor_helper_text(canvas, gfx, text);
         }
-        if self.is_mouse_over_ui() {
+        if self.is_mouse_over_ui(show_helper_window) {
             return Ok(());
         }
         let Some(text) = self.resolve_helper_text(ps) else {
@@ -2345,7 +2420,7 @@ impl Scene for GameScene {
             }
         }
 
-        // --- Keyboard bindings (suppressed when chat is focused, unless modifiers are held) ---
+        // --- Keyboard bindings (suppressed while typing in a text field, unless modifiers are held) ---
         if let Event::KeyDown {
             keycode: Some(kc),
             keymod,
@@ -2354,7 +2429,7 @@ impl Scene for GameScene {
         {
             let mods = KeyModifiers::from_sdl2(*keymod);
             let has_modifier = mods.ctrl || mods.alt;
-            if (has_modifier || !self.chat_box.is_focused())
+            if (has_modifier || !self.text_entry_focused())
                 && let Some(action) = app_state
                     .settings
                     .character
@@ -2422,6 +2497,8 @@ impl Scene for GameScene {
         if let Some(scene) = self.poll_high_index_mouse_buttons(app_state) {
             return Some(scene);
         }
+        self.chat_box
+            .set_auto_hide(app_state.settings.chat_auto_hide);
         self.chat_box.update(dt);
         self.weapon_armor_panel.update(dt);
         self.skills_panel.update(dt);
@@ -2859,12 +2936,22 @@ impl Scene for GameScene {
                 gfx: gfx_cache,
                 text: text_engine,
             };
+            if app_state.settings.show_helper_window {
+                self.helper_window.render(&mut ctx)?;
+            }
             self.skills_panel.render(&mut ctx)?;
             self.inventory_panel.render(&mut ctx)?;
             self.settings_panel.render(&mut ctx)?;
             self.hud_buttons.render(&mut ctx)?;
             self.minimap_widget.render(&mut ctx)?;
             self.mode_button.render(&mut ctx)?;
+            self.sync_quest_log(ps);
+            self.compass.set_player_position(
+                ps.map()
+                    .tile_at_xy(TILEX / 2, TILEY / 2)
+                    .map(|t| (t.x, t.y)),
+            );
+            self.compass.render(&mut ctx)?;
             self.skill_bar.render(&mut ctx)?;
             self.weapon_armor_panel.render(&mut ctx)?;
             self.rank_progress_line.render(&mut ctx)?;
@@ -2947,6 +3034,7 @@ impl Scene for GameScene {
                 ps,
                 app_state.settings.show_helper_text,
                 app_state.settings.show_positions,
+                app_state.settings.show_helper_window,
             )?;
         }
         self.perf_profiler.end_sample(PerfLabel::DrawHelperText);

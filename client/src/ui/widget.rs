@@ -345,6 +345,8 @@ pub enum WidgetAction {
     SetHideWalls(bool),
     /// Change the master volume (0.0 = muted, 1.0 = full).
     SetMasterVolume(f32),
+    /// Toggle background music globally.
+    SetMusicEnabled(bool),
     /// Change the display mode (windowed, fullscreen, borderless).
     SetDisplayMode(DisplayMode),
     /// Toggle pixel-perfect (integer-only) scaling.
@@ -355,6 +357,12 @@ pub enum WidgetAction {
     SetShowHelperText(bool),
     /// Toggle rendering the cursor's logical screen coordinates as helper text.
     SetShowPositions(bool),
+    /// Toggle the helper window (control hints + next objectives).
+    SetShowHelperWindow(bool),
+    /// Set (`Some`) or clear (`None`) the compass debug override target.
+    SetCompassDebugTarget(Option<(u16, u16)>),
+    /// Toggle fading the chat box out after a period of inactivity.
+    SetChatAutoHide(bool),
     /// Enable or disable grave auto-looting for the active character.
     SetAutolootEnabled(bool),
     /// Replace the active character's grave auto-loot category configuration.

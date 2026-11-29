@@ -11,6 +11,7 @@ use sdl2::pixels::Color;
 use sdl2::render::BlendMode;
 
 use mag_core::autoloot::AutolootConfig;
+use mag_core::constants::{SERVER_MAPX, SERVER_MAPY};
 
 use crate::font_cache;
 use crate::preferences::{DisplayMode, Settings};
@@ -28,6 +29,7 @@ use crate::ui::widgets::checkbox::Checkbox;
 use crate::ui::widgets::dropdown::Dropdown;
 use crate::ui::widgets::label::Label;
 use crate::ui::widgets::slider::Slider;
+use crate::ui::widgets::text_input::TextInput;
 use crate::ui::widgets::title_bar::{TITLE_BAR_H, TitleBar, clamp_to_viewport};
 
 use super::autoloot_settings_panel::{AL_PANEL_H, AutolootSettingsSubPanel};
@@ -53,16 +55,18 @@ const Y_CONTROLLER_BTN: i32 = Y_CONTROLS_BTN + BTN_H as i32 + 6;
 const Y_MOUSE_BTN: i32 = Y_CONTROLLER_BTN + BTN_H as i32 + 6;
 const Y_AUTOLOOT_BTN: i32 = Y_MOUSE_BTN + BTN_H as i32 + 6;
 const Y_VOLUME: i32 = Y_AUTOLOOT_BTN + BTN_H as i32 + 10;
-const Y_SEPARATOR: i32 = Y_VOLUME + ROW_H + 8;
+const Y_MUSIC: i32 = Y_VOLUME + ROW_H + 4;
+const Y_SEPARATOR: i32 = Y_MUSIC + ROW_H + 8;
 const Y_SESSION_BTNS: i32 = Y_SEPARATOR + 10;
 const Y_RETURN_BTN: i32 = Y_SESSION_BTNS + BTN_H as i32 + 6;
 
 /// Total panel height needed to fit all main-panel controls.
 pub const SETTINGS_PANEL_H: u32 = (Y_RETURN_BTN + BTN_H as i32 + 8) as u32;
 
-// Pre-game layout: Display button, volume slider, Close button.
+// Pre-game layout: Display button, volume slider, music checkbox, Close button.
 const PG_Y_VOLUME: i32 = Y_DIAG_BTN + 4;
-const PG_Y_CLOSE: i32 = PG_Y_VOLUME + ROW_H + 10;
+const PG_Y_MUSIC: i32 = PG_Y_VOLUME + ROW_H + 4;
+const PG_Y_CLOSE: i32 = PG_Y_MUSIC + ROW_H + 10;
 
 /// Panel height of the reduced pre-game settings panel.
 pub const PREGAME_SETTINGS_PANEL_H: u32 = (PG_Y_CLOSE + BTN_H as i32 + 8) as u32;
@@ -81,7 +85,9 @@ const DS_Y_HEALTH: i32 = DS_Y_NAMES + DS_ROW_H;
 const DS_Y_DANGER: i32 = DS_Y_HEALTH + DS_ROW_H;
 const DS_Y_HELPER_TEXT: i32 = DS_Y_DANGER + DS_ROW_H;
 const DS_Y_WALLS: i32 = DS_Y_HELPER_TEXT + DS_ROW_H;
-const DS_Y_SEP: i32 = DS_Y_WALLS + DS_ROW_H + 4;
+const DS_Y_CHAT_AUTO_HIDE: i32 = DS_Y_WALLS + DS_ROW_H;
+const DS_Y_HELPER_WINDOW: i32 = DS_Y_CHAT_AUTO_HIDE + DS_ROW_H;
+const DS_Y_SEP: i32 = DS_Y_HELPER_WINDOW + DS_ROW_H + 4;
 const DS_Y_DISPLAY_MODE: i32 = DS_Y_SEP + 8;
 const DS_Y_PIXEL_PERFECT: i32 = DS_Y_DISPLAY_MODE + 20;
 const DS_Y_VSYNC: i32 = DS_Y_PIXEL_PERFECT + DS_ROW_H;
@@ -99,7 +105,11 @@ const DG_Y_PROFILER_BTN: i32 = DG_Y_PING + ROW_H + 6;
 const DG_Y_LOGDIR_BTN: i32 = DG_Y_PROFILER_BTN + BTN_H as i32 + 6;
 const DG_Y_SEND_LOGS_BTN: i32 = DG_Y_LOGDIR_BTN + BTN_H as i32 + 6;
 const DG_Y_NETWORK_TEST_BTN: i32 = DG_Y_SEND_LOGS_BTN + BTN_H as i32 + 6;
-const DG_PANEL_H: u32 = (DG_Y_NETWORK_TEST_BTN + BTN_H as i32 + 10 + BTN_H as i32 + 8) as u32;
+const DG_Y_COMPASS_CHK: i32 = DG_Y_NETWORK_TEST_BTN + BTN_H as i32 + 8;
+const DG_Y_COMPASS_XY: i32 = DG_Y_COMPASS_CHK + ROW_H + 4;
+/// Gap between the compass override X and Y inputs.
+const DG_COMPASS_INPUT_GAP: u32 = 6;
+const DG_PANEL_H: u32 = (DG_Y_COMPASS_XY + BTN_H as i32 + 10 + BTN_H as i32 + 8) as u32;
 
 // ---------------------------------------------------------------------------
 // Layout constants — Controls sub-panel
@@ -264,7 +274,7 @@ pub(super) fn draw_sub_panel_frame(
 /// Sub-panel for display/visual settings.
 ///
 /// Contains visual toggles (shadows, spell effects, names, health, helper
-/// text, hide walls) and display controls (mode, pixel-perfect scaling,
+/// text, hide walls, chat auto-hide) and display controls (mode, pixel-perfect scaling,
 /// VSync).
 struct DisplaySettingsSubPanel {
     bounds: Bounds,
@@ -277,6 +287,8 @@ struct DisplaySettingsSubPanel {
     chk_show_danger: Checkbox,
     chk_helper_text: Checkbox,
     chk_hide_walls: Checkbox,
+    chk_chat_auto_hide: Checkbox,
+    chk_helper_window: Checkbox,
     drp_display_mode: Dropdown,
     chk_pixel_perfect: Checkbox,
     chk_vsync: Checkbox,
@@ -288,8 +300,9 @@ struct DisplaySettingsSubPanel {
     /// via controller navigation.
     weather_adjusting: bool,
     /// Controller focus index. 0=Shadows, 1=SpellEffects, 2=ShowNames,
-    /// 3=ShowHealth, 4=Danger, 5=HelperText, 6=HideWalls, 7=DisplayMode,
-    /// 8=PixelPerfect, 9=VSync, 10=Weather, 11=WeatherIntensity, 12=Close.
+    /// 3=ShowHealth, 4=Danger, 5=HelperText, 6=HideWalls, 7=ChatAutoHide,
+    /// 8=HelperWindow, 9=DisplayMode, 10=PixelPerfect, 11=VSync, 12=Weather,
+    /// 13=WeatherIntensity, 14=Close.
     controller_focused: Option<usize>,
 }
 
@@ -348,6 +361,16 @@ impl DisplaySettingsSubPanel {
                 "Hide Walls",
                 0,
             ),
+            chk_chat_auto_hide: Checkbox::new(
+                Bounds::new(x, origin_y + DS_Y_CHAT_AUTO_HIDE, w, DS_ROW_H as u32),
+                "Auto-Hide Chat",
+                0,
+            ),
+            chk_helper_window: Checkbox::new(
+                Bounds::new(x, origin_y + DS_Y_HELPER_WINDOW, w, DS_ROW_H as u32),
+                "Show Helper Window",
+                0,
+            ),
             drp_display_mode: Dropdown::new(
                 Bounds::new(x, origin_y + DS_Y_DISPLAY_MODE, w, 16),
                 DisplayMode::ALL.iter().map(|m| m.to_string()).collect(),
@@ -387,7 +410,7 @@ impl DisplaySettingsSubPanel {
     }
 
     /// Number of focusable elements in the display sub-panel.
-    const FOCUSABLE_COUNT: usize = 13;
+    const FOCUSABLE_COUNT: usize = 15;
 
     /// Applies controller focus highlighting.
     fn apply_controller_focus(&mut self) {
@@ -399,14 +422,16 @@ impl DisplaySettingsSubPanel {
         self.chk_show_danger.set_hovered(f == Some(4));
         self.chk_helper_text.set_hovered(f == Some(5));
         self.chk_hide_walls.set_hovered(f == Some(6));
-        self.drp_display_mode.set_hovered(f == Some(7));
-        self.chk_pixel_perfect.set_hovered(f == Some(8));
-        self.chk_vsync.set_hovered(f == Some(9));
-        self.chk_weather.set_hovered(f == Some(10));
-        self.sld_weather_intensity.set_hovered(f == Some(11));
+        self.chk_chat_auto_hide.set_hovered(f == Some(7));
+        self.chk_helper_window.set_hovered(f == Some(8));
+        self.drp_display_mode.set_hovered(f == Some(9));
+        self.chk_pixel_perfect.set_hovered(f == Some(10));
+        self.chk_vsync.set_hovered(f == Some(11));
+        self.chk_weather.set_hovered(f == Some(12));
+        self.sld_weather_intensity.set_hovered(f == Some(13));
         self.sld_weather_intensity
-            .set_active(f == Some(11) && self.weather_adjusting);
-        self.btn_close.set_hovered(f == Some(12));
+            .set_active(f == Some(13) && self.weather_adjusting);
+        self.btn_close.set_hovered(f == Some(14));
     }
 
     /// Loads widget values from the data snapshot.
@@ -423,6 +448,8 @@ impl DisplaySettingsSubPanel {
         self.chk_show_danger.set_checked(data.show_danger_glyphs);
         self.chk_helper_text.set_checked(data.show_helper_text);
         self.chk_hide_walls.set_checked(data.hide_walls);
+        self.chk_chat_auto_hide.set_checked(data.chat_auto_hide);
+        self.chk_helper_window.set_checked(data.show_helper_window);
         self.chk_pixel_perfect
             .set_checked(data.pixel_perfect_scaling);
         self.chk_vsync.set_checked(data.vsync_enabled);
@@ -465,6 +492,16 @@ impl DisplaySettingsSubPanel {
         if self.chk_hide_walls.was_toggled() {
             self.pending_actions
                 .push(WidgetAction::SetHideWalls(self.chk_hide_walls.is_checked()));
+        }
+        if self.chk_chat_auto_hide.was_toggled() {
+            self.pending_actions.push(WidgetAction::SetChatAutoHide(
+                self.chk_chat_auto_hide.is_checked(),
+            ));
+        }
+        if self.chk_helper_window.was_toggled() {
+            self.pending_actions.push(WidgetAction::SetShowHelperWindow(
+                self.chk_helper_window.is_checked(),
+            ));
         }
         if self.chk_helper_text.was_toggled() {
             self.pending_actions.push(WidgetAction::SetShowHelperText(
@@ -511,6 +548,8 @@ impl DisplaySettingsSubPanel {
         shift(&mut self.chk_show_danger, dx, dy);
         shift(&mut self.chk_helper_text, dx, dy);
         shift(&mut self.chk_hide_walls, dx, dy);
+        shift(&mut self.chk_chat_auto_hide, dx, dy);
+        shift(&mut self.chk_helper_window, dx, dy);
         shift(&mut self.drp_display_mode, dx, dy);
         shift(&mut self.chk_pixel_perfect, dx, dy);
         shift(&mut self.chk_vsync, dx, dy);
@@ -610,6 +649,17 @@ impl DisplaySettingsSubPanel {
                         self.pending_actions.push(WidgetAction::SetHideWalls(v));
                     }
                     Some(7) => {
+                        let v = !self.chk_chat_auto_hide.is_checked();
+                        self.chk_chat_auto_hide.set_checked(v);
+                        self.pending_actions.push(WidgetAction::SetChatAutoHide(v));
+                    }
+                    Some(8) => {
+                        let v = !self.chk_helper_window.is_checked();
+                        self.chk_helper_window.set_checked(v);
+                        self.pending_actions
+                            .push(WidgetAction::SetShowHelperWindow(v));
+                    }
+                    Some(9) => {
                         // Cycle display mode dropdown.
                         let next =
                             (self.drp_display_mode.selected_index() + 1) % DisplayMode::ALL.len();
@@ -617,30 +667,30 @@ impl DisplaySettingsSubPanel {
                         self.pending_actions
                             .push(WidgetAction::SetDisplayMode(DisplayMode::ALL[next]));
                     }
-                    Some(8) => {
+                    Some(10) => {
                         let v = !self.chk_pixel_perfect.is_checked();
                         self.chk_pixel_perfect.set_checked(v);
                         self.pending_actions
                             .push(WidgetAction::SetPixelPerfectScaling(v));
                     }
-                    Some(9) => {
+                    Some(11) => {
                         let v = !self.chk_vsync.is_checked();
                         self.chk_vsync.set_checked(v);
                         self.pending_actions.push(WidgetAction::SetVSync(v));
                     }
-                    Some(10) => {
+                    Some(12) => {
                         let v = !self.chk_weather.is_checked();
                         self.chk_weather.set_checked(v);
                         self.sld_weather_intensity.set_enabled(v);
                         self.pending_actions.push(WidgetAction::SetWeather(v));
                     }
-                    Some(11) => {
+                    Some(13) => {
                         // Enter weather-intensity adjust mode if enabled.
                         if self.sld_weather_intensity.is_enabled() {
                             self.weather_adjusting = true;
                         }
                     }
-                    Some(12) => {
+                    Some(14) => {
                         self.visible = false;
                         self.controller_focused = None;
                     }
@@ -689,6 +739,8 @@ impl DisplaySettingsSubPanel {
             self.chk_show_danger.handle_event(event),
             self.chk_helper_text.handle_event(event),
             self.chk_hide_walls.handle_event(event),
+            self.chk_chat_auto_hide.handle_event(event),
+            self.chk_helper_window.handle_event(event),
             if !self.drp_display_mode.is_expanded() {
                 self.drp_display_mode.handle_event(event)
             } else {
@@ -733,6 +785,8 @@ impl DisplaySettingsSubPanel {
         self.chk_show_danger.render(ctx)?;
         self.chk_helper_text.render(ctx)?;
         self.chk_hide_walls.render(ctx)?;
+        self.chk_chat_auto_hide.render(ctx)?;
+        self.chk_helper_window.render(ctx)?;
         self.chk_pixel_perfect.render(ctx)?;
         self.chk_vsync.render(ctx)?;
         self.chk_weather.render(ctx)?;
@@ -757,7 +811,8 @@ impl DisplaySettingsSubPanel {
 /// Sub-panel for diagnostic tools.
 ///
 /// Contains the "Show Pixel Positions" toggle (moved from Visual), ping
-/// readout, profiler button, and log directory button.
+/// readout, profiler button, log directory button, and the compass debug
+/// target override (checkbox + X/Y inputs).
 struct DiagnosticsSubPanel {
     bounds: Bounds,
     visible: bool,
@@ -768,10 +823,13 @@ struct DiagnosticsSubPanel {
     btn_log_dir: RectButton,
     btn_send_logs: RectButton,
     btn_network_test: RectButton,
+    chk_compass_override: Checkbox,
+    inp_compass_x: TextInput,
+    inp_compass_y: TextInput,
     btn_close: RectButton,
     pending_actions: Vec<WidgetAction>,
     /// Controller focus index. 0=ShowPositions, 1=Profiler, 2=LogDir,
-    /// 3=SendLogs, 4=NetworkTest, 5=Close.
+    /// 3=SendLogs, 4=NetworkTest, 5=CompassOverride, 6=Close.
     controller_focused: Option<usize>,
 }
 
@@ -791,6 +849,18 @@ impl DiagnosticsSubPanel {
         let x = origin_x + H_INSET;
         let w = CONTROL_W.min(width.saturating_sub(H_INSET as u32 * 2));
         let close_y = origin_y + DG_PANEL_H as i32 - BTN_H as i32 - 8;
+        let input_w = (w - DG_COMPASS_INPUT_GAP) / 2;
+        let compass_input = |ix: i32, placeholder: &str| {
+            TextInput::new(
+                Bounds::new(ix, origin_y + DG_Y_COMPASS_XY, input_w, BTN_H),
+                placeholder,
+                0,
+                4,
+                false,
+                Color::RGBA(100, 100, 140, 200),
+                Color::RGBA(180, 180, 255, 255),
+            )
+        };
         Self {
             bounds: Bounds::new(origin_x, origin_y, width, DG_PANEL_H),
             visible: false,
@@ -825,6 +895,13 @@ impl DiagnosticsSubPanel {
             )
             .with_label("Network Test", 0)
             .with_border(btn_border()),
+            chk_compass_override: Checkbox::new(
+                Bounds::new(x, origin_y + DG_Y_COMPASS_CHK, w, ROW_H as u32),
+                "Override Compass Target (X, Y)",
+                0,
+            ),
+            inp_compass_x: compass_input(x, "X"),
+            inp_compass_y: compass_input(x + (input_w + DG_COMPASS_INPUT_GAP) as i32, "Y"),
             btn_close: RectButton::new(Bounds::new(x, close_y, w, BTN_H), btn_bg())
                 .with_label("Close", 0)
                 .with_border(btn_border()),
@@ -834,7 +911,7 @@ impl DiagnosticsSubPanel {
     }
 
     /// Number of focusable elements.
-    const FOCUSABLE_COUNT: usize = 6;
+    const FOCUSABLE_COUNT: usize = 7;
 
     /// Applies controller focus highlighting.
     fn apply_controller_focus(&mut self) {
@@ -844,7 +921,46 @@ impl DiagnosticsSubPanel {
         self.btn_log_dir.set_hovered(f == Some(2));
         self.btn_send_logs.set_hovered(f == Some(3));
         self.btn_network_test.set_hovered(f == Some(4));
-        self.btn_close.set_hovered(f == Some(5));
+        self.chk_compass_override.set_hovered(f == Some(5));
+        self.btn_close.set_hovered(f == Some(6));
+    }
+
+    /// Returns whether one of the compass override inputs has keyboard focus.
+    fn has_text_focus(&self) -> bool {
+        self.visible && (self.inp_compass_x.is_focused() || self.inp_compass_y.is_focused())
+    }
+
+    /// Emits the compass override for a toggle of the override checkbox.
+    ///
+    /// Enabling with invalid coordinates is refused (the box is unchecked
+    /// again); disabling clears the override so the normal target returns.
+    fn on_compass_override_toggled(&mut self) {
+        let target = if self.chk_compass_override.is_checked() {
+            let parsed =
+                parse_compass_target(self.inp_compass_x.value(), self.inp_compass_y.value());
+            if parsed.is_none() {
+                self.chk_compass_override.set_checked(false);
+            }
+            parsed
+        } else {
+            None
+        };
+        self.pending_actions
+            .push(WidgetAction::SetCompassDebugTarget(target));
+    }
+
+    /// Re-applies the override after an X/Y edit, if enabled and valid.
+    ///
+    /// Invalid intermediate input (e.g. an emptied field) keeps the last
+    /// applied override rather than switching it off mid-edit.
+    fn on_compass_input_changed(&mut self) {
+        if self.chk_compass_override.is_checked()
+            && let Some(target) =
+                parse_compass_target(self.inp_compass_x.value(), self.inp_compass_y.value())
+        {
+            self.pending_actions
+                .push(WidgetAction::SetCompassDebugTarget(Some(target)));
+        }
     }
 
     /// Loads widget values from the data snapshot.
@@ -855,6 +971,16 @@ impl DiagnosticsSubPanel {
     fn sync_state(&mut self, data: &SettingsPanelData) {
         self.chk_show_positions.set_checked(data.show_positions);
         self.update_ping(data.last_rtt_ms);
+        self.chk_compass_override
+            .set_checked(data.compass_debug_target.is_some());
+        // Keep the last typed values when no override is active so it can be
+        // re-enabled quickly.
+        if let Some((x, y)) = data.compass_debug_target {
+            self.inp_compass_x.set_value(&x.to_string());
+            self.inp_compass_y.set_value(&y.to_string());
+        }
+        self.inp_compass_x.set_focused(false);
+        self.inp_compass_y.set_focused(false);
     }
 
     /// Updates the ping readout label.
@@ -882,6 +1008,9 @@ impl DiagnosticsSubPanel {
         shift(&mut self.btn_log_dir, dx, dy);
         shift(&mut self.btn_send_logs, dx, dy);
         shift(&mut self.btn_network_test, dx, dy);
+        shift(&mut self.chk_compass_override, dx, dy);
+        shift(&mut self.inp_compass_x, dx, dy);
+        shift(&mut self.inp_compass_y, dx, dy);
         shift(&mut self.btn_close, dx, dy);
     }
 
@@ -951,6 +1080,11 @@ impl DiagnosticsSubPanel {
                         self.controller_focused = None;
                     }
                     Some(5) => {
+                        let v = !self.chk_compass_override.is_checked();
+                        self.chk_compass_override.set_checked(v);
+                        self.on_compass_override_toggled();
+                    }
+                    Some(6) => {
                         self.visible = false;
                         self.controller_focused = None;
                     }
@@ -972,6 +1106,22 @@ impl DiagnosticsSubPanel {
 
         if self.btn_close.handle_event(event) == EventResponse::Consumed {
             self.visible = false;
+            return EventResponse::Consumed;
+        }
+
+        // Both inputs see every event so clicking one unfocuses the other.
+        let x_resp = self.inp_compass_x.handle_event(event);
+        let y_resp = self.inp_compass_y.handle_event(event);
+        if self.inp_compass_x.was_changed() | self.inp_compass_y.was_changed() {
+            self.on_compass_input_changed();
+        }
+        if x_resp == EventResponse::Consumed || y_resp == EventResponse::Consumed {
+            return EventResponse::Consumed;
+        }
+        if self.chk_compass_override.handle_event(event) == EventResponse::Consumed {
+            if self.chk_compass_override.was_toggled() {
+                self.on_compass_override_toggled();
+            }
             return EventResponse::Consumed;
         }
 
@@ -1024,6 +1174,9 @@ impl DiagnosticsSubPanel {
         self.btn_log_dir.render(ctx)?;
         self.btn_send_logs.render(ctx)?;
         self.btn_network_test.render(ctx)?;
+        self.chk_compass_override.render(ctx)?;
+        self.inp_compass_x.render(ctx)?;
+        self.inp_compass_y.render(ctx)?;
         self.btn_close.render(ctx)?;
 
         Ok(())
@@ -1033,6 +1186,22 @@ impl DiagnosticsSubPanel {
     fn take_actions(&mut self) -> Vec<WidgetAction> {
         std::mem::take(&mut self.pending_actions)
     }
+}
+
+/// Parses compass override X/Y input text into an on-map world tile.
+///
+/// # Arguments
+///
+/// * `x` - X input text.
+/// * `y` - Y input text.
+///
+/// # Returns
+///
+/// * `Some((x, y))` when both parse as integers inside the server map,
+///   otherwise `None`.
+fn parse_compass_target(x: &str, y: &str) -> Option<(u16, u16)> {
+    let parse = |s: &str, max: i32| s.trim().parse::<u16>().ok().filter(|&v| i32::from(v) < max);
+    Some((parse(x, SERVER_MAPX)?, parse(y, SERVER_MAPY)?))
 }
 
 // ===========================================================================
@@ -2129,12 +2298,18 @@ pub struct SettingsPanelData {
     pub show_danger_glyphs: bool,
     /// Whether walls are hidden.
     pub hide_walls: bool,
+    /// Whether the chat box fades out after a period of inactivity.
+    pub chat_auto_hide: bool,
     /// Whether context-sensitive helper text is shown near the cursor.
     pub show_helper_text: bool,
     /// Whether helper text is replaced with the cursor's logical screen position.
     pub show_positions: bool,
+    /// Whether the helper window (control hints + next objectives) is shown.
+    pub show_helper_window: bool,
     /// Master volume (0.0–1.0).
     pub master_volume: f32,
+    /// Whether background music is enabled.
+    pub music_enabled: bool,
     /// Current display mode.
     pub display_mode: DisplayMode,
     /// Whether pixel-perfect (integer) scaling is active.
@@ -2157,6 +2332,8 @@ pub struct SettingsPanelData {
     pub autoloot_enabled: bool,
     /// Grave auto-loot category configuration for the active character.
     pub autoloot: AutolootConfig,
+    /// Active compass debug override target, if any.
+    pub compass_debug_target: Option<(u16, u16)>,
 }
 
 impl SettingsPanelData {
@@ -2180,9 +2357,12 @@ impl SettingsPanelData {
             show_health_pct: settings.show_proz,
             show_danger_glyphs: settings.show_danger_glyphs,
             hide_walls: settings.hide,
+            chat_auto_hide: settings.chat_auto_hide,
             show_helper_text: settings.show_helper_text,
             show_positions: settings.show_positions,
+            show_helper_window: settings.show_helper_window,
             master_volume: settings.master_volume,
+            music_enabled: settings.music_enabled,
             display_mode: settings.display_mode,
             pixel_perfect_scaling: settings.pixel_perfect_scaling,
             vsync_enabled: settings.vsync_enabled,
@@ -2194,6 +2374,7 @@ impl SettingsPanelData {
             mouse_modifier_bindings: settings.character.mouse_modifier_bindings.clone(),
             autoloot_enabled: settings.character.auto_loot_graves,
             autoloot: settings.character.autoloot,
+            compass_debug_target: None,
         }
     }
 }
@@ -2226,8 +2407,9 @@ pub struct SettingsPanel {
     btn_mouse: RectButton,
     btn_autoloot: RectButton,
 
-    // --- Inline volume ---
+    // --- Inline volume / music ---
     sld_volume: Slider,
+    chk_music: Checkbox,
 
     // --- Session buttons ---
     btn_disconnect: RectButton,
@@ -2247,7 +2429,8 @@ pub struct SettingsPanel {
 
     /// Controller focus index into the focusable elements list, if any.
     /// Order: 0=Display, 1=Diagnostics, 2=Controls, 3=Controller,
-    ///        4=Mouse, 5=Autoloot, 6=Volume, 7=Disconnect, 8=Quit, 9=Return.
+    ///        4=Mouse, 5=Autoloot, 6=Volume, 7=Disconnect, 8=Quit, 9=Return,
+    ///        10=Music.
     controller_focused: Option<usize>,
     /// `true` when the controller is actively adjusting the volume slider
     /// (entered via NavConfirm on index 6, exited via NavConfirm or NavBack).
@@ -2341,6 +2524,11 @@ impl SettingsPanel {
                 1.0,
                 0,
             ),
+            chk_music: Checkbox::new(
+                Bounds::new(x, bounds.y + Y_MUSIC, w, ROW_H as u32),
+                "Enable Music",
+                0,
+            ),
 
             btn_disconnect: RectButton::new(
                 Bounds::new(x, bounds.y + Y_SESSION_BTNS, half_w, BTN_H),
@@ -2385,7 +2573,7 @@ impl SettingsPanel {
         }
     }
 
-    /// Creates the reduced pre-game settings panel (Display, Volume, Close)
+    /// Creates the reduced pre-game settings panel (Display, Volume, Music, Close)
     /// used before a character is in the world.
     ///
     /// # Arguments
@@ -2402,6 +2590,7 @@ impl SettingsPanel {
         let mut panel = Self::new(Bounds::new(x, y, width, PREGAME_SETTINGS_PANEL_H), bg_color);
         panel.pregame = true;
         panel.sld_volume.set_position(x + H_INSET, y + PG_Y_VOLUME);
+        panel.chk_music.set_position(x + H_INSET, y + PG_Y_MUSIC);
         panel.btn_return.set_position(x + H_INSET, y + PG_Y_CLOSE);
         panel.btn_return.set_label("Close");
         panel
@@ -2441,6 +2630,18 @@ impl SettingsPanel {
         self.visible
     }
 
+    /// Returns whether a settings text input currently has keyboard focus.
+    ///
+    /// # Returns
+    ///
+    /// * `true` while the user is typing into a visible settings field, in
+    ///   which case keyboard hotkeys must not fire.
+    pub fn has_text_focus(&self) -> bool {
+        self.visible
+            && self.active_sub_panel == Some(SettingsSubPanel::Diagnostics)
+            && self.sub_diagnostics.has_text_focus()
+    }
+
     /// Loads all control values from the given data snapshot.
     ///
     /// Call this when the panel becomes visible so controls reflect the
@@ -2451,6 +2652,7 @@ impl SettingsPanel {
     /// * `data` - Snapshot of current settings values.
     pub fn sync_state(&mut self, data: &SettingsPanelData) {
         self.sld_volume.set_value(data.master_volume);
+        self.chk_music.set_checked(data.music_enabled);
         self.sub_display.sync_state(data);
         self.sub_diagnostics.sync_state(data);
         self.sub_controls.sync_state(data);
@@ -2576,9 +2778,10 @@ impl SettingsPanel {
     }
 
     /// Controller focus order for the full in-game panel.
-    const MAIN_FOCUS_ORDER: [usize; 10] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
-    /// Controller focus order for the pre-game panel (Display, Volume, Close).
-    const PREGAME_FOCUS_ORDER: [usize; 3] = [0, 6, 9];
+    const MAIN_FOCUS_ORDER: [usize; 11] = [0, 1, 2, 3, 4, 5, 6, 10, 7, 8, 9];
+    /// Controller focus order for the pre-game panel (Display, Volume, Music,
+    /// Close).
+    const PREGAME_FOCUS_ORDER: [usize; 4] = [0, 6, 10, 9];
 
     /// Returns the focus index one step forward or backward in the active
     /// focus order.
@@ -2620,6 +2823,7 @@ impl SettingsPanel {
         self.btn_autoloot.set_hovered(f == Some(5));
         self.sld_volume.set_hovered(f == Some(6));
         self.sld_volume.set_active(self.volume_adjusting);
+        self.chk_music.set_hovered(f == Some(10));
         self.btn_disconnect.set_hovered(f == Some(7));
         self.btn_quit.set_hovered(f == Some(8));
         self.btn_return.set_hovered(f == Some(9));
@@ -2633,11 +2837,15 @@ impl SettingsPanel {
         }
     }
 
-    /// Collects `WidgetAction`s from the volume slider.
+    /// Collects `WidgetAction`s from the volume slider and music checkbox.
     fn collect_main_actions(&mut self) {
         if self.sld_volume.was_changed() {
             self.pending_actions
                 .push(WidgetAction::SetMasterVolume(self.sld_volume.value()));
+        }
+        if self.chk_music.was_toggled() {
+            self.pending_actions
+                .push(WidgetAction::SetMusicEnabled(self.chk_music.is_checked()));
         }
     }
 
@@ -2675,6 +2883,7 @@ impl Widget for SettingsPanel {
         shift(&mut self.btn_mouse, dx, dy);
         shift(&mut self.btn_autoloot, dx, dy);
         shift(&mut self.sld_volume, dx, dy);
+        shift(&mut self.chk_music, dx, dy);
         shift(&mut self.btn_disconnect, dx, dy);
         shift(&mut self.btn_quit, dx, dy);
         shift(&mut self.btn_return, dx, dy);
@@ -2809,6 +3018,11 @@ impl Widget for SettingsPanel {
                         self.pending_actions
                             .push(WidgetAction::TogglePanel(HudPanel::Settings));
                     }
+                    Some(10) => {
+                        let v = !self.chk_music.is_checked();
+                        self.chk_music.set_checked(v);
+                        self.pending_actions.push(WidgetAction::SetMusicEnabled(v));
+                    }
                     _ => {}
                 }
                 return EventResponse::Consumed;
@@ -2905,6 +3119,10 @@ impl Widget for SettingsPanel {
             self.collect_main_actions();
             return EventResponse::Consumed;
         }
+        if self.chk_music.handle_event(event) == EventResponse::Consumed {
+            self.collect_main_actions();
+            return EventResponse::Consumed;
+        }
 
         // 6. Session buttons (beneath sub-panel overlay).
         if !self.pregame {
@@ -2971,8 +3189,9 @@ impl Widget for SettingsPanel {
             self.btn_autoloot.render(ctx)?;
         }
 
-        // Volume slider
+        // Volume slider and music toggle
         self.sld_volume.render(ctx)?;
+        self.chk_music.render(ctx)?;
 
         if !self.pregame {
             // Separator line above session buttons
@@ -3042,9 +3261,12 @@ mod tests {
             show_health_pct: true,
             show_danger_glyphs: true,
             hide_walls: false,
+            chat_auto_hide: true,
             show_helper_text: true,
             show_positions: true,
+            show_helper_window: true,
             master_volume: 0.75,
+            music_enabled: true,
             display_mode: DisplayMode::Fullscreen,
             pixel_perfect_scaling: true,
             vsync_enabled: false,
@@ -3056,6 +3278,7 @@ mod tests {
             mouse_modifier_bindings: MouseModifierBindings::default(),
             autoloot_enabled: true,
             autoloot: AutolootConfig::default(),
+            compass_debug_target: None,
         }
     }
 
@@ -3129,6 +3352,7 @@ mod tests {
         assert!(panel.sub_display.chk_show_names.is_checked());
         assert!(panel.sub_display.chk_show_health.is_checked());
         assert!(!panel.sub_display.chk_hide_walls.is_checked());
+        assert!(panel.sub_display.chk_chat_auto_hide.is_checked());
         assert!(panel.sub_display.chk_helper_text.is_checked());
         assert_eq!(panel.sub_display.drp_display_mode.selected_index(), 1);
         assert!(panel.sub_display.chk_pixel_perfect.is_checked());
@@ -3150,7 +3374,17 @@ mod tests {
                 panel.controller_focused.unwrap()
             })
             .collect();
-        assert_eq!(order, vec![0, 6, 9, 0]);
+        assert_eq!(order, vec![0, 6, 10, 9]);
+
+        // Music checkbox emits a global toggle.
+        let music = *panel.chk_music.bounds();
+        panel.handle_event(&left_click(music.x + 2, music.y + 2));
+        assert!(
+            panel
+                .take_actions()
+                .iter()
+                .any(|a| matches!(a, WidgetAction::SetMusicEnabled(true)))
+        );
 
         // Close (relabelled Return) hides the panel.
         let close = *panel.btn_return.bounds();
@@ -3337,6 +3571,81 @@ mod tests {
 
         assert_eq!(panel.active_sub_panel, Some(SettingsSubPanel::Mouse));
         assert!(panel.sub_mouse.visible);
+    }
+
+    #[test]
+    fn compass_override_validates_applies_live_and_clears() {
+        let mut panel = make_panel();
+        panel.toggle();
+        panel.sync_state(&make_data());
+        panel.open_sub_panel(SettingsSubPanel::Diagnostics);
+        let center = |b: &Bounds| (b.x + 4, b.y + b.height as i32 / 2);
+        let chk = center(panel.sub_diagnostics.chk_compass_override.bounds());
+        let inp_x = center(panel.sub_diagnostics.inp_compass_x.bounds());
+        let inp_y = center(panel.sub_diagnostics.inp_compass_y.bounds());
+        let typed = |text: &str| UiEvent::TextInput { text: text.into() };
+        let targets = |panel: &mut SettingsPanel| -> Vec<Option<(u16, u16)>> {
+            panel
+                .take_actions()
+                .into_iter()
+                .filter_map(|a| match a {
+                    WidgetAction::SetCompassDebugTarget(t) => Some(t),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        // Enabling without valid coordinates is refused.
+        panel.handle_event(&left_click(chk.0, chk.1));
+        assert_eq!(targets(&mut panel), vec![None]);
+        assert!(!panel.sub_diagnostics.chk_compass_override.is_checked());
+
+        // Typing into the inputs takes text focus (blocks game hotkeys).
+        panel.handle_event(&left_click(inp_x.0, inp_x.1));
+        assert!(panel.has_text_focus());
+        panel.handle_event(&typed("512"));
+        panel.handle_event(&left_click(inp_y.0, inp_y.1));
+        assert!(!panel.sub_diagnostics.inp_compass_x.is_focused());
+        panel.handle_event(&typed("498"));
+        assert!(
+            targets(&mut panel).is_empty(),
+            "nothing applies until enabled"
+        );
+
+        panel.handle_event(&left_click(chk.0, chk.1));
+        assert_eq!(targets(&mut panel), vec![Some((512, 498))]);
+        assert!(!panel.has_text_focus());
+
+        // Live edits apply only while valid; an emptied field keeps the override.
+        panel.handle_event(&left_click(inp_y.0, inp_y.1));
+        for _ in 0..3 {
+            panel.handle_event(&UiEvent::KeyDown {
+                keycode: Keycode::Backspace,
+                modifiers: KeyModifiers::default(),
+            });
+        }
+        // "49" and "4" are valid and apply; the final empty field does not.
+        assert_eq!(targets(&mut panel), vec![Some((512, 49)), Some((512, 4))]);
+        panel.handle_event(&typed("7"));
+        assert_eq!(targets(&mut panel), vec![Some((512, 7))]);
+
+        // Disabling clears the override so the normal target is restored.
+        panel.handle_event(&left_click(chk.0, chk.1));
+        assert_eq!(targets(&mut panel), vec![None]);
+
+        // Closing the settings panel releases text focus.
+        panel.handle_event(&left_click(inp_x.0, inp_x.1));
+        panel.toggle();
+        assert!(!panel.has_text_focus());
+    }
+
+    #[test]
+    fn parse_compass_target_requires_on_map_integers() {
+        assert_eq!(parse_compass_target(" 7 ", "8"), Some((7, 8)));
+        assert_eq!(parse_compass_target("1023", "1023"), Some((1023, 1023)));
+        assert_eq!(parse_compass_target("1024", "0"), None);
+        assert_eq!(parse_compass_target("abc", "1"), None);
+        assert_eq!(parse_compass_target("1", ""), None);
     }
 
     #[test]

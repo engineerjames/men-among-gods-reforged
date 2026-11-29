@@ -13,6 +13,7 @@ use crate::{
     constants::{TARGET_HEIGHT_INT, TARGET_WIDTH_INT},
     font_cache::{self, BITMAP_GLYPH_H, TextStyle},
     server_status::ServerStatus,
+    sfx_cache::MusicTrack,
     state::AppState,
     ui::widget::Bounds,
 };
@@ -69,6 +70,16 @@ pub trait Scene {
         app_state: &mut AppState<'_>,
         canvas: &mut Canvas<Window>,
     ) -> Result<(), String>;
+
+    /// Returns the bounds of the scene's main UI box, used to anchor the
+    /// pre-game settings button to its lower-right corner.
+    ///
+    /// # Returns
+    ///
+    /// * The panel bounds, or `None` to anchor the button to the screen corner.
+    fn main_panel_bounds(&self) -> Option<Bounds> {
+        None
+    }
 
     /// Lists named, clickable regions for the UI automation driver.
     ///
@@ -171,10 +182,12 @@ pub struct SceneManager {
     active_scene: SceneType,
     scenes: HashMap<SceneType, Box<dyn Scene>>,
     transition: SceneTransition,
-    /// Gear button + settings panel shown on all pre-game scenes.
+    /// Settings button + settings panel shown on all pre-game scenes.
     pregame_settings: crate::scenes::pregame_settings::PregameSettings,
     /// Game server live status shown in the pre-game footer.
     server_status: ServerStatus,
+    /// Whether the pre-game music track is currently playing.
+    music_playing: bool,
 }
 
 impl Default for SceneManager {
@@ -239,7 +252,35 @@ impl SceneManager {
             transition: SceneTransition::None,
             pregame_settings: crate::scenes::pregame_settings::PregameSettings::new(),
             server_status: ServerStatus::new(),
+            music_playing: false,
         }
+    }
+
+    /// Plays the login theme across all pre-game scenes while music is
+    /// enabled, and stops it once the game (or exit) scene is active.
+    ///
+    /// # Arguments
+    ///
+    /// * `app_state` - Shared application state (settings and sound cache).
+    fn sync_music(&mut self, app_state: &mut AppState<'_>) {
+        let want = app_state.settings.music_enabled
+            && !matches!(self.active_scene, SceneType::Game | SceneType::Exit);
+        if want == self.music_playing {
+            return;
+        }
+        self.music_playing = want;
+        if want {
+            app_state
+                .sfx_cache
+                .play_music(MusicTrack::LoginTheme, app_state.settings.master_volume);
+        } else {
+            app_state.sfx_cache.stop_music();
+        }
+    }
+
+    /// Returns the active scene's main UI box bounds, if it has one.
+    fn active_main_panel_bounds(&self) -> Option<Bounds> {
+        self.scenes.get(&self.active_scene)?.main_panel_bounds()
     }
 
     /// Returns the currently active scene type.
@@ -269,7 +310,9 @@ impl SceneManager {
         }
 
         if self.active_scene != SceneType::Game
-            && self.pregame_settings.handle_event(app_state, event)
+            && self
+                .pregame_settings
+                .handle_event(app_state, event, self.active_main_panel_bounds())
         {
             return;
         }
@@ -290,6 +333,8 @@ impl SceneManager {
     /// * `app_state` - Value passed to `update`.
     /// * `dt` - Value passed to `update`.
     pub fn update(&mut self, app_state: &mut AppState<'_>, dt: Duration) {
+        self.sync_music(app_state);
+
         if self.active_scene == SceneType::Exit {
             return;
         }
@@ -353,7 +398,8 @@ impl SceneManager {
             if let Err(err) = self.render_footer(app_state, canvas) {
                 log::error!("Error rendering footer: {}", err);
             }
-            if let Err(err) = self.pregame_settings.render(app_state, canvas) {
+            let anchor = self.active_main_panel_bounds();
+            if let Err(err) = self.pregame_settings.render(app_state, canvas, anchor) {
                 log::error!("Error rendering settings: {}", err);
             }
         }
