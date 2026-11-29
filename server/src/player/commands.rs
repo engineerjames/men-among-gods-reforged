@@ -1811,7 +1811,11 @@ pub fn plr_set_target(gs: &mut GameState, m: usize, cn: usize) -> bool {
 /// * `cn` - Character index to perform driver actions for
 pub fn plr_doact(gs: &mut GameState, cn: usize) {
     plr_reset_status(gs, cn);
-    if gs.characters[cn].group_active() {
+    // The action that just finished may have killed the character (trap,
+    // deathtrap); a corpse must not get a driver tick.
+    if gs.characters[cn].group_active()
+        && gs.characters[cn].flags & core::constants::CharacterFlags::Body.bits() == 0
+    {
         driver::driver(gs, cn);
     }
 }
@@ -3362,6 +3366,24 @@ mod tests {
             gs.characters[cn].used = USE_EMPTY;
             plr_doact(gs, cn);
             assert_eq!(gs.characters[cn].status, 7);
+        });
+    }
+
+    /// Regression test: a character that died inside its own action (trap,
+    /// deathtrap) still got the trailing `plr_doact` driver tick, letting the
+    /// corpse start a step and reserve a tile.
+    #[test]
+    fn doact_gives_corpses_no_driver_tick() {
+        with_test_gs(|gs| {
+            let cn = 2;
+            place_character(gs, cn, 10, 10, CharacterFlags::Body.bits(), "Corpse");
+            gs.characters[cn].data[92] = 100;
+            gs.characters[cn].goto_x = 12;
+            gs.characters[cn].goto_y = 10;
+
+            plr_doact(gs, cn);
+
+            assert_eq!(gs.map[map_index(11, 10)].to_ch, 0);
         });
     }
 }

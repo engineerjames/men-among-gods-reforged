@@ -258,23 +258,6 @@ fn bind_game_listener_at(addr: SocketAddrV4) -> Result<TcpListener, String> {
     Ok(socket.into())
 }
 
-/// Per-character scheduling hints used by `game_tick`.
-///
-/// Determines which processing path a character should take on a tick:
-/// - `Empty`: unused slot
-/// - `NeedsUpdate`: character flagged for immediate update
-/// - `CheckExpire`: non-active slot that should be checked for expiration
-/// - `Body`: a corpse/body that needs body handling
-/// - `Active`: normal active processing
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum CharacterTickState {
-    Empty,
-    NeedsUpdate,
-    CheckExpire,
-    Body,
-    Active,
-}
-
 fn kick_matching_ban_target(gs: &mut GameState, target: &BanTarget) -> usize {
     let mut players_to_kick = Vec::new();
     for player_id in 1..core::constants::MAXPLAYER {
@@ -891,51 +874,38 @@ impl Server {
 
         core::measure!("character.main_tick", {
             for n in 1..core::constants::MAXCHARS {
-                let char_state = {
-                    if gs.characters[n].used == core::constants::USE_EMPTY {
-                        CharacterTickState::Empty
-                    } else if gs.characters[n].flags & CharacterFlags::Update.bits() != 0 {
-                        CharacterTickState::NeedsUpdate
-                    } else if gs.characters[n].used == core::constants::USE_NONACTIVE
-                        && (n & 1023) == (ticker as usize & 1023)
-                    {
-                        CharacterTickState::CheckExpire
-                    } else if gs.characters[n].flags & CharacterFlags::Body.bits() != 0 {
-                        CharacterTickState::Body
-                    } else {
-                        CharacterTickState::Active
-                    }
-                };
+                if gs.characters[n].used == core::constants::USE_EMPTY {
+                    continue;
+                }
+                cnt += 1;
 
-                match char_state {
-                    CharacterTickState::Empty => continue,
-                    CharacterTickState::NeedsUpdate => {
-                        cnt += 1;
-                        gs.really_update_char(n);
+                // These checks run in sequence, as in the original server. A
+                // corpse that is also flagged for update must still stop at
+                // the body check: letting it reach `plr_act` gives a dead NPC
+                // a driver tick, and it reserves tiles it will never enter.
+                if gs.characters[n].flags & CharacterFlags::Update.bits() != 0 {
+                    gs.really_update_char(n);
+                    gs.characters[n].flags &= !CharacterFlags::Update.bits();
+                }
 
-                        gs.characters[n].flags &= !CharacterFlags::Update.bits();
-                    }
-                    CharacterTickState::CheckExpire => {
-                        cnt += 1;
-                        self.check_expire(gs, n);
-                    }
-                    CharacterTickState::Body => {
-                        cnt += 1;
-                        if gs.characters[n].flags & CharacterFlags::Player.bits() == 0 {
-                            gs.characters[n].data[98] += 1;
-                            if gs.characters[n].data[98] > (core::constants::TICKS * 60 * 30) {
-                                log::info!("Removing lost body for character {}", n);
-                                God::destroy_items(gs, n);
-                                gs.characters[n].used = core::constants::USE_EMPTY;
-                                continue;
-                            }
+                if gs.characters[n].used == core::constants::USE_NONACTIVE
+                    && (n & 1023) == (ticker as usize & 1023)
+                {
+                    self.check_expire(gs, n);
+                }
+
+                if gs.characters[n].flags & CharacterFlags::Body.bits() != 0 {
+                    if gs.characters[n].flags & CharacterFlags::Player.bits() == 0 {
+                        gs.characters[n].data[98] += 1;
+                        if gs.characters[n].data[98] > (core::constants::TICKS * 60 * 30) {
+                            log::info!("Removing lost body for character {}", n);
+                            God::destroy_items(gs, n);
+                            gs.characters[n].used = core::constants::USE_EMPTY;
+                            continue;
                         }
-                        body += 1;
-                        continue;
                     }
-                    CharacterTickState::Active => {
-                        cnt += 1;
-                    }
+                    body += 1;
+                    continue;
                 }
 
                 // Reduce single awake timer
@@ -3089,6 +3059,104 @@ mod tests {
                 &new_char,
             );
             assert!(!Server::apply_character_patch(gs, &patch));
+        });
+    }
+
+    /// Flat map index of tile `(x, y)`.
+    fn tile(x: usize, y: usize) -> usize {
+        x + y * core::constants::SERVER_MAPX as usize
+    }
+
+    /// Lists every tile around the test scene that is blocked by something a
+    /// player cannot see: a move reservation not held by a living character
+    /// heading there, or a `ch` entry for a corpse whose death mist is over.
+    ///
+    /// # Arguments
+    ///
+    /// * `gs` - Game state to inspect.
+    ///
+    /// # Returns
+    ///
+    /// * One description per offending tile; empty when the map is consistent.
+    fn phantom_tiles(gs: &GameState) -> Vec<String> {
+        let body = CharacterFlags::Body.bits();
+        let mut found = Vec::new();
+        for y in 2..20 {
+            for x in 2..20 {
+                let m = gs.map[tile(x, y)];
+                let here = (x as i16, y as i16);
+
+                let reserver = &gs.characters[m.to_ch as usize];
+                if m.to_ch != 0
+                    && (reserver.used != core::constants::USE_ACTIVE
+                        || reserver.flags & body != 0
+                        || (reserver.tox, reserver.toy) != here)
+                {
+                    found.push(format!("({x},{y}) reserved by {}", m.to_ch));
+                }
+
+                let occupant = &gs.characters[m.ch as usize];
+                let mist_running = gs.effects.iter().any(|fx| {
+                    fx.used == core::constants::USE_ACTIVE
+                        && fx.effect_type == 3
+                        && fx.data[2] == m.ch
+                });
+                if m.ch != 0
+                    && (occupant.used != core::constants::USE_ACTIVE
+                        || (occupant.x, occupant.y) != here
+                        || (occupant.flags & body != 0 && !mist_running))
+                {
+                    found.push(format!("({x},{y}) occupied by {}", m.ch));
+                }
+            }
+        }
+        found
+    }
+
+    /// Regression test: a corpse with the `Update` flag set (at death, and
+    /// again whenever an item is looted from its grave) used to skip the body
+    /// check in `game_tick` and get a driver tick. The dead NPC then "walked"
+    /// toward its last enemy, reserving a tile beside the grave that stayed
+    /// unenterable until the grave expired.
+    #[test]
+    fn looting_a_grave_never_blocks_a_free_tile() {
+        crate::test_helpers::with_test_gs(|gs| {
+            let mut server = Server::new();
+            gs.globals.ticker = 1000;
+            gs.item_templates[170].used = core::constants::USE_ACTIVE;
+
+            let (player, _) = crate::test_helpers::add_test_player(gs);
+            gs.map[tile(10, 10)].ch = player as u32;
+
+            let (npc, loot) = (2, 5);
+            gs.items[loot].used = core::constants::USE_ACTIVE;
+            let ch = &mut gs.characters[npc];
+            *ch = core::types::Character::default();
+            ch.used = core::constants::USE_ACTIVE;
+            ch.kindred = core::traits::KIN_MONSTER as i32;
+            (ch.x, ch.y, ch.tox, ch.toy) = (13, 10, 13, 10);
+            ch.dir = core::constants::DX_LEFT;
+            ch.item[0] = loot as u32;
+            ch.data[92] = core::constants::TICKS * 600; // awake
+            ch.data[76] = tile(10, 10) as i32; // last seen enemy: the player
+            ch.data[77] = 1000;
+            gs.map[tile(13, 10)].ch = npc as u32;
+
+            gs.do_character_killed(npc, player, false);
+            for _ in 0..80 {
+                server.game_tick(gs);
+                assert_eq!(phantom_tiles(gs), Vec::<String>::new());
+            }
+            assert_ne!(gs.map[tile(13, 10)].it, 0, "grave should be in place");
+
+            assert!(God::drop_char(gs, player, 13, 11));
+            gs.do_shop_char(player, npc, 0, 0);
+            assert_eq!(gs.characters[npc].item[0], 0, "loot should be taken");
+
+            for _ in 0..core::constants::TICKS {
+                server.game_tick(gs);
+                assert_eq!(phantom_tiles(gs), Vec::<String>::new());
+            }
         });
     }
 }
