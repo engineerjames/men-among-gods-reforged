@@ -289,6 +289,20 @@ pub fn active_spell_effect_icon_meta(skill_nr: usize, sprite: i16) -> Option<Spe
         // their cooldown items don't overwrite them.
         skills::SK_SEEING_RED2 => spell_icon_meta(skills::SK_SEEING_RED),
         skills::SK_INNER_STRENGTH2 => spell_icon_meta(skills::SK_INNER_STRENGTH),
+        // For those split self-buffs the plain temp is the cooldown marker,
+        // which doesn't match the buff's length, so it gets its own icon.
+        skills::SK_SUNS_BLESSING => Some(SpellIconMeta {
+            name: "Sun's Blessing Cooldown",
+            ..spell_icon_meta(skill_nr)?
+        }),
+        skills::SK_SEEING_RED => Some(SpellIconMeta {
+            name: "Seeing Red Cooldown",
+            ..spell_icon_meta(skill_nr)?
+        }),
+        skills::SK_INNER_STRENGTH => Some(SpellIconMeta {
+            name: "Inner Strength Cooldown",
+            ..spell_icon_meta(skill_nr)?
+        }),
         skills::SK_BLAST => Some(SpellIconMeta {
             name: "Spell Exhaustion",
             color: Color::RGB(200, 140, 40),

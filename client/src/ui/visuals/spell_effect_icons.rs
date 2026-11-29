@@ -122,6 +122,9 @@ fn spell_meta(skill_nr: i16, sprite: i16) -> Option<SpellEffectMeta> {
         | skills::SK_GUNPOWDER_FLASH2
         | skills::SK_SEEING_RED2
         | skills::SK_INNER_STRENGTH2
+        | skills::SK_SUNS_BLESSING
+        | skills::SK_SEEING_RED
+        | skills::SK_INNER_STRENGTH
         | skills::SK_REVENANT_CONDUIT2
         | skills::SK_SPECTRAL_PACT2
         | skills::SK_GASH
@@ -863,11 +866,16 @@ mod tests {
             (skills::SK_DELIVER_DEATH as i16, "Deliver Death"),
             (skills::SK_BLADE_DANCE as i16, "Blade Dance"),
             (skills::SK_THUNDEROUS_FURY as i16, "Thunderous Fury"),
+            (skills::SK_SOUL_REFLECTION as i16, "Soul Reflection"),
+            (skills::SK_SUNS_BLESSING as i16, "Sun's Blessing Cooldown"),
+            (skills::SK_SEEING_RED as i16, "Seeing Red Cooldown"),
+            (skills::SK_INNER_STRENGTH as i16, "Inner Strength Cooldown"),
         ];
         for (temp, name) in positive_cases {
             let meta = spell_meta(temp, 1)
                 .unwrap_or_else(|| panic!("expected spell_meta for {name} (temp {temp})"));
             assert_eq!(meta.kind, SpellEffectKind::Positive, "{name} kind");
+            assert_eq!(meta.icon.name, name, "{name} icon");
         }
 
         let negative_cases = [
