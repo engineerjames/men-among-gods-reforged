@@ -823,8 +823,7 @@ fn plr_change_stats(ctx: &mut PlayerUpdateCtx) {
         // Calculate current active fraction
         let (current_active_frac, has_update_flag) = if in_idx != 0 {
             let it = &items[in_idx];
-            let duration = std::cmp::max(1, it.duration);
-            let frac = ((it.active * 16) / duration) as i16;
+            let frac = spell_active_frac(it.active, it.duration);
             let has_flag = (it.flags & core::constants::ItemFlags::IF_UPDATE.bits()) != 0;
             (frac, has_flag)
         } else {
@@ -854,8 +853,7 @@ fn plr_change_stats(ctx: &mut PlayerUpdateCtx) {
                 {
                     let it = &items[in_idx];
                     let sprite = it.sprite[1];
-                    let duration = std::cmp::max(1, it.duration);
-                    let active_frac = ((it.active * 16) / duration) as i16;
+                    let active_frac = current_active_frac;
                     let skill_nr = it.temp as i16;
 
                     buf[5] = (sprite & 0xff) as u8;
@@ -953,6 +951,25 @@ fn plr_change_stats(ctx: &mut PlayerUpdateCtx) {
         ctx.xsend(&buf, 5);
         ctx.player.cpl.citem = in_idx as i32;
     }
+}
+
+/// Quantizes a spell item's remaining time into the `0..=16` fill sent in
+/// `SetCharSpell`.
+///
+/// Rounds up so the fill only reaches 0 once the item has expired. The client
+/// hides slots with a 0 fill, so flooring made every effect and cooldown
+/// indicator vanish up to 1/16 of its duration before it actually ended.
+///
+/// # Arguments
+///
+/// * `active` - Remaining ticks on the spell item.
+/// * `duration` - Total ticks the spell item was created with.
+///
+/// # Returns
+///
+/// * The remaining fraction in sixteenths, rounded up.
+fn spell_active_frac(active: u32, duration: u32) -> i16 {
+    (active * 16).div_ceil(duration.max(1)) as i16
 }
 
 /// Send HP change to player
@@ -1298,6 +1315,17 @@ mod tests {
         string_operations::write_ascii_into_fixed,
         types::Map,
     };
+
+    #[test]
+    fn spell_active_frac_reaches_zero_only_when_expired() {
+        let duration = core::constants::TICKS as u32 * 60;
+        assert_eq!(spell_active_frac(duration, duration), 16);
+        // Previously floored to 0 here, hiding the last ~3.75 s of a 60 s cooldown.
+        assert_eq!(spell_active_frac(duration / 16 - 1, duration), 1);
+        assert_eq!(spell_active_frac(1, duration), 1);
+        assert_eq!(spell_active_frac(0, duration), 0);
+        assert_eq!(spell_active_frac(0, 0), 0);
+    }
 
     fn attach_test_socket(gs: &mut GameState, nr: usize) {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind test listener");
