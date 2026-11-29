@@ -610,6 +610,18 @@ impl GameState {
 
         self.characters[co].a_hp = 0;
 
+        // A corpse never finishes the step it was taking, so give the tile it
+        // reserved back now. `tox`/`toy` are reset too: the death mist later
+        // calls `plr_map_remove`, which clears `to_ch` there unconditionally
+        // and would otherwise wipe whoever claims that tile in the meantime.
+        let to_m = self.characters[co].tox as usize
+            + self.characters[co].toy as usize * core::constants::SERVER_MAPX as usize;
+        if self.map[to_m].to_ch == co as u32 {
+            self.map[to_m].to_ch = 0;
+        }
+        self.characters[co].tox = self.characters[co].x;
+        self.characters[co].toy = self.characters[co].y;
+
         // Set corpse owner (killer only mode vs all can loot)
         let cc = if cn != 0 && (self.characters[cn].flags & CharacterFlags::Player.bits() == 0) {
             let cc = self.characters[cn].data[63] as usize;
@@ -1087,6 +1099,33 @@ mod tests {
             gs.do_character_killed(co, 0, false);
 
             assert_eq!(gs.map[map_index].ch, 0);
+        });
+    }
+
+    /// Regression test: an NPC killed mid-step kept its destination tile
+    /// reserved until the death mist's midpoint, so a free tile beside a
+    /// fresh corpse could not be entered. The corpse's later map removal must
+    /// also leave a newer reservation on that tile alone.
+    #[test]
+    fn npc_killed_mid_step_releases_its_reserved_tile() {
+        with_test_gs(|gs| {
+            let co = 2;
+            let here = 10 + 10 * core::constants::SERVER_MAPX as usize;
+            let dest = here - 1;
+            gs.characters[co].used = USE_ACTIVE;
+            gs.characters[co].x = 10;
+            gs.characters[co].y = 10;
+            gs.characters[co].tox = 9;
+            gs.characters[co].toy = 10;
+            gs.map[here].ch = co as u32;
+            gs.map[dest].to_ch = co as u32;
+
+            gs.do_character_killed(co, 0, false);
+            assert_eq!(gs.map[dest].to_ch, 0);
+
+            gs.map[dest].to_ch = 3;
+            EffectManager::finalize_death_mist(gs, here, co, 0);
+            assert_eq!(gs.map[dest].to_ch, 3);
         });
     }
 
