@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::RenderContext;
 use super::style::Padding;
-use crate::preferences::DisplayMode;
+use crate::preferences::{DisplayMode, LightingMode};
 use crate::types::controller::ControllerButton;
 use crate::types::mouse::{ExtraMouseButton, MouseModifier};
 
@@ -331,6 +331,8 @@ pub enum WidgetAction {
     SetShadows(bool),
     /// Toggle spell/visual effects.
     SetSpellEffects(bool),
+    /// Select the world lighting renderer.
+    SetLightingMode(LightingMode),
     /// Toggle weather / ambient particle effects.
     SetWeather(bool),
     /// Set the weather intensity multiplier (0.0 = off, 1.0 = full).

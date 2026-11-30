@@ -447,62 +447,25 @@ mod tests {
 
     use super::*;
 
-    /// `split_tick_payload` correctly splits a payload that mixes a SV_TICK (2
-    /// bytes) with one of each light command, all using the new 4-byte header.
+    /// `split_tick_payload` splits SV_TICK and variable-length SV_SETLIGHT8 runs.
     #[test]
-    #[allow(clippy::vec_init_then_push)]
-    fn split_tick_payload_light_packets_new_format() {
-        let mut payload: Vec<u8> = Vec::new();
-
-        // SV_TICK (2 bytes)
-        payload.push(ServerCommandType::Tick as u8);
-        payload.push(0x05);
-
-        // SV_SETMAP4 / cl_light_one (4 bytes): [op, idx_lo, idx_hi, light]
-        payload.push(ServerCommandType::SetMap4 as u8);
-        payload.push(0x01); // idx = 1
-        payload.push(0x00);
-        payload.push(0x07); // light = 7
-
-        // SV_SETMAP5 / cl_light_three (5 bytes): [op, idx_lo, idx_hi, light, nibble]
-        payload.push(ServerCommandType::SetMap5 as u8);
-        payload.push(0x04);
-        payload.push(0x00);
-        payload.push(0x05);
-        payload.push(0x23); // nibble pair for tiles 5,6
-
-        // SV_SETMAP6 / cl_light_seven (7 bytes): [op, idx_lo, idx_hi, light, 3 nibbles]
-        payload.push(ServerCommandType::SetMap6 as u8);
-        payload.push(0x0A);
-        payload.push(0x00);
-        payload.push(0x03);
-        payload.push(0x45);
-        payload.push(0x67);
-        payload.push(0x89);
-
-        // SV_SETMAP3 / cl_light_26 (17 bytes): [op, idx_lo, idx_hi, light, 13 nibbles]
-        payload.push(ServerCommandType::SetMap3 as u8);
-        payload.push(0x10);
-        payload.push(0x00);
-        payload.push(0x0F);
-        payload.extend(std::iter::repeat_n(0xABu8, 13));
+    fn split_tick_payload_light8_runs() {
+        let mut payload: Vec<u8> = vec![ServerCommandType::Tick as u8, 0x05];
+        payload.extend([ServerCommandType::SetLight8 as u8, 0x01, 0x00, 1, 40]);
+        payload.extend([ServerCommandType::SetLight8 as u8, 0x10, 0x00, 3, 65, 30, 2]);
 
         let cmds = split_tick_payload(&payload).expect("should parse without error");
-        assert_eq!(cmds.len(), 5);
-        assert_eq!(cmds[0].len(), 2); // SV_TICK
-        assert_eq!(cmds[1].len(), 4); // SV_SETMAP4
-        assert_eq!(cmds[2].len(), 5); // SV_SETMAP5
-        assert_eq!(cmds[3].len(), 7); // SV_SETMAP6
-        assert_eq!(cmds[4].len(), 17); // SV_SETMAP3
+        assert_eq!(cmds.len(), 3);
+        assert_eq!(cmds[0].len(), 2);
+        assert_eq!(cmds[1].len(), 5);
+        assert_eq!(cmds[2].len(), 7);
     }
 
-    /// Ensure a payload containing ONLY an old-format 3-byte SV_SETMAP4 produces
-    /// a truncation error (guards against regression to the old length).
+    /// A light run shorter than its declared count is a truncation error.
     #[test]
-    fn split_tick_payload_rejects_old_3byte_light_packet() {
-        let payload = vec![ServerCommandType::SetMap4 as u8, 0x01, 0x00]; // only 3 bytes — old format
-        let result = split_tick_payload(&payload);
-        assert!(result.is_err(), "3-byte SV_SETMAP4 should be rejected");
+    fn split_tick_payload_rejects_truncated_light8_run() {
+        let payload = vec![ServerCommandType::SetLight8 as u8, 0x01, 0x00, 4, 1, 2];
+        assert!(split_tick_payload(&payload).is_err());
     }
 
     #[test]

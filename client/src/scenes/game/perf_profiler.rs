@@ -36,11 +36,13 @@ pub(super) enum PerfLabel {
     RenderUi,
     /// Weather / ambient particle and tint overlay.
     DrawWeather,
+    /// Smooth-lighting floor lightmap (nested inside `DrawWorld`).
+    DrawLighting,
 }
 
 impl PerfLabel {
     /// All variants in the order they should appear in the summary.
-    const ALL: [PerfLabel; 10] = [
+    const ALL: [PerfLabel; 11] = [
         Self::DrawWorld,
         Self::DrawChat,
         Self::SyncAndDrawStatus,
@@ -51,6 +53,7 @@ impl PerfLabel {
         Self::DrawHelperText,
         Self::RenderUi,
         Self::DrawWeather,
+        Self::DrawLighting,
     ];
 
     fn as_str(self) -> &'static str {
@@ -65,6 +68,7 @@ impl PerfLabel {
             Self::DrawHelperText => "draw_helper_text",
             Self::RenderUi => "render_ui",
             Self::DrawWeather => "draw_weather",
+            Self::DrawLighting => "draw_lighting",
         }
     }
 }
@@ -231,6 +235,19 @@ impl PerfProfiler {
     pub fn end_sample(&mut self, label: PerfLabel) {
         if let Some(start) = self.pending_sample.take() {
             self.current_times.push((label, start.elapsed()));
+        }
+    }
+
+    /// Records an externally timed duration, for spans nested inside another
+    /// `begin_sample`/`end_sample` pair. No-op when profiling is inactive.
+    ///
+    /// # Arguments
+    ///
+    /// * `label` - Label to record under.
+    /// * `elapsed` - Measured duration.
+    pub fn record_sample(&mut self, label: PerfLabel, elapsed: Duration) {
+        if self.active {
+            self.current_times.push((label, elapsed));
         }
     }
 
@@ -529,6 +546,7 @@ mod tests {
             PerfLabel::DrawHelperText,
             PerfLabel::RenderUi,
             PerfLabel::DrawWeather,
+            PerfLabel::DrawLighting,
         ];
         assert_eq!(PerfLabel::ALL.len(), all_variants.len());
         for v in all_variants {

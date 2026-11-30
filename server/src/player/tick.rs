@@ -15,7 +15,10 @@ use crate::{
             plr_turn_rightup, plr_turn_up,
         },
         connection::{plr_login, plr_logout},
-        map::{plr_change_light_ctx, plr_change_map_ctx, plr_change_position_ctx},
+        map::{
+            plr_change_light_ctx, plr_change_light_sources_ctx, plr_change_map_ctx,
+            plr_change_position_ctx,
+        },
         update::PlayerUpdateCtx,
     },
 };
@@ -601,6 +604,9 @@ pub fn plr_change_ctx(ctx: &mut PlayerUpdateCtx) {
 
     // Send tile content updates
     plr_change_map_ctx(ctx);
+
+    // Send the light-source list (after tiles, so blockers are current)
+    plr_change_light_sources_ctx(ctx);
 
     // Send target updates
     plr_change_target(ctx);

@@ -12,10 +12,40 @@ use crate::{
     game_map::GameMap,
     gfx_cache::GraphicsCache,
     player_state::PlayerState,
+    preferences::LightingMode,
     types::map::{CMapTile, SUBPIXEL_UNIT},
 };
 
+use super::lighting::{
+    LightField,
+    field::{self, SourceInput},
+    mesh::{self, SPRITE_INDICES, SpriteShade},
+};
 use super::{FLOOR_TILE_HEIGHT, FLOOR_TILE_WIDTH, GameScene};
+use mag_core::lighting::LightSourceKind;
+
+/// Which part of the floor [`GameScene::draw_background_pass`] draws.
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum FloorPass {
+    /// Every floor tile plus hover highlight and walk marker (Classic).
+    All,
+    /// Visible floor tiles only, to be multiplied by the Smooth lightmap.
+    Visible,
+    /// Hidden (empty-pattern) tiles and the floor extras, drawn after the
+    /// lightmap so neither is darkened by it.
+    HiddenAndExtras,
+}
+
+/// How world sprites are shaded for the current draw.
+#[derive(Copy, Clone)]
+pub(super) enum Lighting<'a> {
+    /// Full brightness (floors under the Smooth lightmap).
+    Unlit,
+    /// Legacy flat per-sprite darkness from the tile's 16-step bucket.
+    Classic,
+    /// Per-vertex colours sampled from the smooth light field.
+    Smooth(&'a LightField),
+}
 
 const PERCENT_HEALTH_TEXT_OFFSET_Y: i32 = 47;
 const DANGER_GLYPH_GAP: i32 = 2;
@@ -207,9 +237,6 @@ enum HoverHighlight {
 }
 
 impl GameScene {
-    /// Default gamma-based LEFFECT value matching C client: gamma=5000, LEFFECT=gamma-4880=120.
-    const LEFFECT: i32 = 120;
-
     /// Loads and caches the texture for a danger glyph.
     fn danger_glyph_texture(
         &mut self,
@@ -244,11 +271,17 @@ impl GameScene {
 
     /// Draw a single world sprite at `(tile_x, tile_y)` with camera and sub-tile offsets.
     /// Camera and sprite offsets are in [`SUBPIXEL_UNIT`] units.
-    /// Applies darkness modulation from the tile `light` value.
+    ///
+    /// # Arguments
+    ///
+    /// * `lighting` - Shading model: unlit, classic tile darkness, or smooth
+    ///   per-vertex light sampled along the sprite's ground footprint.
+    /// * `light` - The anchor tile's wire light value (used by Classic).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_world_sprite(
         canvas: &mut Canvas<Window>,
         gfx: &mut GraphicsCache<'_>,
+        lighting: Lighting<'_>,
         sprite_id: i32,
         tile_x: usize,
         tile_y: usize,
@@ -274,33 +307,42 @@ impl GameScene {
         );
         let rx = ground_x - (xs * (FLOOR_TILE_WIDTH / 2)) as f32;
         let ry = ground_y + (FLOOR_TILE_HEIGHT - ys * 32) as f32;
+        let (w, h) = (q.width as f32, q.height as f32);
+        let dst = sdl2::rect::FRect::new(rx, ry, w, h);
 
-        // Apply darkness modulation from tile light value.
-        // C formula: channel = channel * LEFFECT / (darkness² + LEFFECT)
-        // Bits 0-3 of light = darkness level, higher bits are special effects (TODO).
-        let darkness = i32::from(light & 0x0F);
-        if darkness > 0 {
-            let factor = (255 * Self::LEFFECT / (darkness * darkness + Self::LEFFECT)) as u8;
+        let factor = match lighting {
+            Lighting::Unlit => 255,
+            Lighting::Classic => {
+                // C formula: channel = channel * LEFFECT / (darkness² + LEFFECT).
+                mag_core::lighting::classic_color_mod(mag_core::lighting::darkness_bucket(light))
+            }
+            Lighting::Smooth(field) => {
+                let shade = SpriteShade::sample(field, tile_x, tile_y, xoff_sub, yoff_sub, w);
+                let verts = shade.vertices(rx, ry, w, h);
+                if canvas
+                    .render_geometry(&verts, Some(&*texture), &SPRITE_INDICES[..])
+                    .is_ok()
+                {
+                    return Ok(());
+                }
+                // Geometry unsupported: fall back to a flat tint of the footprint mean.
+                let c = mesh::to_color(shade.mean());
+                texture.set_color_mod(c.r, c.g, c.b);
+                let result = canvas.copy_f(texture, None, Some(dst));
+                texture.set_color_mod(255, 255, 255);
+                return result;
+            }
+        };
+
+        if factor < 255 {
             texture.set_color_mod(factor, factor, factor);
         }
-
-        let result = canvas.copy_f(
-            texture,
-            None,
-            Some(sdl2::rect::FRect::new(
-                rx,
-                ry,
-                q.width as f32,
-                q.height as f32,
-            )),
-        );
-
+        let result = canvas.copy_f(texture, None, Some(dst));
         // Reset color modulation so next draw of this sprite is unaffected.
-        if darkness > 0 {
-            let texture = gfx.get_texture(sprite_id as usize);
-            texture.set_color_mod(255, 255, 255);
+        if factor < 255 {
+            gfx.get_texture(sprite_id as usize)
+                .set_color_mod(255, 255, 255);
         }
-
         result
     }
 
@@ -731,16 +773,21 @@ impl GameScene {
     }
 
     /// Pass 1: background/terrain sprites, floor hover highlight, and the walk-target marker.
+    ///
+    /// `pass` selects which part of the floor is drawn (see [`FloorPass`]);
+    /// tiles are always visited in the legacy painter order.
+    #[allow(clippy::too_many_arguments)]
     fn draw_background_pass(
         canvas: &mut Canvas<Window>,
         gfx: &mut GraphicsCache<'_>,
         ps: &PlayerState,
+        lighting: Lighting<'_>,
         hover_highlight: Option<HoverHighlight>,
         cam_xoff: i32,
         cam_yoff: i32,
+        pass: FloorPass,
     ) -> Result<(), String> {
         let map = ps.map();
-        let ci = ps.character_info();
 
         // Legacy eng_display order: y descending.
         for y in (0..TILEY).rev() {
@@ -749,58 +796,123 @@ impl GameScene {
                     continue;
                 };
 
-                let ba = if tile.back > 0 {
+                // Hidden tiles show the empty-tile pattern at full brightness,
+                // as the legacy client did.
+                let hidden = (tile.flags & INVIS) != 0;
+                let ba = if hidden {
+                    SPR_EMPTY as i16
+                } else if tile.back > 0 {
                     tile.back as i16
                 } else {
                     tile.ba_sprite
                 };
-
-                let ba = if (tile.flags & INVIS) != 0 {
-                    SPR_EMPTY as i16
-                } else {
-                    ba
-                };
-
                 if ba <= 0 {
                     continue;
                 }
 
-                Self::draw_world_sprite(
-                    canvas,
-                    gfx,
-                    i32::from(ba),
-                    x,
-                    y,
-                    cam_xoff,
-                    cam_yoff,
-                    0,
-                    0,
-                    tile.light,
-                )?;
-
-                if let Some(HoverHighlight::Floor {
-                    x: hx,
-                    y: hy,
-                    sprite_id,
-                    alpha,
-                }) = hover_highlight
-                    && hx == x
-                    && hy == y
-                {
-                    Self::draw_world_sprite_highlight(
-                        canvas, gfx, sprite_id, x, y, cam_xoff, cam_yoff, 0, 0, alpha,
+                let draw_floor = match pass {
+                    FloorPass::All => true,
+                    FloorPass::Visible => !hidden,
+                    FloorPass::HiddenAndExtras => hidden,
+                };
+                if draw_floor {
+                    Self::draw_world_sprite(
+                        canvas,
+                        gfx,
+                        if hidden { Lighting::Unlit } else { lighting },
+                        i32::from(ba),
+                        x,
+                        y,
+                        cam_xoff,
+                        cam_yoff,
+                        0,
+                        0,
+                        tile.light,
                     )?;
                 }
 
-                if ci.goto_x == i32::from(tile.x) && ci.goto_y == i32::from(tile.y) {
-                    Self::draw_world_sprite(
-                        canvas, gfx, 31, x, y, cam_xoff, cam_yoff, 0, 0, tile.light,
+                if pass != FloorPass::Visible {
+                    Self::draw_floor_extras(
+                        canvas,
+                        gfx,
+                        ps,
+                        lighting,
+                        hover_highlight,
+                        tile,
+                        x,
+                        y,
+                        cam_xoff,
+                        cam_yoff,
                     )?;
                 }
             }
         }
 
         Ok(())
+    }
+
+    /// Draws the floor hover highlight and walk-target marker for one tile.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_floor_extras(
+        canvas: &mut Canvas<Window>,
+        gfx: &mut GraphicsCache<'_>,
+        ps: &PlayerState,
+        lighting: Lighting<'_>,
+        hover_highlight: Option<HoverHighlight>,
+        tile: &CMapTile,
+        x: usize,
+        y: usize,
+        cam_xoff: i32,
+        cam_yoff: i32,
+    ) -> Result<(), String> {
+        if let Some(HoverHighlight::Floor {
+            x: hx,
+            y: hy,
+            sprite_id,
+            alpha,
+        }) = hover_highlight
+            && hx == x
+            && hy == y
+        {
+            Self::draw_world_sprite_highlight(
+                canvas, gfx, sprite_id, x, y, cam_xoff, cam_yoff, 0, 0, alpha,
+            )?;
+        }
+
+        let ci = ps.character_info();
+        if ci.goto_x == i32::from(tile.x) && ci.goto_y == i32::from(tile.y) {
+            Self::draw_world_sprite(
+                canvas, gfx, lighting, 31, x, y, cam_xoff, cam_yoff, 0, 0, tile.light,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Multiplies the Smooth floor lightmap over everything drawn so far.
+    ///
+    /// # Returns
+    ///
+    /// * The SDL error if the renderer rejects geometry.
+    fn draw_floor_lightmap(
+        &mut self,
+        canvas: &mut Canvas<Window>,
+        field: &LightField,
+        cam_xoff: i32,
+        cam_yoff: i32,
+    ) -> Result<(), String> {
+        mesh::build_floor_lightmap(
+            field,
+            cam_xoff,
+            cam_yoff,
+            &mut self.lightmap_verts,
+            &mut self.lightmap_indices,
+            &mut self.lightmap_scratch,
+        );
+        let prev_blend = canvas.blend_mode();
+        canvas.set_blend_mode(sdl2::render::BlendMode::Mod);
+        let result = canvas.render_geometry(&self.lightmap_verts, None, &self.lightmap_indices[..]);
+        canvas.set_blend_mode(prev_blend);
+        result
     }
 
     /// Applies the autohide substitution to a tile's object sprite.
@@ -835,6 +947,102 @@ impl GameScene {
         show_proz: bool,
         show_danger_glyphs: bool,
         hide: bool,
+        lighting_mode: LightingMode,
+        camera_shake: (i32, i32),
+    ) -> Result<(), String> {
+        let smooth = lighting_mode == LightingMode::Smooth && !self.smooth_lighting_failed;
+        let mut field = std::mem::take(&mut self.light_field);
+        if smooth {
+            let now = std::time::Instant::now();
+            let dt = self
+                .last_light_update
+                .map_or(f32::INFINITY, |t| now.duration_since(t).as_secs_f32());
+            self.last_light_update = Some(now);
+            let time = now.duration_since(self.light_epoch).as_secs_f32();
+            let sources = self.light_source_inputs(ps.map(), time);
+            field.update(ps.map(), &sources, dt);
+        } else {
+            self.last_light_update = None;
+        }
+        let result = self.draw_world_lit(
+            canvas,
+            gfx,
+            ps,
+            &field,
+            smooth,
+            shadows_enabled,
+            spell_effects_enabled,
+            show_names,
+            show_proz,
+            show_danger_glyphs,
+            hide,
+            camera_shake,
+        );
+        self.light_field = field;
+        result
+    }
+
+    /// Builds this frame's light sources from the map: character lights
+    /// follow the character's interpolated walking offset, and every source
+    /// gets a subtle deterministic flicker.
+    ///
+    /// # Arguments
+    ///
+    /// * `map` - Current client map.
+    /// * `time` - Seconds since the scene's light epoch.
+    ///
+    /// # Returns
+    ///
+    /// * Source inputs for [`LightField::update`].
+    fn light_source_inputs(&self, map: &GameMap, time: f32) -> Vec<SourceInput> {
+        map.light_sources()
+            .iter()
+            .map(|s| {
+                let (mut u, mut v) = (s.x as f32, s.y as f32);
+                let tile = (s.x >= 0 && s.y >= 0)
+                    .then(|| map.tile_at_xy(s.x as usize, s.y as usize))
+                    .flatten();
+                if s.kind == LightSourceKind::Character
+                    && let Some(tile) = tile
+                {
+                    let (ox, oy) = self.world_interpolator.character_offset(map, tile);
+                    let (du, dv) = mesh::screen_to_tile_delta(
+                        ox as f32 / SUBPIXEL_UNIT as f32,
+                        oy as f32 / SUBPIXEL_UNIT as f32,
+                    );
+                    u += du;
+                    v += dv;
+                }
+                let seed = tile.map_or(0, |t| {
+                    u32::from(t.x).wrapping_mul(73_856_093)
+                        ^ u32::from(t.y).wrapping_mul(19_349_663)
+                }) ^ s.kind as u32;
+                SourceInput {
+                    tile_x: s.x,
+                    tile_y: s.y,
+                    u,
+                    v,
+                    strength: f32::from(s.strength) * field::flicker(time, seed),
+                }
+            })
+            .collect()
+    }
+
+    /// Body of [`Self::draw_world`] once the light field is up to date.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_world_lit(
+        &mut self,
+        canvas: &mut Canvas<Window>,
+        gfx: &mut GraphicsCache<'_>,
+        ps: &PlayerState,
+        field: &LightField,
+        smooth: bool,
+        shadows_enabled: bool,
+        spell_effects_enabled: bool,
+        show_names: bool,
+        show_proz: bool,
+        show_danger_glyphs: bool,
+        hide: bool,
         camera_shake: (i32, i32),
     ) -> Result<(), String> {
         let map = ps.map();
@@ -843,7 +1051,55 @@ impl GameScene {
         let cam_yoff = cam_yoff_base + camera_shake.1 * SUBPIXEL_UNIT;
         let hover_highlight = self.resolve_hover_highlight(ps);
 
-        Self::draw_background_pass(canvas, gfx, ps, hover_highlight, cam_xoff, cam_yoff)?;
+        let mut lighting = if smooth {
+            Lighting::Smooth(field)
+        } else {
+            Lighting::Classic
+        };
+        if smooth {
+            Self::draw_background_pass(
+                canvas,
+                gfx,
+                ps,
+                Lighting::Unlit,
+                hover_highlight,
+                cam_xoff,
+                cam_yoff,
+                FloorPass::Visible,
+            )?;
+            let started = std::time::Instant::now();
+            let lit = self.draw_floor_lightmap(canvas, field, cam_xoff, cam_yoff);
+            self.perf_profiler.record_sample(
+                super::perf_profiler::PerfLabel::DrawLighting,
+                started.elapsed(),
+            );
+            if let Err(e) = lit {
+                log::warn!("Smooth lighting unavailable ({e}); falling back to Classic");
+                self.smooth_lighting_failed = true;
+                lighting = Lighting::Classic;
+            }
+            Self::draw_background_pass(
+                canvas,
+                gfx,
+                ps,
+                lighting,
+                hover_highlight,
+                cam_xoff,
+                cam_yoff,
+                FloorPass::HiddenAndExtras,
+            )?;
+        } else {
+            Self::draw_background_pass(
+                canvas,
+                gfx,
+                ps,
+                Lighting::Classic,
+                hover_highlight,
+                cam_xoff,
+                cam_yoff,
+                FloorPass::All,
+            )?;
+        }
 
         // A walking character is painted in the slot of the tile it is visually nearest to,
         // not the tile that owns it, so it sorts correctly against neighbouring objects.
@@ -878,7 +1134,16 @@ impl GameScene {
 
                 let pos = self.tile_pos(map, tile, x, y, cam_xoff, cam_yoff);
 
-                Self::draw_tile_object(canvas, gfx, ps, tile, pos, hover_highlight, hide)?;
+                Self::draw_tile_object(
+                    canvas,
+                    gfx,
+                    ps,
+                    lighting,
+                    tile,
+                    pos,
+                    hover_highlight,
+                    hide,
+                )?;
                 let own = (Self::draw_slot(ps, pos) == (x, y)).then_some(pos);
                 let movers = incoming.get(&(x, y)).into_iter().flatten().copied();
                 for cpos in own.into_iter().chain(movers) {
@@ -889,6 +1154,7 @@ impl GameScene {
                         canvas,
                         gfx,
                         ps,
+                        lighting,
                         ctile,
                         cpos,
                         hover_highlight,
@@ -912,8 +1178,8 @@ impl GameScene {
                         )?;
                     }
                 }
-                Self::draw_tile_markers(canvas, gfx, ps, tile, pos)?;
-                Self::draw_tile_overlays(canvas, gfx, tile, pos, spell_effects_enabled)?;
+                Self::draw_tile_markers(canvas, gfx, ps, lighting, tile, pos)?;
+                Self::draw_tile_overlays(canvas, gfx, lighting, tile, pos, spell_effects_enabled)?;
             }
         }
 
@@ -1050,6 +1316,7 @@ impl GameScene {
         canvas: &mut Canvas<Window>,
         gfx: &mut GraphicsCache<'_>,
         ps: &PlayerState,
+        lighting: Lighting<'_>,
         tile: &CMapTile,
         pos: TilePos,
         hover_highlight: Option<HoverHighlight>,
@@ -1069,7 +1336,9 @@ impl GameScene {
         let obj =
             Self::resolve_object_sprite(tile.obj1, is_item, x, y, ps.character_info().dir, hide);
 
-        Self::draw_world_sprite(canvas, gfx, obj, x, y, cam_xoff, cam_yoff, 0, 0, tile.light)?;
+        Self::draw_world_sprite(
+            canvas, gfx, lighting, obj, x, y, cam_xoff, cam_yoff, 0, 0, tile.light,
+        )?;
 
         if let Some(HoverHighlight::Item {
             x: hx,
@@ -1092,6 +1361,7 @@ impl GameScene {
         canvas: &mut Canvas<Window>,
         gfx: &mut GraphicsCache<'_>,
         ps: &PlayerState,
+        lighting: Lighting<'_>,
         tile: &CMapTile,
         pos: TilePos,
         hover_highlight: Option<HoverHighlight>,
@@ -1128,7 +1398,7 @@ impl GameScene {
             i32::from(tile.ch_sprite)
         };
         Self::draw_world_sprite(
-            canvas, gfx, ch, x, y, cam_xoff, cam_yoff, ch_xoff, ch_yoff, tile.light,
+            canvas, gfx, lighting, ch, x, y, cam_xoff, cam_yoff, ch_xoff, ch_yoff, tile.light,
         )?;
 
         if let Some(HoverHighlight::Character {
@@ -1162,13 +1432,13 @@ impl GameScene {
 
         if ci.attack_cn != 0 && ci.attack_cn == i32::from(tile.ch_nr) {
             Self::draw_world_sprite(
-                canvas, gfx, 34, x, y, cam_xoff, cam_yoff, ch_xoff, ch_yoff, tile.light,
+                canvas, gfx, lighting, 34, x, y, cam_xoff, cam_yoff, ch_xoff, ch_yoff, tile.light,
             )?;
         }
 
         if ci.misc_action == DR_GIVE as i32 && ci.misc_target1 == i32::from(tile.ch_id) {
             Self::draw_world_sprite(
-                canvas, gfx, 45, x, y, cam_xoff, cam_yoff, ch_xoff, ch_yoff, tile.light,
+                canvas, gfx, lighting, 45, x, y, cam_xoff, cam_yoff, ch_xoff, ch_yoff, tile.light,
             )?;
         }
 
@@ -1285,6 +1555,7 @@ impl GameScene {
         canvas: &mut Canvas<Window>,
         gfx: &mut GraphicsCache<'_>,
         ps: &PlayerState,
+        lighting: Lighting<'_>,
         tile: &CMapTile,
         pos: TilePos,
     ) -> Result<(), String> {
@@ -1301,19 +1572,25 @@ impl GameScene {
             && ci.misc_target1 == i32::from(tile.x)
             && ci.misc_target2 == i32::from(tile.y)
         {
-            Self::draw_world_sprite(canvas, gfx, 32, x, y, cam_xoff, cam_yoff, 0, 0, tile.light)?;
+            Self::draw_world_sprite(
+                canvas, gfx, lighting, 32, x, y, cam_xoff, cam_yoff, 0, 0, tile.light,
+            )?;
         }
         if ci.misc_action == DR_PICKUP as i32
             && ci.misc_target1 == i32::from(tile.x)
             && ci.misc_target2 == i32::from(tile.y)
         {
-            Self::draw_world_sprite(canvas, gfx, 33, x, y, cam_xoff, cam_yoff, 0, 0, tile.light)?;
+            Self::draw_world_sprite(
+                canvas, gfx, lighting, 33, x, y, cam_xoff, cam_yoff, 0, 0, tile.light,
+            )?;
         }
         if ci.misc_action == DR_USE as i32
             && ci.misc_target1 == i32::from(tile.x)
             && ci.misc_target2 == i32::from(tile.y)
         {
-            Self::draw_world_sprite(canvas, gfx, 45, x, y, cam_xoff, cam_yoff, 0, 0, tile.light)?;
+            Self::draw_world_sprite(
+                canvas, gfx, lighting, 45, x, y, cam_xoff, cam_yoff, 0, 0, tile.light,
+            )?;
         }
 
         Ok(())
@@ -1323,6 +1600,7 @@ impl GameScene {
     fn draw_tile_overlays(
         canvas: &mut Canvas<Window>,
         gfx: &mut GraphicsCache<'_>,
+        lighting: Lighting<'_>,
         tile: &CMapTile,
         pos: TilePos,
         spell_effects_enabled: bool,
@@ -1338,7 +1616,8 @@ impl GameScene {
 
         if let Some(sprite) = injured_sprite(tile.flags) {
             Self::draw_world_sprite(
-                canvas, gfx, sprite, x, y, cam_xoff, cam_yoff, ch_xoff, ch_yoff, tile.light,
+                canvas, gfx, lighting, sprite, x, y, cam_xoff, cam_yoff, ch_xoff, ch_yoff,
+                tile.light,
             )?;
         }
 
@@ -1349,13 +1628,13 @@ impl GameScene {
                 (0, 0)
             };
             Self::draw_world_sprite(
-                canvas, gfx, sprite, x, y, cam_xoff, cam_yoff, dx, dy, tile.light,
+                canvas, gfx, lighting, sprite, x, y, cam_xoff, cam_yoff, dx, dy, tile.light,
             )?;
         }
 
         if let Some(sprite) = tomb_sprite(tile.flags) {
             Self::draw_world_sprite(
-                canvas, gfx, sprite, x, y, cam_xoff, cam_yoff, 0, 0, tile.light,
+                canvas, gfx, lighting, sprite, x, y, cam_xoff, cam_yoff, 0, 0, tile.light,
             )?;
         }
 

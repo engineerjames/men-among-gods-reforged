@@ -1,4 +1,5 @@
 use mag_core::constants::{TILEX, TILEY};
+use mag_core::lighting::{LightSource, LightSourceKind};
 
 use crate::types::map::CMapTile;
 
@@ -44,6 +45,21 @@ fn movement_base_status(status: u8) -> Option<u8> {
 pub struct GameMap {
     tiles: Vec<CMapTile>,
     last_setmap_index: Option<u16>,
+    light_sources: Vec<ViewLightSource>,
+}
+
+/// A light source in view-grid coordinates, kept in step with map scrolling
+/// (so it may sit just outside the grid after a scroll).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ViewLightSource {
+    /// View-grid column.
+    pub x: i32,
+    /// View-grid row.
+    pub y: i32,
+    /// Emitter kind.
+    pub kind: LightSourceKind,
+    /// Perception-scaled strength (negative values darken).
+    pub strength: i16,
 }
 
 impl Default for GameMap {
@@ -73,6 +89,46 @@ impl GameMap {
         Self {
             tiles,
             last_setmap_index: None,
+            light_sources: Vec::new(),
+        }
+    }
+
+    /// Light sources currently in view.
+    ///
+    /// # Returns
+    ///
+    /// * The latest `SV_SETLIGHTSOURCES` list, shifted by any later scrolls.
+    pub fn light_sources(&self) -> &[ViewLightSource] {
+        &self.light_sources
+    }
+
+    /// Replaces the light-source list from an `SV_SETLIGHTSOURCES` packet.
+    ///
+    /// # Arguments
+    ///
+    /// * `sources` - Sources in view-grid coordinates.
+    pub fn set_light_sources(&mut self, sources: &[LightSource]) {
+        self.light_sources = sources
+            .iter()
+            .map(|s| ViewLightSource {
+                x: i32::from(s.x),
+                y: i32::from(s.y),
+                kind: s.kind,
+                strength: s.strength,
+            })
+            .collect();
+    }
+
+    /// Moves light sources with the tile grid after a scroll.
+    ///
+    /// # Arguments
+    ///
+    /// * `dx` - Grid column delta applied to every source.
+    /// * `dy` - Grid row delta applied to every source.
+    fn shift_light_sources(&mut self, dx: i32, dy: i32) {
+        for s in &mut self.light_sources {
+            s.x += dx;
+            s.y += dy;
         }
     }
 
@@ -254,43 +310,36 @@ impl GameMap {
         }
     }
 
-    /// Applies a `SV_SETMAP3` lighting update.
+    /// Applies a `SV_SETLIGHT8` lighting update.
     ///
-    /// Starting at `start_index`, the base light value is written directly,
-    /// then subsequent tiles are updated two at a time from the nibble-packed
-    /// `packed` slice (high nibble first).
+    /// Writes one 8-bit light value per tile, starting at `start_index`.
+    /// Values past the end of the grid are ignored.
     ///
     /// # Arguments
-    /// * `start_index` - Flat tile index to begin writing light data.
-    /// * `base_light` - Light value for the first tile (only low 4 bits used).
-    /// * `packed` - Nibble-packed light data for subsequent tiles.
-    pub fn apply_set_map3(&mut self, start_index: u16, base_light: u8, packed: &[u8]) {
-        let mut idx = start_index as usize;
-
-        if let Some(t) = self.tiles.get_mut(idx) {
-            t.light = base_light & 0x0F;
+    /// * `start_index` - Flat tile index of the first value.
+    /// * `values` - Light values (`0..=LIGHT_MAX`, see `mag_core::lighting`).
+    pub fn apply_set_light8(&mut self, start_index: u16, values: &[u8]) {
+        let start = usize::from(start_index);
+        if start >= self.tiles.len() {
+            return;
         }
-        idx += 1;
+        for (tile, &light) in self.tiles[start..].iter_mut().zip(values) {
+            tile.light = light;
+        }
+    }
 
-        for b in packed {
-            let lo = b & 0x0F;
-            let hi = (b >> 4) & 0x0F;
-
-            if idx >= self.tiles.len() {
-                break;
-            }
-            if let Some(t) = self.tiles.get_mut(idx) {
-                t.light = hi;
-            }
-            idx += 1;
-
-            if idx >= self.tiles.len() {
-                break;
-            }
-            if let Some(t) = self.tiles.get_mut(idx) {
-                t.light = lo;
-            }
-            idx += 1;
+    /// Applies a `SV_SETAMBIENT8` update (daylight-only light per tile).
+    ///
+    /// # Arguments
+    /// * `start_index` - Flat tile index of the first value.
+    /// * `values` - Ambient light values (`0..=LIGHT_MAX`).
+    pub fn apply_set_ambient8(&mut self, start_index: u16, values: &[u8]) {
+        let start = usize::from(start_index);
+        if start >= self.tiles.len() {
+            return;
+        }
+        for (tile, &ambient) in self.tiles[start..].iter_mut().zip(values) {
+            tile.ambient = ambient;
         }
     }
 
@@ -324,6 +373,7 @@ impl GameMap {
 
     /// Scrolls all tiles one position to the right (drops the leftmost column).
     pub fn scroll_right(&mut self) {
+        self.shift_light_sources(-1, 0);
         let len = self.tiles.len();
         if len < 2 {
             return;
@@ -333,6 +383,7 @@ impl GameMap {
 
     /// Scrolls all tiles one position to the left (drops the rightmost column).
     pub fn scroll_left(&mut self) {
+        self.shift_light_sources(1, 0);
         let len = self.tiles.len();
         if len < 2 {
             return;
@@ -342,6 +393,7 @@ impl GameMap {
 
     /// Scrolls all tiles one row downward (drops the top row).
     pub fn scroll_down(&mut self) {
+        self.shift_light_sources(0, -1);
         let len = self.tiles.len();
         if TILEX == 0 || len <= TILEX {
             return;
@@ -351,6 +403,7 @@ impl GameMap {
 
     /// Scrolls all tiles one row upward (drops the bottom row).
     pub fn scroll_up(&mut self) {
+        self.shift_light_sources(0, 1);
         let len = self.tiles.len();
         if TILEX == 0 || len <= TILEX {
             return;
@@ -360,6 +413,7 @@ impl GameMap {
 
     /// Scrolls tiles diagonally: one position left and one row up.
     pub fn scroll_left_up(&mut self) {
+        self.shift_light_sources(1, 1);
         let len = self.tiles.len();
         let shift = TILEX + 1;
         if shift == 0 || len <= shift {
@@ -370,6 +424,7 @@ impl GameMap {
 
     /// Scrolls tiles diagonally: one position left and one row down.
     pub fn scroll_left_down(&mut self) {
+        self.shift_light_sources(1, -1);
         let len = self.tiles.len();
         if TILEX == 0 {
             return;
@@ -383,6 +438,7 @@ impl GameMap {
 
     /// Scrolls tiles diagonally: one position right and one row up.
     pub fn scroll_right_up(&mut self) {
+        self.shift_light_sources(-1, 1);
         let len = self.tiles.len();
         if TILEX == 0 {
             return;
@@ -397,6 +453,7 @@ impl GameMap {
 
     /// Scrolls tiles diagonally: one position right and one row down.
     pub fn scroll_right_down(&mut self) {
+        self.shift_light_sources(-1, -1);
         let len = self.tiles.len();
         let shift = TILEX + 1;
         if shift == 0 || len <= shift {
@@ -644,13 +701,62 @@ mod tests {
     }
 
     #[test]
-    fn apply_set_map3_lighting() {
+    fn apply_set_ambient8_writes_run() {
         let mut map = GameMap::new();
-        // base_light=7 at index 0, then packed [0xAB] --> hi=0xA at 1, lo=0xB at 2
-        map.apply_set_map3(0, 7, &[0xAB]);
-        assert_eq!(map.tile_at_index(0).unwrap().light, 7);
-        assert_eq!(map.tile_at_index(1).unwrap().light, 0xA);
-        assert_eq!(map.tile_at_index(2).unwrap().light, 0xB);
+        map.apply_set_ambient8(3, &[20, 21]);
+        assert_eq!(map.tile_at_index(3).unwrap().ambient, 20);
+        assert_eq!(map.tile_at_index(4).unwrap().ambient, 21);
+        assert_eq!(map.tile_at_index(3).unwrap().light, 0);
+    }
+
+    #[test]
+    fn light_sources_follow_tile_content_on_scroll() {
+        let mut map = GameMap::new();
+        map.set_light_sources(&[LightSource {
+            x: 10,
+            y: 20,
+            kind: LightSourceKind::Item,
+            strength: 50,
+        }]);
+        // A marker tile under the source must stay under it after every scroll.
+        let idx = GameMap::tile_index(10, 20).unwrap();
+        map.tile_at_index_mut(idx).unwrap().ba_sprite = 777;
+        type Scroll = fn(&mut GameMap);
+        let scrolls: [Scroll; 8] = [
+            GameMap::scroll_right,
+            GameMap::scroll_left,
+            GameMap::scroll_down,
+            GameMap::scroll_up,
+            GameMap::scroll_left_up,
+            GameMap::scroll_left_down,
+            GameMap::scroll_right_up,
+            GameMap::scroll_right_down,
+        ];
+        for scroll in scrolls {
+            scroll(&mut map);
+            let s = map.light_sources()[0];
+            let tile = map.tile_at_xy(s.x as usize, s.y as usize).unwrap();
+            assert_eq!(tile.ba_sprite, 777);
+        }
+    }
+
+    #[test]
+    fn apply_set_light8_writes_run() {
+        let mut map = GameMap::new();
+        map.apply_set_light8(10, &[65, 30, 0]);
+        assert_eq!(map.tile_at_index(9).unwrap().light, 0);
+        assert_eq!(map.tile_at_index(10).unwrap().light, 65);
+        assert_eq!(map.tile_at_index(11).unwrap().light, 30);
+        assert_eq!(map.tile_at_index(12).unwrap().light, 0);
+    }
+
+    #[test]
+    fn apply_set_light8_clips_at_map_end() {
+        let mut map = GameMap::new();
+        let last = (TILEX * TILEY - 1) as u16;
+        map.apply_set_light8(last, &[40, 41, 42]);
+        assert_eq!(map.tile_at_index(last as usize).unwrap().light, 40);
+        map.apply_set_light8(last + 1, &[1]);
     }
 
     #[test]

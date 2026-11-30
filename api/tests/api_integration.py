@@ -23,8 +23,8 @@ _LAST_REQUEST_AT: float = 0.0
 _MIN_REQUEST_INTERVAL: float = 1.1
 _SUFFIX_COUNTER: int = 0
 _SSL_CONTEXT: ssl.SSLContext | None = None
-CLIENT_VERSION: int = 0x020E07
-MIN_CLIENT_VERSION: int = 0x020E06
+CLIENT_VERSION: int = 0x020E08
+MIN_CLIENT_VERSION: int = 0x020E08
 
 
 def unique_suffix() -> str:

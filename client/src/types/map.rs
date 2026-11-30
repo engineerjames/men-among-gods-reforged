@@ -25,6 +25,8 @@ pub struct CMapTile {
     pub y: u16,
     pub ba_sprite: i16,
     pub light: u8,
+    /// Daylight-only light reaching the tile (`SV_SETAMBIENT8`).
+    pub ambient: u8,
     pub flags: u32,
     pub flags2: u32,
 

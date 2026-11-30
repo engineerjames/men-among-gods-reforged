@@ -12,6 +12,7 @@
 
 mod controller_input;
 mod game_math;
+mod lighting;
 mod net_events;
 mod perf_profiler;
 mod profile;
@@ -776,6 +777,20 @@ pub struct GameScene {
     tick_scheduler: TickScheduler,
     /// Interpolates camera and character positions between applied ticks.
     world_interpolator: WorldInterpolator,
+    /// Smoothed per-tile light used by Smooth lighting.
+    light_field: lighting::LightField,
+    /// Reused floor-lightmap vertex buffer.
+    lightmap_verts: Vec<sdl2::render::Vertex>,
+    /// Reused floor-lightmap index buffer.
+    lightmap_indices: Vec<u32>,
+    /// Reused per-vertex source-light accumulator for the floor lightmap.
+    lightmap_scratch: Vec<f32>,
+    /// When the light field was last updated (drives its fade).
+    last_light_update: Option<Instant>,
+    /// Set when the renderer rejects geometry; forces Classic lighting.
+    smooth_lighting_failed: bool,
+    /// Time origin for light-source flicker.
+    light_epoch: Instant,
 }
 
 impl GameScene {
@@ -972,6 +987,13 @@ impl GameScene {
             sim_ticker: 0,
             tick_scheduler: TickScheduler::new(Instant::now()),
             world_interpolator: WorldInterpolator::new(),
+            light_field: lighting::LightField::default(),
+            lightmap_verts: Vec::new(),
+            lightmap_indices: Vec::new(),
+            lightmap_scratch: Vec::new(),
+            last_light_update: None,
+            smooth_lighting_failed: false,
+            light_epoch: Instant::now(),
         }
     }
 
@@ -2154,11 +2176,23 @@ impl Scene for GameScene {
     /// Supported actions: `profile [secs]` starts the render profiler.
     fn automation_action(
         &mut self,
-        _app_state: &mut AppState<'_>,
+        app_state: &mut AppState<'_>,
         action: &str,
         args: &[String],
     ) -> Result<(), String> {
         match action {
+            "lighting" => {
+                app_state.settings.lighting_mode = match args.first().map(String::as_str) {
+                    Some("classic") => crate::preferences::LightingMode::Classic,
+                    Some("smooth") => crate::preferences::LightingMode::Smooth,
+                    other => {
+                        return Err(format!(
+                            "lighting: expected `classic` or `smooth`, got {other:?}"
+                        ));
+                    }
+                };
+                Ok(())
+            }
             "profile" => {
                 let secs = match args.first() {
                     Some(raw) => raw
@@ -2800,6 +2834,7 @@ impl Scene for GameScene {
             settings.show_proz,
             settings.show_danger_glyphs,
             settings.hide,
+            settings.lighting_mode,
             camera_shake,
         )?;
         self.perf_profiler.end_sample(PerfLabel::DrawWorld);

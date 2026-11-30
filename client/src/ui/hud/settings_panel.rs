@@ -14,7 +14,7 @@ use mag_core::autoloot::AutolootConfig;
 use mag_core::constants::{SERVER_MAPX, SERVER_MAPY};
 
 use crate::font_cache;
-use crate::preferences::{DisplayMode, Settings};
+use crate::preferences::{DisplayMode, LightingMode, Settings};
 use crate::types::controller::{CONTROLLER_BIND_SLOTS, ControllerBindings, ControllerButton};
 use crate::types::mouse::{ExtraMouseButton, MouseModifier, MouseModifierBindings};
 use crate::ui::RenderContext;
@@ -80,7 +80,8 @@ const DS_ROW_H: i32 = 14;
 const WEATHER_INTENSITY_STEP: f32 = 0.05;
 const DS_Y_SHADOWS: i32 = TITLE_BAR_H + 8;
 const DS_Y_SPELL_FX: i32 = DS_Y_SHADOWS + DS_ROW_H;
-const DS_Y_NAMES: i32 = DS_Y_SPELL_FX + DS_ROW_H;
+const DS_Y_SMOOTH_LIGHTING: i32 = DS_Y_SPELL_FX + DS_ROW_H;
+const DS_Y_NAMES: i32 = DS_Y_SMOOTH_LIGHTING + DS_ROW_H;
 const DS_Y_HEALTH: i32 = DS_Y_NAMES + DS_ROW_H;
 const DS_Y_DANGER: i32 = DS_Y_HEALTH + DS_ROW_H;
 const DS_Y_HELPER_TEXT: i32 = DS_Y_DANGER + DS_ROW_H;
@@ -271,9 +272,26 @@ pub(super) fn draw_sub_panel_frame(
 // DisplaySettingsSubPanel
 // ===========================================================================
 
+/// Maps the "Smooth Lighting" checkbox state to a [`LightingMode`].
+///
+/// # Arguments
+///
+/// * `checked` - Whether the checkbox is checked.
+///
+/// # Returns
+///
+/// * [`LightingMode::Smooth`] when checked, otherwise [`LightingMode::Classic`].
+fn lighting_mode_from_checked(checked: bool) -> LightingMode {
+    if checked {
+        LightingMode::Smooth
+    } else {
+        LightingMode::Classic
+    }
+}
+
 /// Sub-panel for display/visual settings.
 ///
-/// Contains visual toggles (shadows, spell effects, names, health, helper
+/// Contains visual toggles (shadows, spell effects, smooth lighting, names, health, helper
 /// text, hide walls, chat auto-hide) and display controls (mode, pixel-perfect scaling,
 /// VSync).
 struct DisplaySettingsSubPanel {
@@ -282,6 +300,7 @@ struct DisplaySettingsSubPanel {
     title_bar: TitleBar,
     chk_shadows: Checkbox,
     chk_spell_effects: Checkbox,
+    chk_smooth_lighting: Checkbox,
     chk_show_names: Checkbox,
     chk_show_health: Checkbox,
     chk_show_danger: Checkbox,
@@ -299,10 +318,10 @@ struct DisplaySettingsSubPanel {
     /// Whether the weather-intensity slider is currently being adjusted
     /// via controller navigation.
     weather_adjusting: bool,
-    /// Controller focus index. 0=Shadows, 1=SpellEffects, 2=ShowNames,
-    /// 3=ShowHealth, 4=Danger, 5=HelperText, 6=HideWalls, 7=ChatAutoHide,
-    /// 8=HelperWindow, 9=DisplayMode, 10=PixelPerfect, 11=VSync, 12=Weather,
-    /// 13=WeatherIntensity, 14=Close.
+    /// Controller focus index. 0=Shadows, 1=SpellEffects, 2=SmoothLighting,
+    /// 3=ShowNames, 4=ShowHealth, 5=Danger, 6=HelperText, 7=HideWalls,
+    /// 8=ChatAutoHide, 9=HelperWindow, 10=DisplayMode, 11=PixelPerfect,
+    /// 12=VSync, 13=Weather, 14=WeatherIntensity, 15=Close.
     controller_focused: Option<usize>,
 }
 
@@ -334,6 +353,11 @@ impl DisplaySettingsSubPanel {
             chk_spell_effects: Checkbox::new(
                 Bounds::new(x, origin_y + DS_Y_SPELL_FX, w, DS_ROW_H as u32),
                 "Enable Spell Effects",
+                0,
+            ),
+            chk_smooth_lighting: Checkbox::new(
+                Bounds::new(x, origin_y + DS_Y_SMOOTH_LIGHTING, w, DS_ROW_H as u32),
+                "Smooth Lighting",
                 0,
             ),
             chk_show_names: Checkbox::new(
@@ -410,28 +434,29 @@ impl DisplaySettingsSubPanel {
     }
 
     /// Number of focusable elements in the display sub-panel.
-    const FOCUSABLE_COUNT: usize = 15;
+    const FOCUSABLE_COUNT: usize = 16;
 
     /// Applies controller focus highlighting.
     fn apply_controller_focus(&mut self) {
         let f = self.controller_focused;
         self.chk_shadows.set_hovered(f == Some(0));
         self.chk_spell_effects.set_hovered(f == Some(1));
-        self.chk_show_names.set_hovered(f == Some(2));
-        self.chk_show_health.set_hovered(f == Some(3));
-        self.chk_show_danger.set_hovered(f == Some(4));
-        self.chk_helper_text.set_hovered(f == Some(5));
-        self.chk_hide_walls.set_hovered(f == Some(6));
-        self.chk_chat_auto_hide.set_hovered(f == Some(7));
-        self.chk_helper_window.set_hovered(f == Some(8));
-        self.drp_display_mode.set_hovered(f == Some(9));
-        self.chk_pixel_perfect.set_hovered(f == Some(10));
-        self.chk_vsync.set_hovered(f == Some(11));
-        self.chk_weather.set_hovered(f == Some(12));
-        self.sld_weather_intensity.set_hovered(f == Some(13));
+        self.chk_smooth_lighting.set_hovered(f == Some(2));
+        self.chk_show_names.set_hovered(f == Some(3));
+        self.chk_show_health.set_hovered(f == Some(4));
+        self.chk_show_danger.set_hovered(f == Some(5));
+        self.chk_helper_text.set_hovered(f == Some(6));
+        self.chk_hide_walls.set_hovered(f == Some(7));
+        self.chk_chat_auto_hide.set_hovered(f == Some(8));
+        self.chk_helper_window.set_hovered(f == Some(9));
+        self.drp_display_mode.set_hovered(f == Some(10));
+        self.chk_pixel_perfect.set_hovered(f == Some(11));
+        self.chk_vsync.set_hovered(f == Some(12));
+        self.chk_weather.set_hovered(f == Some(13));
+        self.sld_weather_intensity.set_hovered(f == Some(14));
         self.sld_weather_intensity
-            .set_active(f == Some(13) && self.weather_adjusting);
-        self.btn_close.set_hovered(f == Some(14));
+            .set_active(f == Some(14) && self.weather_adjusting);
+        self.btn_close.set_hovered(f == Some(15));
     }
 
     /// Loads widget values from the data snapshot.
@@ -443,6 +468,8 @@ impl DisplaySettingsSubPanel {
         self.chk_shadows.set_checked(data.shadows_enabled);
         self.chk_spell_effects
             .set_checked(data.spell_effects_enabled);
+        self.chk_smooth_lighting
+            .set_checked(data.lighting_mode == LightingMode::Smooth);
         self.chk_show_names.set_checked(data.show_names);
         self.chk_show_health.set_checked(data.show_health_pct);
         self.chk_show_danger.set_checked(data.show_danger_glyphs);
@@ -474,6 +501,12 @@ impl DisplaySettingsSubPanel {
             self.pending_actions.push(WidgetAction::SetSpellEffects(
                 self.chk_spell_effects.is_checked(),
             ));
+        }
+        if self.chk_smooth_lighting.was_toggled() {
+            self.pending_actions
+                .push(WidgetAction::SetLightingMode(lighting_mode_from_checked(
+                    self.chk_smooth_lighting.is_checked(),
+                )));
         }
         if self.chk_show_names.was_toggled() {
             self.pending_actions
@@ -543,6 +576,7 @@ impl DisplaySettingsSubPanel {
             .set_bar_position(self.bounds.x, self.bounds.y);
         shift(&mut self.chk_shadows, dx, dy);
         shift(&mut self.chk_spell_effects, dx, dy);
+        shift(&mut self.chk_smooth_lighting, dx, dy);
         shift(&mut self.chk_show_names, dx, dy);
         shift(&mut self.chk_show_health, dx, dy);
         shift(&mut self.chk_show_danger, dx, dy);
@@ -622,44 +656,50 @@ impl DisplaySettingsSubPanel {
                         self.pending_actions.push(WidgetAction::SetSpellEffects(v));
                     }
                     Some(2) => {
+                        let v = !self.chk_smooth_lighting.is_checked();
+                        self.chk_smooth_lighting.set_checked(v);
+                        self.pending_actions
+                            .push(WidgetAction::SetLightingMode(lighting_mode_from_checked(v)));
+                    }
+                    Some(3) => {
                         let v = !self.chk_show_names.is_checked();
                         self.chk_show_names.set_checked(v);
                         self.pending_actions.push(WidgetAction::SetShowNames(v));
                     }
-                    Some(3) => {
+                    Some(4) => {
                         let v = !self.chk_show_health.is_checked();
                         self.chk_show_health.set_checked(v);
                         self.pending_actions.push(WidgetAction::SetShowHealthPct(v));
                     }
-                    Some(4) => {
+                    Some(5) => {
                         let v = !self.chk_show_danger.is_checked();
                         self.chk_show_danger.set_checked(v);
                         self.pending_actions
                             .push(WidgetAction::SetShowDangerGlyphs(v));
                     }
-                    Some(5) => {
+                    Some(6) => {
                         let v = !self.chk_helper_text.is_checked();
                         self.chk_helper_text.set_checked(v);
                         self.pending_actions
                             .push(WidgetAction::SetShowHelperText(v));
                     }
-                    Some(6) => {
+                    Some(7) => {
                         let v = !self.chk_hide_walls.is_checked();
                         self.chk_hide_walls.set_checked(v);
                         self.pending_actions.push(WidgetAction::SetHideWalls(v));
                     }
-                    Some(7) => {
+                    Some(8) => {
                         let v = !self.chk_chat_auto_hide.is_checked();
                         self.chk_chat_auto_hide.set_checked(v);
                         self.pending_actions.push(WidgetAction::SetChatAutoHide(v));
                     }
-                    Some(8) => {
+                    Some(9) => {
                         let v = !self.chk_helper_window.is_checked();
                         self.chk_helper_window.set_checked(v);
                         self.pending_actions
                             .push(WidgetAction::SetShowHelperWindow(v));
                     }
-                    Some(9) => {
+                    Some(10) => {
                         // Cycle display mode dropdown.
                         let next =
                             (self.drp_display_mode.selected_index() + 1) % DisplayMode::ALL.len();
@@ -667,30 +707,30 @@ impl DisplaySettingsSubPanel {
                         self.pending_actions
                             .push(WidgetAction::SetDisplayMode(DisplayMode::ALL[next]));
                     }
-                    Some(10) => {
+                    Some(11) => {
                         let v = !self.chk_pixel_perfect.is_checked();
                         self.chk_pixel_perfect.set_checked(v);
                         self.pending_actions
                             .push(WidgetAction::SetPixelPerfectScaling(v));
                     }
-                    Some(11) => {
+                    Some(12) => {
                         let v = !self.chk_vsync.is_checked();
                         self.chk_vsync.set_checked(v);
                         self.pending_actions.push(WidgetAction::SetVSync(v));
                     }
-                    Some(12) => {
+                    Some(13) => {
                         let v = !self.chk_weather.is_checked();
                         self.chk_weather.set_checked(v);
                         self.sld_weather_intensity.set_enabled(v);
                         self.pending_actions.push(WidgetAction::SetWeather(v));
                     }
-                    Some(13) => {
+                    Some(14) => {
                         // Enter weather-intensity adjust mode if enabled.
                         if self.sld_weather_intensity.is_enabled() {
                             self.weather_adjusting = true;
                         }
                     }
-                    Some(14) => {
+                    Some(15) => {
                         self.visible = false;
                         self.controller_focused = None;
                     }
@@ -734,6 +774,7 @@ impl DisplaySettingsSubPanel {
         let children_responses = [
             self.chk_shadows.handle_event(event),
             self.chk_spell_effects.handle_event(event),
+            self.chk_smooth_lighting.handle_event(event),
             self.chk_show_names.handle_event(event),
             self.chk_show_health.handle_event(event),
             self.chk_show_danger.handle_event(event),
@@ -780,6 +821,7 @@ impl DisplaySettingsSubPanel {
 
         self.chk_shadows.render(ctx)?;
         self.chk_spell_effects.render(ctx)?;
+        self.chk_smooth_lighting.render(ctx)?;
         self.chk_show_names.render(ctx)?;
         self.chk_show_health.render(ctx)?;
         self.chk_show_danger.render(ctx)?;
@@ -2286,6 +2328,8 @@ pub struct SettingsPanelData {
     pub shadows_enabled: bool,
     /// Whether spell visual effects are rendered.
     pub spell_effects_enabled: bool,
+    /// Selected world lighting renderer.
+    pub lighting_mode: LightingMode,
     /// Whether weather / ambient particle effects are rendered.
     pub weather_enabled: bool,
     /// Weather intensity multiplier (0.0 = off, 1.0 = full server intensity).
@@ -2351,6 +2395,7 @@ impl SettingsPanelData {
         Self {
             shadows_enabled: settings.shadows_enabled,
             spell_effects_enabled: settings.spell_effects_enabled,
+            lighting_mode: settings.lighting_mode,
             weather_enabled: settings.weather_enabled,
             weather_intensity: settings.weather_intensity,
             show_names: settings.show_names,
@@ -3255,6 +3300,7 @@ mod tests {
         SettingsPanelData {
             shadows_enabled: true,
             spell_effects_enabled: false,
+            lighting_mode: LightingMode::Classic,
             weather_enabled: true,
             weather_intensity: 0.75,
             show_names: true,
@@ -3349,6 +3395,7 @@ mod tests {
         // Display sub-panel checkboxes.
         assert!(panel.sub_display.chk_shadows.is_checked());
         assert!(!panel.sub_display.chk_spell_effects.is_checked());
+        assert!(!panel.sub_display.chk_smooth_lighting.is_checked());
         assert!(panel.sub_display.chk_show_names.is_checked());
         assert!(panel.sub_display.chk_show_health.is_checked());
         assert!(!panel.sub_display.chk_hide_walls.is_checked());
@@ -3770,6 +3817,39 @@ mod tests {
                 .any(|a| matches!(a, WidgetAction::SetShadows(true))),
             "Expected SetShadows action, got {:?}",
             actions
+        );
+    }
+
+    #[test]
+    fn display_sub_panel_smooth_lighting_toggles_mode() {
+        let mut panel = make_panel();
+        panel.sync_state(&SettingsPanelData::from_settings(&Settings::default()));
+        panel.toggle();
+        panel.handle_event(&left_click(15, Y_DISPLAY_BTN + 5));
+        assert!(panel.sub_display.visible);
+        let _ = panel.take_actions();
+        // Defaults to Smooth, so the first click switches to Classic.
+        assert!(panel.sub_display.chk_smooth_lighting.is_checked());
+        let chk_b = *panel.sub_display.chk_smooth_lighting.bounds();
+        panel.handle_event(&left_click(chk_b.x + 5, chk_b.y + 2));
+        let actions = panel.take_actions();
+        assert!(
+            actions
+                .iter()
+                .any(|a| matches!(a, WidgetAction::SetLightingMode(LightingMode::Classic))),
+            "Expected SetLightingMode(Classic), got {:?}",
+            actions
+        );
+
+        // Controller focus index 2 is the smooth-lighting checkbox.
+        panel.sub_display.controller_focused = Some(2);
+        panel.sub_display.handle_event(&UiEvent::NavConfirm);
+        assert!(panel.sub_display.chk_smooth_lighting.is_checked());
+        assert!(
+            panel
+                .take_actions()
+                .iter()
+                .any(|a| matches!(a, WidgetAction::SetLightingMode(LightingMode::Smooth)))
         );
     }
 

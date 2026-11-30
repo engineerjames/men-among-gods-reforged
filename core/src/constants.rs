@@ -7,8 +7,8 @@ use bitflags::bitflags;
 // =============================================================================
 
 /// Version number encoded as major.minor.patch in hex
-pub const VERSION: u32 = 0x020E07;
-pub const MINVERSION: u32 = 0x020E06;
+pub const VERSION: u32 = 0x020E08;
+pub const MINVERSION: u32 = 0x020E08;
 
 /// Ticks per second
 pub const TICKS: i32 = 36;
