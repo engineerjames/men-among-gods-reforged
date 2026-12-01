@@ -8,10 +8,18 @@ use crate::constants::{TARGET_HEIGHT_INT, TARGET_WIDTH_INT};
 use crate::scenes::game::{FLOOR_TILE_HEIGHT, FLOOR_TILE_WIDTH, GameScene};
 use crate::types::map::SUBPIXEL_UNIT;
 
-/// Spacing (logical pixels) of the screen-space floor lightmap grid.
-/// Colours are interpolated between grid points, so light circles stay
-/// smooth while the per-frame evaluation stays cheap.
-const LIGHTMAP_STEP: f32 = 6.0;
+/// Horizontal spacing (logical pixels) of the floor lightmap grid.
+///
+/// The grid is anchored to the ground, not the screen, and its spacing is the
+/// on-screen size of half a tile (`8 × 4`): every vertex sits on a fixed
+/// ground point (a tile centre, edge midpoint or corner, or the middle of a
+/// half-tile cell), so a light or shadow that stays put on the map is sampled
+/// identically while the camera scrolls instead of rippling.
+const LIGHTMAP_STEP_X: f32 = (FLOOR_TILE_WIDTH / 4) as f32;
+
+/// Vertical spacing (logical pixels) of the floor lightmap grid
+/// (see [`LIGHTMAP_STEP_X`]).
+const LIGHTMAP_STEP_Y: f32 = (FLOOR_TILE_HEIGHT / 4) as f32;
 
 /// Triangle indices of a lit sprite quad split into two columns.
 ///
@@ -68,18 +76,32 @@ pub(in crate::scenes::game) fn build_floor_lightmap(
     indices: &mut Vec<u32>,
     scratch: &mut Vec<f32>,
 ) {
-    let cols = (TARGET_WIDTH_INT as f32 / LIGHTMAP_STEP).ceil() as usize + 1;
-    let rows = (TARGET_HEIGHT_INT as f32 / LIGHTMAP_STEP).ceil() as usize + 1;
+    // Grid columns/rows: the screen plus up to two steps of anchoring slack.
+    let cols = (TARGET_WIDTH_INT as f32 / LIGHTMAP_STEP_X).ceil() as usize + 3;
+    let rows = (TARGET_HEIGHT_INT as f32 / LIGHTMAP_STEP_Y).ceil() as usize + 2;
 
     // Ground-plane centre of grid tile (0, 0); screen points are mapped back
     // to fractional tile coordinates relative to it.
     let (cx0, cy0) = GameScene::tile_ground_diamond_origin(0, 0, cam_xoff, cam_yoff);
     let cy0 = cy0 + (FLOOR_TILE_HEIGHT / 2) as f32;
-    let tile_at = |i: usize, j: usize| {
-        screen_to_tile_delta(
-            i as f32 * LIGHTMAP_STEP - cx0,
-            j as f32 * LIGHTMAP_STEP - cy0,
+    // Anchor vertex (0, 0) on a half-tile lattice point (`(kx + ky)` even
+    // steps from the tile centre) at or just above-left of the screen corner.
+    let ky = (cy0 / LIGHTMAP_STEP_Y).ceil() as i32;
+    let mut kx = (cx0 / LIGHTMAP_STEP_X).ceil() as i32;
+    if (kx + ky) % 2 != 0 {
+        kx += 1;
+    }
+    let ox = cx0 - kx as f32 * LIGHTMAP_STEP_X;
+    let oy = cy0 - ky as f32 * LIGHTMAP_STEP_Y;
+    let screen_at = |i: usize, j: usize| {
+        (
+            ox + i as f32 * LIGHTMAP_STEP_X,
+            oy + j as f32 * LIGHTMAP_STEP_Y,
         )
+    };
+    let tile_at = |i: usize, j: usize| {
+        let (x, y) = screen_at(i, j);
+        screen_to_tile_delta(x - cx0, y - cy0)
     };
 
     scratch.clear();
@@ -94,13 +116,13 @@ pub(in crate::scenes::game) fn build_floor_lightmap(
         let (su, sv) = src.position();
         let sx = cx0 + (su + sv) * (FLOOR_TILE_WIDTH / 2) as f32;
         let sy = cy0 + (su - sv) * (FLOOR_TILE_HEIGHT / 2) as f32;
-        let span = |c: f32, r: f32, n: usize| {
-            let lo = ((c - r) / LIGHTMAP_STEP).floor().max(0.0) as usize;
-            let hi = (((c + r) / LIGHTMAP_STEP).ceil().max(0.0) as usize).min(n - 1);
+        let span = |c: f32, r: f32, o: f32, step: f32, n: usize| {
+            let lo = ((c - r - o) / step).floor().max(0.0) as usize;
+            let hi = (((c + r - o) / step).ceil().max(0.0) as usize).min(n - 1);
             (lo, hi)
         };
-        let (i0, i1) = span(sx, reach_x, cols);
-        let (j0, j1) = span(sy, reach_y, rows);
+        let (i0, i1) = span(sx, reach_x, ox, LIGHTMAP_STEP_X, cols);
+        let (j0, j1) = span(sy, reach_y, oy, LIGHTMAP_STEP_Y, rows);
         if i0 > i1 || j0 > j1 {
             continue;
         }
@@ -120,13 +142,8 @@ pub(in crate::scenes::game) fn build_floor_lightmap(
             let vis = field.visibility(u, v);
             let shade = field.shade(u, v, scratch[j * cols + i]).map(|c| c * vis);
             let color = to_color(shade);
-            verts.push(vertex(
-                i as f32 * LIGHTMAP_STEP,
-                j as f32 * LIGHTMAP_STEP,
-                color,
-                0.0,
-                0.0,
-            ));
+            let (x, y) = screen_at(i, j);
+            verts.push(vertex(x, y, color, 0.0, 0.0));
         }
     }
 
@@ -138,7 +155,14 @@ pub(in crate::scenes::game) fn build_floor_lightmap(
             for i in 0..cols - 1 {
                 let a = j * cols + i;
                 let (b, c, d) = (a + 1, a + cols, a + cols + 1);
-                indices.extend([a, b, d, a, d, c]);
+                // Split each cell along the diagonal joining its two lattice
+                // points (vertex (0, 0) is one), so triangles stay fixed to
+                // the ground as the grid follows the camera.
+                if (i + j) % 2 == 0 {
+                    indices.extend([a, b, d, a, d, c]);
+                } else {
+                    indices.extend([a, b, c, b, d, c]);
+                }
             }
         }
     }
@@ -330,6 +354,35 @@ mod tests {
         let before = indices.as_ptr();
         build_floor_lightmap(&field, 0, 0, &mut verts, &mut indices, &mut scratch);
         assert_eq!(before, indices.as_ptr());
+    }
+
+    #[test]
+    fn floor_lightmap_vertices_stay_on_fixed_ground_points() {
+        let mut field = LightField::default();
+        field.update(&GameMap::new(), &[], 0.0);
+        let (mut verts, mut indices, mut scratch) = (Vec::new(), Vec::new(), Vec::new());
+        let on_grid = |x: f32, step: f32| ((x / step) - (x / step).round()).abs() < 1e-3;
+        for (cam_x, cam_y) in [
+            (0, 0),
+            (3 * SUBPIXEL_UNIT + 7, -5 * SUBPIXEL_UNIT / 2),
+            (-13 * SUBPIXEL_UNIT, 11),
+        ] {
+            build_floor_lightmap(&field, cam_x, cam_y, &mut verts, &mut indices, &mut scratch);
+            let (cx0, cy0) = GameScene::tile_ground_diamond_origin(0, 0, cam_x, cam_y);
+            let cy0 = cy0 + (FLOOR_TILE_HEIGHT / 2) as f32;
+            // Every vertex is a quarter-tile ground point; the first is a
+            // half-tile lattice point, so the triangulation is ground-fixed.
+            for vtx in &verts {
+                let (u, v) = screen_to_tile_delta(vtx.position.x - cx0, vtx.position.y - cy0);
+                assert!(on_grid(u, 0.25) && on_grid(v, 0.25), "({u}, {v})");
+            }
+            let (u, v) = screen_to_tile_delta(verts[0].position.x - cx0, verts[0].position.y - cy0);
+            assert!(on_grid(u, 0.5) && on_grid(v, 0.5), "({u}, {v})");
+            // The grid still covers the whole screen.
+            let last = verts.last().unwrap().position;
+            assert!(verts[0].position.x <= 0.0 && verts[0].position.y <= 0.0);
+            assert!(last.x >= TARGET_WIDTH_INT as f32 && last.y >= TARGET_HEIGHT_INT as f32);
+        }
     }
 
     #[test]
