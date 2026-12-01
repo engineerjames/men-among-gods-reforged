@@ -56,9 +56,11 @@ pub fn darkness_bucket(light: u8) -> u8 {
 
 /// Continuous darkness level for a light value.
 ///
-/// Piecewise-linear through the legacy buckets: the smallest light value of
-/// bucket `b` maps exactly to `b`, so smooth lighting keeps the classic look
-/// while removing the visible steps between buckets.
+/// Piecewise-linear through the legacy buckets: the midpoint of bucket `b`'s
+/// light range maps exactly to `b`, so smooth lighting is neither brighter
+/// nor darker than classic on average while removing the visible steps
+/// between buckets. Bucket 0 is anchored at [`LIGHT_MAX`] and bucket 15 at
+/// its top value, so light classic shows as fully dark stays fully dark.
 ///
 /// # Arguments
 ///
@@ -68,19 +70,26 @@ pub fn darkness_bucket(light: u8) -> u8 {
 ///
 /// * Darkness in `0.0..=15.0`.
 pub fn continuous_darkness(light: u8) -> f32 {
-    if light > BUCKET_THRESHOLDS[0] {
+    let last = BUCKET_THRESHOLDS.len();
+    if light >= LIGHT_MAX {
         return 0.0;
     }
-    // Anchors: (smallest light value of bucket b, b) for b = 0..=14, then (1, 15).
+    if light <= BUCKET_THRESHOLDS[last - 1] {
+        return 15.0;
+    }
+    // Anchors: (light value, darkness b), from brightest to darkest.
     let anchor = |b: usize| -> (f32, f32) {
-        if b < BUCKET_THRESHOLDS.len() {
-            (f32::from(BUCKET_THRESHOLDS[b]) + 1.0, b as f32)
+        let l = if b == 0 {
+            f32::from(LIGHT_MAX)
+        } else if b == last {
+            f32::from(BUCKET_THRESHOLDS[last - 1])
         } else {
-            (1.0, 15.0)
-        }
+            (f32::from(BUCKET_THRESHOLDS[b]) + 1.0 + f32::from(BUCKET_THRESHOLDS[b - 1])) / 2.0
+        };
+        (l, b as f32)
     };
     let l = f32::from(light);
-    for b in 0..BUCKET_THRESHOLDS.len() {
+    for b in 0..last {
         let (hi_l, hi_d) = anchor(b);
         let (lo_l, lo_d) = anchor(b + 1);
         if l >= lo_l {
@@ -273,35 +282,39 @@ mod tests {
     }
 
     #[test]
-    fn continuous_darkness_hits_bucket_minimums() {
-        for light in 1..=255u8 {
-            let bucket = darkness_bucket(light);
-            let is_bucket_min = light == 1 || darkness_bucket(light - 1) != bucket;
-            if is_bucket_min && bucket < 15 {
-                assert!(
-                    (continuous_darkness(light) - f32::from(bucket)).abs() < 1e-4,
-                    "light {light}"
-                );
-            }
+    fn continuous_darkness_centres_on_each_bucket() {
+        // Bucket b spans TH[b]+1..=TH[b-1]; its mean darkness should be ~b.
+        for b in 1..BUCKET_THRESHOLDS.len() {
+            let lights = BUCKET_THRESHOLDS[b] + 1..=BUCKET_THRESHOLDS[b - 1];
+            let n = lights.len() as f32;
+            let mean = lights.map(continuous_darkness).sum::<f32>() / n;
+            assert!((mean - b as f32).abs() < 0.15, "bucket {b}: {mean}");
         }
-        assert_eq!(continuous_darkness(0), 15.0);
-        assert_eq!(continuous_darkness(1), 15.0);
+        for light in 0..=2 {
+            assert_eq!(continuous_darkness(light), 15.0);
+        }
         assert_eq!(continuous_darkness(LIGHT_MAX), 0.0);
     }
 
     #[test]
-    fn continuous_darkness_is_monotonic_and_within_bucket() {
+    fn continuous_darkness_is_monotonic_and_near_bucket() {
         let mut prev = f32::INFINITY;
         for light in 0..=LIGHT_MAX {
             let d = continuous_darkness(light);
             assert!(d <= prev, "not monotonic at {light}");
             let bucket = f32::from(darkness_bucket(light));
-            assert!(
-                d <= bucket + 1e-4 && d >= bucket - 1.0 - 1e-4,
-                "light {light}"
-            );
+            assert!((d - bucket).abs() <= 1.0 + 1e-4, "light {light}");
             prev = d;
         }
+    }
+
+    #[test]
+    fn continuous_darkness_is_unbiased_against_buckets() {
+        let mean_error = (0..=LIGHT_MAX)
+            .map(|l| continuous_darkness(l) - f32::from(darkness_bucket(l)))
+            .sum::<f32>()
+            / f32::from(LIGHT_MAX + 1);
+        assert!(mean_error.abs() < 0.1, "mean error {mean_error}");
     }
 
     #[test]

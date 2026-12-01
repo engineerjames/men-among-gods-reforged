@@ -4,12 +4,13 @@
 //!
 //! * **Light sources** (`SV_SETLIGHTSOURCES`): position and
 //!   perception-scaled strength of every lit item and character in view.
-//!   Each source lights the ground with the server's falloff,
-//!   `strength / r²` (true circular distance), out to [`LIGHT_RADIUS`]
-//!   tiles. Walls cast shadows: every source replays the server's
-//!   ring-by-ring line-of-sight flood (`build_vis` / `check_vis`) on the
-//!   client tile grid, using the `MF_SIGHTBLOCK` bit the server sets for
-//!   sight-blocking tiles and items.
+//!   Each source lights the ground with `strength / r^2.5` (true circular
+//!   distance), out to [`LIGHT_RADIUS`] tiles. This is a little steeper than
+//!   the server's `strength / (chebyshev · manhattan)`, so light pools hug
+//!   their sources more tightly than classic lighting. Walls cast shadows:
+//!   every source replays the server's ring-by-ring line-of-sight flood
+//!   (`build_vis` / `check_vis`) on the client tile grid, using the
+//!   `MF_SIGHTBLOCK` bit the server sets for sight-blocking tiles and items.
 //! * **Ambient light** (`SV_SETAMBIENT8`): the daylight reaching each tile,
 //!   interpolated between tile centres and eased over [`FADE_SECS`].
 //!
@@ -135,6 +136,25 @@ fn edge_taper(r2: f32) -> f32 {
     }
 }
 
+/// Distance falloff of a source: `r^-2.5` for squared distance `r2`, with the
+/// source tile itself (`r < 1`) at full strength.
+///
+/// Steeper than inverse-square so light pools stay tight around their
+/// sources; `sqrt(sqrt(r2))` keeps it cheap enough for per-vertex use.
+///
+/// # Arguments
+///
+/// * `r2` - Squared distance from the source in tiles.
+///
+/// # Returns
+///
+/// * Multiplier in `0.0..=1.0`.
+#[inline]
+fn falloff(r2: f32) -> f32 {
+    let r2 = r2.max(1.0);
+    1.0 / (r2 * r2.sqrt().sqrt())
+}
+
 /// Entries in the light-to-brightness lookup table over `0..=LIGHT_MAX`.
 const BRIGHTNESS_LUT_LEN: usize = 512;
 
@@ -194,7 +214,7 @@ impl LitSource {
         if m <= 0.0 {
             return 0.0;
         }
-        self.input.strength * m * edge_taper(r2) / r2.max(1.0)
+        self.input.strength * m * edge_taper(r2) * falloff(r2)
     }
 }
 
@@ -619,11 +639,13 @@ mod tests {
     }
 
     #[test]
-    fn source_falls_off_with_inverse_square_distance() {
+    fn source_falls_off_steeper_than_inverse_square() {
         let f = field(&dark_map(), &[source_at(40, 40, 60.0)]);
         assert_eq!(f.light(40.0, 40.0), 60.0);
-        assert!((f.light(42.0, 40.0) - 15.0).abs() < 1e-3);
-        assert!((f.light(44.0, 40.0) - 60.0 / 16.0).abs() < 1e-3);
+        assert_eq!(f.light(40.5, 40.0), 60.0);
+        assert!((f.light(41.0, 40.0) - 60.0).abs() < 1e-3);
+        assert!((f.light(44.0, 40.0) - 60.0 / 32.0).abs() < 1e-3);
+        assert!(f.light(42.0, 40.0) < 60.0 / 4.0);
         assert_eq!(f.light(51.0, 40.0), 0.0);
     }
 
