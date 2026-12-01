@@ -885,6 +885,26 @@ pub fn plr_change_light_sources_ctx(ctx: &mut PlayerUpdateCtx) {
         .clone_from(&ctx.player.light_sources);
 }
 
+/// Moves the light sources the client holds along with a view scroll.
+///
+/// The client shifts its source list on every scroll packet, so the server's
+/// record of that list has to move too; otherwise an unchanged scene would
+/// differ from the next collected list and be resent on every step. A source
+/// pushed off the grid ends up with coordinates no collected source can
+/// have, which forces a resend.
+///
+/// # Arguments
+///
+/// * `sent` - The list last sent to the client.
+/// * `dx` - Grid column delta of the scroll.
+/// * `dy` - Grid row delta of the scroll.
+fn shift_sent_light_sources(sent: &mut [core::lighting::LightSource], dx: i8, dy: i8) {
+    for src in sent {
+        src.x = src.x.wrapping_add_signed(dx);
+        src.y = src.y.wrapping_add_signed(dy);
+    }
+}
+
 /// Longest run of tiles a single `SV_SETLIGHT8` packet can carry.
 const LIGHT_RUN_MAX: usize = u8::MAX as usize;
 
@@ -909,8 +929,10 @@ const LIGHT_RESEND_DELTA: u8 = 2;
 ///
 /// * Whether the tile should be included in a light update.
 fn light_needs_send(sent: u8, current: u8) -> bool {
-    sent.abs_diff(current) >= LIGHT_RESEND_DELTA
-        || core::lighting::darkness_bucket(sent) != core::lighting::darkness_bucket(current)
+    // Almost every tile is unchanged on any given tick; skip the bucket lookups.
+    sent != current
+        && (sent.abs_diff(current) >= LIGHT_RESEND_DELTA
+            || core::lighting::darkness_bucket(sent) != core::lighting::darkness_bucket(current))
 }
 
 /// A per-tile 8-bit light channel carried by its own run packet.
@@ -1299,6 +1321,13 @@ pub fn plr_change_position_ctx(ctx: &mut PlayerUpdateCtx) {
             ctx.player
                 .cmap
                 .copy_within(src_start..(src_start + count), 0);
+        }
+
+        // Every scroll above also moves the client's light sources; a jump
+        // sends no scroll and leaves them where they were.
+        let (dx, dy) = (cpl_x - i32::from(x), cpl_y - i32::from(y));
+        if dx.abs() <= 1 && dy.abs() <= 1 {
+            shift_sent_light_sources(&mut ctx.player.sent_light_sources, dx as i8, dy as i8);
         }
 
         ctx.player.cpl.x = i32::from(x);
@@ -1870,6 +1899,73 @@ mod tests {
             update::with_player_ctx(gs, nr, plr_change_light_sources_ctx);
             assert_eq!(gs.players[nr].tptr, 0);
         });
+    }
+
+    #[test]
+    fn plr_change_position_scroll_keeps_static_light_sources_unsent() {
+        with_test_gs(|gs| {
+            let (cn, nr) = add_test_player(gs);
+            attach_test_socket(gs, nr);
+            gs.characters[cn].skill[core::skills::SK_PERCEPT][5] = 10;
+            let (px, py) = (
+                i32::from(gs.characters[cn].x),
+                i32::from(gs.characters[cn].y),
+            );
+            gs.players[nr].cpl.x = px;
+            gs.players[nr].cpl.y = py;
+            gs.map[map_index((px + 3) as i16, (py + 2) as i16)].it = 1;
+            gs.items[1].used = USE_ACTIVE;
+            gs.items[1].light = [60, 60];
+            gs.globals.dlight = 255;
+
+            plr_getmap(gs, nr);
+            update::with_player_ctx(gs, nr, plr_change_light_sources_ctx);
+            let before = gs.players[nr].sent_light_sources.clone();
+            assert_eq!(before.len(), 1);
+
+            // Step diagonally: the torch stays put on the map, so after the
+            // scroll the client already holds the right list.
+            gs.characters[cn].x += 1;
+            gs.characters[cn].y -= 1;
+            plr_change_position(gs, nr, cn);
+            assert_eq!(
+                gs.players[nr].sent_light_sources,
+                vec![LightSource {
+                    x: before[0].x - 1,
+                    y: before[0].y + 1,
+                    ..before[0]
+                }]
+            );
+            plr_getmap(gs, nr);
+            reset_tbuf(gs, nr);
+            update::with_player_ctx(gs, nr, plr_change_light_sources_ctx);
+            assert_eq!(gs.players[nr].tptr, 0);
+
+            // A jump sends no scroll, so the list is left alone and resent.
+            gs.characters[cn].x += 5;
+            plr_change_position(gs, nr, cn);
+            plr_getmap(gs, nr);
+            reset_tbuf(gs, nr);
+            update::with_player_ctx(gs, nr, plr_change_light_sources_ctx);
+            assert_ne!(gs.players[nr].tptr, 0);
+        });
+    }
+
+    #[test]
+    fn light_needs_send_applies_hysteresis_and_bucket_changes() {
+        for v in 0..=u8::MAX {
+            assert!(!light_needs_send(v, v));
+        }
+        assert!(light_needs_send(10, 10 + LIGHT_RESEND_DELTA));
+        // A one-step change is sent only when it crosses a darkness bucket.
+        let crossing = (0..u8::MAX)
+            .find(|&v| core::lighting::darkness_bucket(v) != core::lighting::darkness_bucket(v + 1))
+            .expect("bucket boundary");
+        assert!(light_needs_send(crossing, crossing + 1));
+        let flat = (0..u8::MAX)
+            .find(|&v| core::lighting::darkness_bucket(v) == core::lighting::darkness_bucket(v + 1))
+            .expect("flat step");
+        assert!(!light_needs_send(flat, flat + 1));
     }
 
     #[test]
