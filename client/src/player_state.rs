@@ -857,12 +857,20 @@ impl PlayerState {
                     *ch_proz,
                 );
             }
-            ServerCommandData::SetMap3 {
+            ServerCommandData::SetLight8 {
                 start_index,
-                base_light,
-                packed,
+                values,
             } => {
-                self.map.apply_set_map3(*start_index, *base_light, packed);
+                self.map.apply_set_light8(*start_index, values);
+            }
+            ServerCommandData::SetAmbient8 {
+                start_index,
+                values,
+            } => {
+                self.map.apply_set_ambient8(*start_index, values);
+            }
+            ServerCommandData::SetLightSources { sources } => {
+                self.map.set_light_sources(sources);
             }
             ServerCommandData::Exit { reason } => {
                 self.tlog(

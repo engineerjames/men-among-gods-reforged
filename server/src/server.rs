@@ -118,6 +118,11 @@ pub struct ServerPlayer {
     /// every visible tile.
     pub last_dlight: i32,
 
+    /// Light sources found in the view by the latest `plr_getmap`.
+    pub light_sources: Vec<core::lighting::LightSource>,
+    /// Light sources last sent to the client (`SV_SETLIGHTSOURCES`).
+    pub sent_light_sources: Vec<core::lighting::LightSource>,
+
     pub input: [u8; 128],
 
     // for compression - we'll use flate2 crate
@@ -200,6 +205,8 @@ impl ServerPlayer {
             vy: 0,
             visi: [0; core::constants::VISI_BUFFER_LEN],
             last_dlight: -1,
+            light_sources: Vec::new(),
+            sent_light_sources: Vec::new(),
             input: [0; 128],
             zs: None,
             ticker_started: 0,
@@ -2631,6 +2638,8 @@ impl Server {
 
         gs.players[n].cmap.fill(CMap::default());
         gs.players[n].smap.fill(CMap::default());
+        gs.players[n].light_sources.clear();
+        gs.players[n].sent_light_sources.clear();
         gs.players[n].xmap.fill(Map::default());
 
         for m in 0..(TILEX * TILEY) {

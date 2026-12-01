@@ -41,7 +41,6 @@ pub enum ServerCommandType {
     SetTarget = 42,
     SetMap2 = 43,
     SetOrigin = 44,
-    SetMap3 = 45,
     SetCharSpell = 46,
     PlaySound = 47,
     Exit = 48,
@@ -62,9 +61,6 @@ pub enum ServerCommandType {
     Mod6 = 63,
     Mod7 = 64,
     Mod8 = 65,
-    SetMap4 = 66,
-    SetMap5 = 67,
-    SetMap6 = 68,
     SetCharAEnd = 69,
     SetCharAMana = 70,
     SetCharDir = 71,
@@ -98,6 +94,25 @@ pub enum ServerCommandType {
     /// `core::seyan_runes::SeyanRune`) + cooldown_remaining_ticks (u16 LE)
     /// = **4 bytes total**.
     SetCharRuneState = 78,
+    /// Run of 8-bit per-tile light values (see [`crate::lighting`]).
+    ///
+    /// Wire format: opcode (1) + start_index (u16 LE) + count (1, `1..=255`)
+    /// + `count` light bytes (each `0..=LIGHT_MAX`) = **4 + count bytes**.
+    /// Replaces the retired nibble-packed `SV_SETMAP3/4/5/6` (opcodes 45 and
+    /// 66-68), which are no longer sent or accepted.
+    SetLight8 = 79,
+    /// Run of 8-bit per-tile ambient (daylight) light values.
+    ///
+    /// Same layout as [`ServerCommandType::SetLight8`]. The value is the
+    /// perception-adjusted daylight reaching the tile, i.e. the tile's light
+    /// with item/character sources removed.
+    SetAmbient8 = 80,
+    /// Full list of light sources in the player's view.
+    ///
+    /// Wire format: opcode (1) + count (u16 LE) + `count` entries of
+    /// [`crate::lighting::LIGHT_SOURCE_WIRE_LEN`] bytes
+    /// (see [`crate::lighting::LightSource::encode`]) = **3 + 5 * count bytes**.
+    SetLightSources = 81,
     SetMap = 128,
 }
 
@@ -165,21 +180,6 @@ fn sv_setmap_len(bytes: &[u8], off: u8, lastn: &mut i32) -> Result<usize, String
     Ok(p)
 }
 
-/// Returns the byte length of a `SV_SETMAP3`-style lighting command with the
-/// given tile count.
-///
-/// The new light packet format is: `[opcode, idx_lo, idx_hi, base_light, nibble_pairs...]`
-/// — a 4-byte header followed by `cnt / 2` nibble-pair bytes.
-///
-/// Opcode-->cnt mapping (matching server-side `cl_light_*` functions):
-/// * `SV_SETMAP4` (`cl_light_one`, 1 tile)  --> `sv_setmap3_len(0)` = 4
-/// * `SV_SETMAP5` (`cl_light_three`, 3 tiles) --> `sv_setmap3_len(2)` = 5
-/// * `SV_SETMAP6` (`cl_light_seven`, 7 tiles) --> `sv_setmap3_len(6)` = 7
-/// * `SV_SETMAP3` (`cl_light_26`, 26 tiles) --> `sv_setmap3_len(26)` = 17
-fn sv_setmap3_len(cnt: usize) -> usize {
-    4 + (cnt / 2)
-}
-
 impl ServerCommandType {
     /// Returns the expected packet length for a server command buffer.
     ///
@@ -226,10 +226,25 @@ impl ServerCommandType {
             ServerCommandType::SetCharWorn => 9,
             ServerCommandType::SetCharSpell => 13,
             ServerCommandType::SetCharObj => 5,
-            ServerCommandType::SetMap3 => sv_setmap3_len(26),
-            ServerCommandType::SetMap4 => sv_setmap3_len(0),
-            ServerCommandType::SetMap5 => sv_setmap3_len(2),
-            ServerCommandType::SetMap6 => sv_setmap3_len(6),
+            ServerCommandType::SetLight8 => {
+                if bytes.len() < 4 {
+                    return Err("SV_SETLIGHT8 truncated (need 4 header bytes)".to_owned());
+                }
+                4 + usize::from(bytes[3])
+            }
+            ServerCommandType::SetAmbient8 => {
+                if bytes.len() < 4 {
+                    return Err("SV_SETAMBIENT8 truncated (need 4 header bytes)".to_owned());
+                }
+                4 + usize::from(bytes[3])
+            }
+            ServerCommandType::SetLightSources => {
+                if bytes.len() < 3 {
+                    return Err("SV_SETLIGHTSOURCES truncated (need 3 header bytes)".to_owned());
+                }
+                3 + usize::from(u16::from_le_bytes([bytes[1], bytes[2]]))
+                    * crate::lighting::LIGHT_SOURCE_WIRE_LEN
+            }
             ServerCommandType::SetOrigin => 5,
             ServerCommandType::Tick => 2,
             ServerCommandType::ScrollRight => 1,
@@ -299,7 +314,6 @@ impl From<u8> for ServerCommandType {
             42 => ServerCommandType::SetTarget,
             43 => ServerCommandType::SetMap2,
             44 => ServerCommandType::SetOrigin,
-            45 => ServerCommandType::SetMap3,
             46 => ServerCommandType::SetCharSpell,
             47 => ServerCommandType::PlaySound,
             48 => ServerCommandType::Exit,
@@ -320,9 +334,6 @@ impl From<u8> for ServerCommandType {
             63 => ServerCommandType::Mod6,
             64 => ServerCommandType::Mod7,
             65 => ServerCommandType::Mod8,
-            66 => ServerCommandType::SetMap4,
-            67 => ServerCommandType::SetMap5,
-            68 => ServerCommandType::SetMap6,
             69 => ServerCommandType::SetCharAEnd,
             70 => ServerCommandType::SetCharAMana,
             71 => ServerCommandType::SetCharDir,
@@ -332,6 +343,9 @@ impl From<u8> for ServerCommandType {
             76 => ServerCommandType::SetWeather,
             77 => ServerCommandType::SetCompletionData,
             78 => ServerCommandType::SetCharRuneState,
+            79 => ServerCommandType::SetLight8,
+            80 => ServerCommandType::SetAmbient8,
+            81 => ServerCommandType::SetLightSources,
             128 => ServerCommandType::SetMap,
             _ => {
                 log::error!("Unknown server command opcode: {value}");
@@ -367,10 +381,16 @@ pub enum ServerCommandData {
         ch_aspeed: Option<u8>,
         ch_proz: Option<u8>,
     },
-    SetMap3 {
+    SetLight8 {
         start_index: u16,
-        base_light: u8,
-        packed: Vec<u8>,
+        values: Vec<u8>,
+    },
+    SetAmbient8 {
+        start_index: u16,
+        values: Vec<u8>,
+    },
+    SetLightSources {
+        sources: Vec<crate::lighting::LightSource>,
     },
     SetCharName1 {
         chunk: String,
@@ -945,19 +965,6 @@ fn from_bytes(bytes: &[u8]) -> Option<(ServerCommandType, ServerCommandData)> {
                 y: read_i16(bytes, 3)?,
             },
         )),
-        45 => {
-            // Packet layout: [cmd, idx_lo, idx_hi, light, nibble_pairs...]
-            let start_index = read_u16(bytes, 1)?;
-            let base_light = *bytes.get(3)? & 0x0f;
-            Some((
-                ServerCommandType::SetMap3,
-                ServerCommandData::SetMap3 {
-                    start_index,
-                    base_light,
-                    packed: bytes.get(4..)?.to_vec(),
-                },
-            ))
-        }
         46 => Some((
             ServerCommandType::SetCharSpell,
             ServerCommandData::SetCharSpell {
@@ -1095,39 +1102,6 @@ fn from_bytes(bytes: &[u8]) -> Option<(ServerCommandType, ServerCommandData)> {
                 text: c_string_to_str(bytes.get(1..16)?).to_owned(),
             },
         )),
-        66 => {
-            // Packet layout: [cmd, idx_lo, idx_hi, light, nibble_pairs...]
-            Some((
-                ServerCommandType::SetMap4,
-                ServerCommandData::SetMap3 {
-                    start_index: read_u16(bytes, 1)?,
-                    base_light: *bytes.get(3)? & 0x0f,
-                    packed: bytes.get(4..)?.to_vec(),
-                },
-            ))
-        }
-        67 => {
-            // Packet layout: [cmd, idx_lo, idx_hi, light, nibble_pairs...]
-            Some((
-                ServerCommandType::SetMap5,
-                ServerCommandData::SetMap3 {
-                    start_index: read_u16(bytes, 1)?,
-                    base_light: *bytes.get(3)? & 0x0f,
-                    packed: bytes.get(4..)?.to_vec(),
-                },
-            ))
-        }
-        68 => {
-            // Packet layout: [cmd, idx_lo, idx_hi, light, nibble_pairs...]
-            Some((
-                ServerCommandType::SetMap6,
-                ServerCommandData::SetMap3 {
-                    start_index: read_u16(bytes, 1)?,
-                    base_light: *bytes.get(3)? & 0x0f,
-                    packed: bytes.get(4..)?.to_vec(),
-                },
-            ))
-        }
         69 => Some((
             ServerCommandType::SetCharAEnd,
             ServerCommandData::SetCharAEnd {
@@ -1211,6 +1185,40 @@ fn from_bytes(bytes: &[u8]) -> Option<(ServerCommandType, ServerCommandData)> {
                 cooldown_remaining_ticks: read_u16(bytes, 2)?,
             },
         )),
+        79 => {
+            let start_index = read_u16(bytes, 1)?;
+            let count = usize::from(*bytes.get(3)?);
+            Some((
+                ServerCommandType::SetLight8,
+                ServerCommandData::SetLight8 {
+                    start_index,
+                    values: bytes.get(4..4 + count)?.to_vec(),
+                },
+            ))
+        }
+        80 => {
+            let start_index = read_u16(bytes, 1)?;
+            let count = usize::from(*bytes.get(3)?);
+            Some((
+                ServerCommandType::SetAmbient8,
+                ServerCommandData::SetAmbient8 {
+                    start_index,
+                    values: bytes.get(4..4 + count)?.to_vec(),
+                },
+            ))
+        }
+        81 => {
+            let count = usize::from(read_u16(bytes, 1)?);
+            let body = bytes.get(3..3 + count * crate::lighting::LIGHT_SOURCE_WIRE_LEN)?;
+            let sources = body
+                .chunks_exact(crate::lighting::LIGHT_SOURCE_WIRE_LEN)
+                .map(crate::lighting::LightSource::decode)
+                .collect::<Option<Vec<_>>>()?;
+            Some((
+                ServerCommandType::SetLightSources,
+                ServerCommandData::SetLightSources { sources },
+            ))
+        }
         _ => None,
     }
 }
@@ -1327,97 +1335,94 @@ mod tests {
         assert!(matches!(cmd.header, ServerCommandType::LoginOk));
     }
 
-    /// Helpers for light-packet parsing tests.
-    fn make_light_pkt(opcode: u8, tile_index: u16, base_light: u8, nibbles: &[u8]) -> Vec<u8> {
-        let mut pkt = vec![opcode];
-        pkt.extend_from_slice(&tile_index.to_le_bytes()); // bytes 1-2: index
-        pkt.push(base_light & 0x0f); // byte 3: light
-        pkt.extend_from_slice(nibbles); // optional packed nibbles
-        // Pad to at least 16 bytes so other parsers don't need special-casing
-        while pkt.len() < 16 {
-            pkt.push(0);
-        }
-        pkt
-    }
+    // -- SV_SETLIGHT8 (opcode 79) --
 
-    fn assert_setmap3(cmd: ServerCommand, expected_index: u16, expected_light: u8) {
+    #[test]
+    fn parse_set_light8_run() {
+        let pkt = [79u8, 0x00, 0x10, 3, 65, 12, 0];
+        let cmd = ServerCommand::from_bytes(&pkt).unwrap();
+        assert_eq!(cmd.header, ServerCommandType::SetLight8);
         match cmd.structured_data {
-            ServerCommandData::SetMap3 {
+            ServerCommandData::SetLight8 {
                 start_index,
-                base_light,
-                ..
+                values,
             } => {
-                assert_eq!(start_index, expected_index);
-                assert_eq!(base_light, expected_light);
+                assert_eq!(start_index, 0x1000);
+                assert_eq!(values, vec![65, 12, 0]);
             }
-            _ => panic!("Expected SetMap3 variant"),
+            other => panic!("Expected SetLight8, got {other:?}"),
         }
     }
 
-    // -- SV_SETMAP3 (opcode 45) --
-
     #[test]
-    fn parse_setmap3_low_index() {
-        let pkt = make_light_pkt(45, 100, 7, &[]);
-        let cmd = ServerCommand::from_bytes(&pkt).unwrap();
-        assert_setmap3(cmd, 100, 7);
+    fn parse_set_light8_rejects_truncated_run() {
+        let pkt = [79u8, 0x05, 0x00, 4, 1, 2];
+        assert!(ServerCommand::from_bytes(&pkt).is_none());
     }
 
     #[test]
-    fn parse_setmap3_index_above_old_2047_limit() {
-        let pkt = make_light_pkt(45, 2048, 8, &[]);
-        let cmd = ServerCommand::from_bytes(&pkt).unwrap();
-        assert_setmap3(cmd, 2048, 8);
+    fn set_light8_expected_length_uses_count() {
+        let mut last = -1;
+        let pkt = [79u8, 0, 0, 200];
+        assert_eq!(
+            ServerCommandType::get_expected_length(&pkt, &mut last).unwrap(),
+            204
+        );
+        assert!(ServerCommandType::get_expected_length(&pkt[..3], &mut last).is_err());
     }
 
     #[test]
-    fn parse_setmap3_max_viewport_index() {
-        // 80 * 80 - 1 = 6399
-        let pkt = make_light_pkt(45, 6399, 15, &[]);
+    fn parse_set_ambient8_run() {
+        let pkt = [80u8, 0x02, 0x00, 2, 65, 9];
         let cmd = ServerCommand::from_bytes(&pkt).unwrap();
-        assert_setmap3(cmd, 6399, 15);
+        match cmd.structured_data {
+            ServerCommandData::SetAmbient8 {
+                start_index,
+                values,
+            } => {
+                assert_eq!(start_index, 2);
+                assert_eq!(values, vec![65, 9]);
+            }
+            other => panic!("Expected SetAmbient8, got {other:?}"),
+        }
     }
 
-    // -- SV_SETMAP4 (opcode 66) --
-
     #[test]
-    fn parse_setmap4_index_above_old_2047_limit() {
-        let pkt = make_light_pkt(66, 4096, 12, &[]);
+    fn parse_set_light_sources_and_length() {
+        use crate::lighting::{LightSource, LightSourceKind};
+        let a = LightSource {
+            x: 40,
+            y: 41,
+            kind: LightSourceKind::Item,
+            strength: 120,
+        };
+        let b = LightSource {
+            x: 3,
+            y: 4,
+            kind: LightSourceKind::Character,
+            strength: 60,
+        };
+        let mut pkt = vec![81u8, 2, 0];
+        pkt.extend(a.encode());
+        pkt.extend(b.encode());
+        let mut last = -1;
+        assert_eq!(
+            ServerCommandType::get_expected_length(&pkt, &mut last).unwrap(),
+            pkt.len()
+        );
         let cmd = ServerCommand::from_bytes(&pkt).unwrap();
-        assert_setmap3(cmd, 4096, 12);
+        match cmd.structured_data {
+            ServerCommandData::SetLightSources { sources } => assert_eq!(sources, vec![a, b]),
+            other => panic!("Expected SetLightSources, got {other:?}"),
+        }
+        assert!(ServerCommand::from_bytes(&pkt[..pkt.len() - 1]).is_none());
     }
 
-    // -- SV_SETMAP5 (opcode 67) --
-
     #[test]
-    fn parse_setmap5_index_above_old_2047_limit() {
-        // One trailing nibble byte covers tiles n+1 and n+2
-        let pkt = make_light_pkt(67, 3000, 5, &[0xAB]);
-        let cmd = ServerCommand::from_bytes(&pkt).unwrap();
-        assert_setmap3(cmd, 3000, 5);
-    }
-
-    // -- SV_SETMAP6 (opcode 68) --
-
-    #[test]
-    fn parse_setmap6_index_above_old_2047_limit() {
-        let pkt = make_light_pkt(68, 6399, 0, &[]);
-        let cmd = ServerCommand::from_bytes(&pkt).unwrap();
-        assert_setmap3(cmd, 6399, 0);
-    }
-
-    /// Verify the new light-packet header lengths match what the server encodes.
-    /// Server: [opcode, idx_lo, idx_hi, base_light, nibble_pairs...]
-    #[test]
-    fn sv_setmap3_len_matches_server_buffers() {
-        // SV_SETMAP4 = cl_light_one (1 tile): 4-byte packet, no nibble pairs
-        assert_eq!(sv_setmap3_len(0), 4);
-        // SV_SETMAP5 = cl_light_three (3 tiles): 4 header + 1 nibble byte = 5
-        assert_eq!(sv_setmap3_len(2), 5);
-        // SV_SETMAP6 = cl_light_seven (7 tiles): 4 header + 3 nibble bytes = 7
-        assert_eq!(sv_setmap3_len(6), 7);
-        // SV_SETMAP3 = cl_light_26 (26 tiles): 4 header + 13 nibble bytes = 17
-        assert_eq!(sv_setmap3_len(26), 17);
+    fn retired_nibble_light_opcodes_are_unknown() {
+        for op in [45u8, 66, 67, 68] {
+            assert_eq!(ServerCommandType::from(op), ServerCommandType::Empty);
+        }
     }
 
     // -- SV_WEATHER (opcode 76) --

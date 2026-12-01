@@ -41,6 +41,7 @@ pub fn apply_global_settings_action(
     match *action {
         WidgetAction::SetShadows(v) => settings.shadows_enabled = v,
         WidgetAction::SetSpellEffects(v) => settings.spell_effects_enabled = v,
+        WidgetAction::SetLightingMode(v) => settings.lighting_mode = v,
         WidgetAction::SetWeather(v) => settings.weather_enabled = v,
         WidgetAction::SetWeatherIntensity(v) => settings.weather_intensity = v.clamp(0.0, 1.0),
         WidgetAction::SetShowNames(v) => settings.show_names = v,
@@ -229,6 +230,17 @@ mod tests {
             &WidgetAction::SetShadows(false)
         ));
         assert!(!settings.shadows_enabled);
+        assert!(cmd.is_none());
+
+        assert!(apply_global_settings_action(
+            &mut settings,
+            &mut cmd,
+            &WidgetAction::SetLightingMode(crate::preferences::LightingMode::Classic)
+        ));
+        assert_eq!(
+            settings.lighting_mode,
+            crate::preferences::LightingMode::Classic
+        );
         assert!(cmd.is_none());
 
         assert!(apply_global_settings_action(

@@ -142,6 +142,16 @@ impl DisplayMode {
     ];
 }
 
+/// World lighting renderer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LightingMode {
+    /// Legacy flat per-sprite darkness (16 steps), matching the original client.
+    Classic,
+    /// Per-pixel interpolated lighting with colored infrared/underwater tints.
+    #[default]
+    Smooth,
+}
+
 const LOG_FILE_NAME: &str = "mag_client.log";
 const PERF_LOG_FILE_NAME: &str = "mag_client_perf.log";
 const PROFILE_FILE_NAME: &str = "mag_profile.json";
@@ -185,6 +195,9 @@ pub struct Settings {
     /// Whether spell visual effects are rendered.
     #[serde(default = "default_true")]
     pub spell_effects_enabled: bool,
+    /// Which world lighting renderer is used (classic flat or smooth per-pixel).
+    #[serde(default)]
+    pub lighting_mode: LightingMode,
     /// Whether weather / ambient particle effects are rendered.
     #[serde(default = "default_true")]
     pub weather_enabled: bool,
@@ -233,6 +246,7 @@ impl Default for Settings {
             vsync_enabled: true,
             shadows_enabled: true,
             spell_effects_enabled: true,
+            lighting_mode: LightingMode::default(),
             weather_enabled: true,
             weather_intensity: 1.0,
             master_volume: default_master_volume(),
@@ -310,6 +324,7 @@ fn global_settings_only(settings: &Settings) -> Settings {
         vsync_enabled: settings.vsync_enabled,
         shadows_enabled: settings.shadows_enabled,
         spell_effects_enabled: settings.spell_effects_enabled,
+        lighting_mode: settings.lighting_mode,
         weather_enabled: settings.weather_enabled,
         weather_intensity: settings.weather_intensity.clamp(0.0, 1.0),
         master_volume: settings.master_volume.clamp(0.0, 1.0),
@@ -885,5 +900,23 @@ mod tests {
     fn weather_intensity_deserializes_from_empty_json() {
         let deserialized: Settings = serde_json::from_str("{}").unwrap();
         assert!((deserialized.weather_intensity - 1.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn lighting_mode_defaults_to_smooth_and_classic_roundtrips() {
+        let legacy: Settings = serde_json::from_str("{\"shadows_enabled\":false}").unwrap();
+        assert_eq!(legacy.lighting_mode, LightingMode::Smooth);
+
+        let s = Settings {
+            lighting_mode: LightingMode::Classic,
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&s).unwrap();
+        let d: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(d.lighting_mode, LightingMode::Classic);
+        assert_eq!(
+            global_settings_only(&d).lighting_mode,
+            LightingMode::Classic
+        );
     }
 }

@@ -485,7 +485,7 @@ const RIDDLES: [[Riddle; 11]; 5] = [
         Riddle {
             question: "This great thing can be swallowed\nBut can also swallow us\nWhat is it?\n",
             answer_1: "WATER",
-            answer_2: "",
+            answer_2: "PRIDE",
             answer_3: "",
         },
         Riddle {

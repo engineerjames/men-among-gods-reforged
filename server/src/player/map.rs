@@ -26,6 +26,8 @@ pub struct CMap {
     // for background
     pub ba_sprite: i16, // background image
     pub light: u8,
+    /// Perception-adjusted daylight reaching the tile (light without sources).
+    pub ambient: u8,
     pub flags: u32,
     pub flags2: u32,
 
@@ -451,6 +453,8 @@ pub fn plr_getmap_complete_ctx(ctx: &mut PlayerUpdateCtx) {
     let infrared = viewer.flags & CharacterFlags::Infrared.bits() != 0;
     let percept_scale = std::cmp::min(percept, 10);
 
+    ctx.player.light_sources.clear();
+
     let mut n = (YSCUT * core::constants::TILEX as i32 + XSCUT) as usize;
     let mut y = ys;
     let mut infra;
@@ -492,11 +496,26 @@ pub fn plr_getmap_complete_ctx(ctx: &mut PlayerUpdateCtx) {
                 continue;
             }
 
+            collect_light_sources(
+                world,
+                &map_m,
+                n,
+                percept_scale,
+                &mut ctx.player.light_sources,
+            );
+
             let tmp = if map_m.flags & u64::from(core::constants::MF_INDOORS) == 0 {
                 dlight
             } else {
                 (dlight * i32::from(map_m.dlight)) / 256
             };
+            let ambient = adjust_viewer_light(
+                tmp,
+                percept,
+                percept_scale,
+                infrared,
+                map_m.ch as usize == cn,
+            );
 
             let mut light = std::cmp::max(i32::from(map_m.light), tmp);
 
@@ -600,6 +619,16 @@ pub fn plr_getmap_complete_ctx(ctx: &mut PlayerUpdateCtx) {
                 // the truncation and are already surfaced via `tile.flags`
                 // above.
                 tile.flags2 = (map_flags as u32) & !DANGER_GLYPH_MASK;
+                // Sight-blocking items (most walls) block light too; the
+                // client traces light occlusion from this bit.
+                let item = map_m.it as usize;
+                if item != 0
+                    && item < world.items.len()
+                    && world.items[item].flags & core::constants::ItemFlags::IF_SIGHTBLOCK.bits()
+                        != 0
+                {
+                    tile.flags2 |= core::constants::MF_SIGHTBLOCK;
+                }
 
                 let rel_x = x - current_x + core::constants::VISI_CENTER;
                 let rel_y = y - current_y + core::constants::VISI_CENTER;
@@ -625,40 +654,10 @@ pub fn plr_getmap_complete_ctx(ctx: &mut PlayerUpdateCtx) {
                     tile.flags |= INVIS;
                 }
 
-                // Begin of the light bucketing
-                if light > 64 {
-                    tile.light = 0;
-                } else if light > 52 {
-                    tile.light = 1;
-                } else if light > 40 {
-                    tile.light = 2;
-                } else if light > 32 {
-                    tile.light = 3;
-                } else if light > 28 {
-                    tile.light = 4;
-                } else if light > 24 {
-                    tile.light = 5;
-                } else if light > 20 {
-                    tile.light = 6;
-                } else if light > 16 {
-                    tile.light = 7;
-                } else if light > 14 {
-                    tile.light = 8;
-                } else if light > 12 {
-                    tile.light = 9;
-                } else if light > 10 {
-                    tile.light = 10;
-                } else if light > 8 {
-                    tile.light = 11;
-                } else if light > 6 {
-                    tile.light = 12;
-                } else if light > 4 {
-                    tile.light = 13;
-                } else if light > 2 {
-                    tile.light = 14;
-                } else {
-                    tile.light = 15;
-                }
+                // Raw adjusted light, clamped to the wire range; the client
+                // derives darkness from it (see `core::lighting`).
+                tile.light = core::lighting::clamp_wire_light(light);
+                tile.ambient = core::lighting::clamp_wire_light(ambient);
 
                 tile.ba_sprite = map_m.sprite as i16;
 
@@ -770,91 +769,262 @@ pub fn plr_getmap_complete_ctx(ctx: &mut PlayerUpdateCtx) {
     ctx.player.last_dlight = world.globals.dlight;
 }
 
-/// One light-delta packet shape: how many tiles it covers and how it is
-/// scored against the alternatives.
-struct LightBatch {
-    /// Tiles covered starting at the changed index.
-    span: usize,
-    /// Wire command for this shape.
-    cmd: ServerCommandType,
-    /// Bytes sent for this shape.
-    packet_len: usize,
-    /// Efficiency divisor (`50 * changed / divisor`).
-    divisor: usize,
+/// Most light sources sent in one `SV_SETLIGHTSOURCES` packet.
+const MAX_LIGHT_SOURCES: usize = 1024;
+
+/// Applies the viewer's perception/infravision rules to a light value
+/// (inline form of `calculate_light` plus the "see yourself" floor).
+///
+/// # Arguments
+///
+/// * `light` - Raw light value.
+/// * `percept` - Viewer perception skill.
+/// * `percept_scale` - `min(percept, 10)`.
+/// * `infrared` - Whether the viewer has infravision.
+/// * `own_tile` - Whether the tile holds the viewer.
+///
+/// # Returns
+///
+/// * Adjusted light in `0..=255`.
+fn adjust_viewer_light(
+    light: i32,
+    percept: i32,
+    percept_scale: i32,
+    infrared: bool,
+    own_tile: bool,
+) -> i32 {
+    let mut light = light;
+    if light == 0 && percept > 150 {
+        light = 1;
+    }
+    light = (light * percept_scale / 10).min(255);
+    if infrared && light < 5 {
+        light = 5;
+    }
+    if light == 0 && own_tile {
+        light = 1;
+    }
+    light
 }
 
-/// Light batch shapes in legacy evaluation order (one, three, seven, 27).
-const LIGHT_BATCHES: [LightBatch; 4] = [
-    LightBatch {
-        span: 1,
-        cmd: ServerCommandType::SetMap4,
-        packet_len: 4,
-        divisor: 3,
-    },
-    LightBatch {
-        span: 3,
-        cmd: ServerCommandType::SetMap5,
-        packet_len: 5,
-        divisor: 4,
-    },
-    LightBatch {
-        span: 7,
-        cmd: ServerCommandType::SetMap6,
-        packet_len: 7,
-        divisor: 6,
-    },
-    LightBatch {
-        span: 27,
-        cmd: ServerCommandType::SetMap3,
-        packet_len: 17,
-        divisor: 16,
-    },
-];
+/// Appends the light sources on one map tile (its lit item and its
+/// character's light) to `out`, scaled by the viewer's perception.
+///
+/// # Arguments
+///
+/// * `world` - Read-only world.
+/// * `map_m` - The map tile.
+/// * `n` - The tile's index in the player's view grid.
+/// * `percept_scale` - `min(percept, 10)`.
+/// * `out` - Source list being built.
+fn collect_light_sources(
+    world: &crate::player::update::WorldView,
+    map_m: &core::types::Map,
+    n: usize,
+    percept_scale: i32,
+    out: &mut Vec<core::lighting::LightSource>,
+) {
+    use core::lighting::{LightSource, LightSourceKind};
 
-/// Score a light batch shape at tile `n` (higher is better).
-fn cl_light_efficiency(player: &ServerPlayer, n: usize, batch: &LightBatch) -> usize {
-    if batch.span == 1 {
-        return 50 / 3;
+    let (gx, gy) = (
+        (n % core::constants::TILEX) as u8,
+        (n / core::constants::TILEX) as u8,
+    );
+    let mut push = |kind, strength: i32| {
+        let strength = strength * percept_scale / 10;
+        if strength != 0 && out.len() < MAX_LIGHT_SOURCES {
+            out.push(LightSource {
+                x: gx,
+                y: gy,
+                kind,
+                strength: strength.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16,
+            });
+        }
+    };
+
+    let item = map_m.it as usize;
+    if item != 0 && item < world.items.len() {
+        let it = &world.items[item];
+        let light = if it.active != 0 {
+            it.light[1]
+        } else {
+            it.light[0]
+        };
+        push(LightSourceKind::Item, i32::from(light));
     }
 
-    let total = core::constants::TILEX * core::constants::TILEY;
-    let count = (n..std::cmp::min(n + batch.span, total))
-        .filter(|&m| player.cmap[m].light != player.smap[m].light)
-        .count();
-    50 * count / batch.divisor
+    let cn = map_m.ch as usize;
+    if core::types::Character::is_sane_character(cn) && cn < world.characters.len() {
+        push(
+            LightSourceKind::Character,
+            i32::from(world.characters[cn].light),
+        );
+    }
 }
 
-/// Emit one light batch starting at tile `n` and sync `cmap` for the tiles
-/// it carries.
+/// Sends the view's light-source list when it differs from the last one sent.
 ///
-/// Packet layout: `[cmd, idx_lo, idx_hi, light, nibble_pairs...]`; the index
-/// is a full u16 (`TILEX * TILEY = 6400`).
-fn cl_light_send(ctx: &mut PlayerUpdateCtx, n: usize, batch: &LightBatch) {
-    let mut buf = [0u8; 17];
-    buf[0] = batch.cmd as u8;
+/// # Arguments
+///
+/// * `ctx` - Per-player update context.
+pub fn plr_change_light_sources_ctx(ctx: &mut PlayerUpdateCtx) {
+    if ctx.player.light_sources == ctx.player.sent_light_sources {
+        return;
+    }
+    let sources = &ctx.player.light_sources;
+    let mut buf = Vec::with_capacity(3 + sources.len() * core::lighting::LIGHT_SOURCE_WIRE_LEN);
+    buf.push(ServerCommandType::SetLightSources as u8);
+    buf.extend_from_slice(&(sources.len() as u16).to_le_bytes());
+    for src in sources {
+        buf.extend_from_slice(&src.encode());
+    }
+    let len = buf.len();
+    ctx.xsend(&buf, len);
+    ctx.player
+        .sent_light_sources
+        .clone_from(&ctx.player.light_sources);
+}
 
-    let smap_light = ctx.player.smap[n].light;
-    ctx.player.cmap[n].light = smap_light;
-    buf[1] = (n & 0xff) as u8;
-    buf[2] = ((n >> 8) & 0xff) as u8;
-    buf[3] = smap_light & 0x0f;
+/// Moves the light sources the client holds along with a view scroll.
+///
+/// The client shifts its source list on every scroll packet, so the server's
+/// record of that list has to move too; otherwise an unchanged scene would
+/// differ from the next collected list and be resent on every step. A source
+/// pushed off the grid ends up with coordinates no collected source can
+/// have, which forces a resend.
+///
+/// # Arguments
+///
+/// * `sent` - The list last sent to the client.
+/// * `dx` - Grid column delta of the scroll.
+/// * `dy` - Grid row delta of the scroll.
+fn shift_sent_light_sources(sent: &mut [core::lighting::LightSource], dx: i8, dy: i8) {
+    for src in sent {
+        src.x = src.x.wrapping_add_signed(dx);
+        src.y = src.y.wrapping_add_signed(dy);
+    }
+}
 
-    if batch.span > 1 {
-        let total = core::constants::TILEX * core::constants::TILEY;
-        let mut p = 4;
-        let mut m = n + 2;
-        while m < std::cmp::min(n + batch.span + 1, total) {
-            let light_m = ctx.player.smap[m].light;
-            let light_m1 = ctx.player.smap[m - 1].light;
-            buf[p] = light_m | (light_m1 << 4);
-            ctx.player.cmap[m].light = light_m;
-            ctx.player.cmap[m - 1].light = light_m1;
-            m += 2;
-            p += 1;
+/// Longest run of tiles a single `SV_SETLIGHT8` packet can carry.
+const LIGHT_RUN_MAX: usize = u8::MAX as usize;
+
+/// Unchanged tiles a light run may bridge before a new packet is cheaper
+/// (each packet costs a 4-byte header; each bridged tile costs 1 byte).
+const LIGHT_RUN_GAP: usize = 3;
+
+/// Smallest light change resent to the client when the darkness bucket is
+/// unchanged. Suppresses one-step churn (e.g. during dusk) that is visually
+/// negligible; bucket changes are always sent so Classic lighting stays exact.
+const LIGHT_RESEND_DELTA: u8 = 2;
+
+/// Returns `true` when the client's copy of a tile's light is stale enough
+/// to resend.
+///
+/// # Arguments
+///
+/// * `sent` - Light value the client currently has (`cmap`).
+/// * `current` - Light value the server just computed (`smap`).
+///
+/// # Returns
+///
+/// * Whether the tile should be included in a light update.
+fn light_needs_send(sent: u8, current: u8) -> bool {
+    // Almost every tile is unchanged on any given tick; skip the bucket lookups.
+    sent != current
+        && (sent.abs_diff(current) >= LIGHT_RESEND_DELTA
+            || core::lighting::darkness_bucket(sent) != core::lighting::darkness_bucket(current))
+}
+
+/// A per-tile 8-bit light channel carried by its own run packet.
+#[derive(Clone, Copy)]
+enum LightChannel {
+    /// Total tile light (`SV_SETLIGHT8`).
+    Total,
+    /// Daylight-only ambient light (`SV_SETAMBIENT8`).
+    Ambient,
+}
+
+impl LightChannel {
+    /// Wire command carrying this channel.
+    fn cmd(self) -> ServerCommandType {
+        match self {
+            Self::Total => ServerCommandType::SetLight8,
+            Self::Ambient => ServerCommandType::SetAmbient8,
         }
     }
 
-    ctx.xsend(&buf, batch.packet_len);
+    /// Reads the channel's value from a tile.
+    fn get(self, tile: &CMap) -> u8 {
+        match self {
+            Self::Total => tile.light,
+            Self::Ambient => tile.ambient,
+        }
+    }
+
+    /// Writes the channel's value into a tile.
+    fn set(self, tile: &mut CMap, value: u8) {
+        match self {
+            Self::Total => tile.light = value,
+            Self::Ambient => tile.ambient = value,
+        }
+    }
+
+    /// Whether tile `m`'s client copy of this channel is stale.
+    fn stale(self, player: &ServerPlayer, m: usize) -> bool {
+        light_needs_send(self.get(&player.cmap[m]), self.get(&player.smap[m]))
+    }
+}
+
+/// Finds the run of tiles to send starting at changed tile `start`.
+///
+/// The run is extended across gaps of up to [`LIGHT_RUN_GAP`] unchanged tiles
+/// and capped at [`LIGHT_RUN_MAX`] tiles.
+///
+/// # Arguments
+///
+/// * `player` - Player whose `cmap`/`smap` are compared.
+/// * `channel` - Light channel being encoded.
+/// * `start` - First tile index of the run (must need sending).
+///
+/// # Returns
+///
+/// * Exclusive end index of the run.
+fn light_run_end(player: &ServerPlayer, channel: LightChannel, start: usize) -> usize {
+    let total = core::constants::TILEX * core::constants::TILEY;
+    let mut end = start + 1;
+    loop {
+        let limit = (end + LIGHT_RUN_GAP + 1)
+            .min(total)
+            .min(start + LIGHT_RUN_MAX);
+        match (end..limit).find(|&m| channel.stale(player, m)) {
+            Some(m) => end = m + 1,
+            None => return end,
+        }
+    }
+}
+
+/// Emits one light run packet for tiles `start..end` and syncs `cmap`.
+///
+/// Packet layout: `[cmd, idx_lo, idx_hi, count, value[count]...]`.
+///
+/// # Arguments
+///
+/// * `ctx` - Per-player update context.
+/// * `channel` - Light channel being encoded.
+/// * `start` - First tile index.
+/// * `end` - Exclusive end index (`end - start <= LIGHT_RUN_MAX`).
+fn cl_light_send(ctx: &mut PlayerUpdateCtx, channel: LightChannel, start: usize, end: usize) {
+    let count = end - start;
+    let mut buf = [0u8; 4 + LIGHT_RUN_MAX];
+    buf[0] = channel.cmd() as u8;
+    buf[1..3].copy_from_slice(&(start as u16).to_le_bytes());
+    buf[3] = count as u8;
+    for (i, m) in (start..end).enumerate() {
+        let value = channel.get(&ctx.player.smap[m]);
+        buf[4 + i] = value;
+        channel.set(&mut ctx.player.cmap[m], value);
+    }
+    ctx.xsend(&buf, 4 + count);
 }
 
 /// Send light updates for all changed tiles
@@ -868,7 +1038,7 @@ pub fn plr_change_light(gs: &mut GameState, nr: usize) {
     update::with_player_ctx(gs, nr, plr_change_light_ctx);
 }
 
-/// Context form of [`plr_change_light`].
+/// Context form of [`plr_change_light`]: sends stale total and ambient light.
 ///
 /// # Arguments
 ///
@@ -876,24 +1046,40 @@ pub fn plr_change_light(gs: &mut GameState, nr: usize) {
 pub fn plr_change_light_ctx(ctx: &mut PlayerUpdateCtx) {
     let total = core::constants::TILEX * core::constants::TILEY;
 
-    for n in 0..total {
-        let light_changed = ctx.player.cmap[n].light != ctx.player.smap[n].light;
-
-        if light_changed {
-            // Try each light batch shape and pick the most efficient
-            let mut best_efficiency = 0;
-            let mut best_batch = 0;
-
-            for (idx, batch) in LIGHT_BATCHES.iter().enumerate() {
-                let efficiency = cl_light_efficiency(ctx.player, n, batch);
-                if efficiency >= best_efficiency {
-                    best_efficiency = efficiency;
-                    best_batch = idx;
-                }
+    for channel in [LightChannel::Total, LightChannel::Ambient] {
+        let mut n = 0;
+        while n < total {
+            if !channel.stale(ctx.player, n) {
+                n += 1;
+                continue;
             }
-
-            cl_light_send(ctx, n, &LIGHT_BATCHES[best_batch]);
+            let end = light_run_end(ctx.player, channel, n);
+            cl_light_send(ctx, channel, n, end);
+            n = end;
         }
+    }
+}
+
+/// Whether two tiles differ in anything `SV_SETMAP` carries (light channels
+/// are synced separately by [`plr_change_light_ctx`]).
+///
+/// # Arguments
+///
+/// * `c` - Client copy.
+/// * `s` - Server copy.
+///
+/// # Returns
+///
+/// * `true` when a map update is needed.
+fn map_content_differs(c: &CMap, s: &CMap) -> bool {
+    CMap {
+        light: 0,
+        ambient: 0,
+        ..*c
+    } != CMap {
+        light: 0,
+        ambient: 0,
+        ..*s
     }
 }
 
@@ -923,7 +1109,7 @@ pub fn plr_change_map_ctx(ctx: &mut PlayerUpdateCtx) {
         let next_diff = ctx.player.cmap[n..]
             .iter()
             .zip(ctx.player.smap[n..].iter())
-            .position(|(c, s)| c != s);
+            .position(|(c, s)| map_content_differs(c, s));
 
         match next_diff {
             Some(offset) => {
@@ -1044,7 +1230,12 @@ pub fn plr_change_map_ctx(ctx: &mut PlayerUpdateCtx) {
                 ctx.xsend(&buf, p);
             }
 
+            // Light channels are owned by `plr_change_light_ctx`; overwriting
+            // them here would hide values the client never received.
+            let (light, ambient) = (ctx.player.cmap[n].light, ctx.player.cmap[n].ambient);
             ctx.player.cmap[n] = ctx.player.smap[n];
+            ctx.player.cmap[n].light = light;
+            ctx.player.cmap[n].ambient = ambient;
 
             did_update
         };
@@ -1132,6 +1323,13 @@ pub fn plr_change_position_ctx(ctx: &mut PlayerUpdateCtx) {
                 .copy_within(src_start..(src_start + count), 0);
         }
 
+        // Every scroll above also moves the client's light sources; a jump
+        // sends no scroll and leaves them where they were.
+        let (dx, dy) = (cpl_x - i32::from(x), cpl_y - i32::from(y));
+        if dx.abs() <= 1 && dy.abs() <= 1 {
+            shift_sent_light_sources(&mut ctx.player.sent_light_sources, dx as i8, dy as i8);
+        }
+
         ctx.player.cpl.x = i32::from(x);
         ctx.player.cpl.y = i32::from(y);
 
@@ -1151,6 +1349,7 @@ pub fn plr_change_position_ctx(ctx: &mut PlayerUpdateCtx) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::lighting::{LightSource, LightSourceKind};
     use std::net::{TcpListener, TcpStream};
 
     use crate::{
@@ -1558,76 +1757,273 @@ mod tests {
     }
 
     #[test]
-    fn light_packet_helpers_update_cmap_and_encode_expected_payloads() {
+    fn plr_change_light_sends_single_tile_run() {
         with_test_gs(|gs| {
             let (_, nr) = add_test_player(gs);
             attach_test_socket(gs, nr);
-
-            let [one, three, seven, twenty_seven] = &LIGHT_BATCHES;
-
-            gs.players[nr].smap[3].light = 5;
-            assert_eq!(cl_light_efficiency(&gs.players[nr], 3, one), 16);
             reset_tbuf(gs, nr);
-            update::with_player_ctx(gs, nr, |ctx| cl_light_send(ctx, 3, one));
-            assert_eq!(gs.players[nr].cmap[3].light, 5);
-            assert_eq!(gs.players[nr].tptr, 4);
-            assert_eq!(gs.players[nr].tbuf[0], ServerCommandType::SetMap4 as u8);
+            gs.players[nr].smap[3].light = 40;
 
-            reset_tbuf(gs, nr);
-            gs.players[nr].cmap[8] = CMap::default();
-            gs.players[nr].cmap[9] = CMap::default();
-            gs.players[nr].cmap[10] = CMap::default();
-            gs.players[nr].smap[8].light = 1;
-            gs.players[nr].smap[9].light = 2;
-            gs.players[nr].smap[10].light = 3;
-            assert_eq!(cl_light_efficiency(&gs.players[nr], 8, three), 37);
-            update::with_player_ctx(gs, nr, |ctx| cl_light_send(ctx, 8, three));
+            plr_change_light(gs, nr);
+
             assert_eq!(gs.players[nr].tptr, 5);
-            assert_eq!(gs.players[nr].tbuf[0], ServerCommandType::SetMap5 as u8);
-            assert_eq!(gs.players[nr].tbuf[4], 3 | (2 << 4));
-
-            reset_tbuf(gs, nr);
-            for idx in 20..27 {
-                gs.players[nr].cmap[idx].light = 0;
-                gs.players[nr].smap[idx].light = (idx - 19) as u8;
-            }
-            assert_eq!(cl_light_efficiency(&gs.players[nr], 20, seven), 58);
-            update::with_player_ctx(gs, nr, |ctx| cl_light_send(ctx, 20, seven));
-            assert_eq!(gs.players[nr].tptr, 7);
-            assert_eq!(gs.players[nr].tbuf[0], ServerCommandType::SetMap6 as u8);
-
-            reset_tbuf(gs, nr);
-            for idx in 40..67 {
-                gs.players[nr].cmap[idx].light = 0;
-                gs.players[nr].smap[idx].light = (((idx - 39) % 15) + 1) as u8;
-            }
-            assert_eq!(cl_light_efficiency(&gs.players[nr], 40, twenty_seven), 84);
-            update::with_player_ctx(gs, nr, |ctx| cl_light_send(ctx, 40, twenty_seven));
-            assert_eq!(gs.players[nr].tptr, 17);
-            assert_eq!(gs.players[nr].tbuf[0], ServerCommandType::SetMap3 as u8);
+            assert_eq!(
+                &gs.players[nr].tbuf[..5],
+                &[ServerCommandType::SetLight8 as u8, 3, 0, 1, 40]
+            );
+            assert_eq!(gs.players[nr].cmap[3].light, 40);
         });
     }
 
     #[test]
-    fn plr_change_light_picks_batch_update_and_syncs_cmap() {
+    fn plr_change_light_bridges_small_gaps_and_splits_large_ones() {
         with_test_gs(|gs| {
             let (_, nr) = add_test_player(gs);
             attach_test_socket(gs, nr);
-            for idx in 0..27 {
-                gs.players[nr].cmap[idx].light = 0;
-                gs.players[nr].smap[idx].light = ((idx % 15) + 1) as u8;
+            reset_tbuf(gs, nr);
+            // 10 and 14 are bridged (3 unchanged tiles between them); 30 starts a new run.
+            for idx in [10usize, 14, 30] {
+                gs.players[nr].smap[idx].light = 50;
             }
 
             plr_change_light(gs, nr);
 
-            assert_eq!(gs.players[nr].tptr, 17);
-            assert_eq!(gs.players[nr].tbuf[0], ServerCommandType::SetMap3 as u8);
-            for idx in 0..27 {
-                assert_eq!(
-                    gs.players[nr].cmap[idx].light,
-                    gs.players[nr].smap[idx].light
-                );
+            let tbuf = &gs.players[nr].tbuf;
+            assert_eq!(&tbuf[..4], &[ServerCommandType::SetLight8 as u8, 10, 0, 5]);
+            assert_eq!(&tbuf[4..9], &[50, 0, 0, 0, 50]);
+            assert_eq!(
+                &tbuf[9..14],
+                &[ServerCommandType::SetLight8 as u8, 30, 0, 1, 50]
+            );
+            assert_eq!(gs.players[nr].tptr, 14);
+        });
+    }
+
+    #[test]
+    fn plr_change_light_caps_run_length_and_syncs_cmap() {
+        with_test_gs(|gs| {
+            let (_, nr) = add_test_player(gs);
+            attach_test_socket(gs, nr);
+            reset_tbuf(gs, nr);
+            for idx in 0..300 {
+                gs.players[nr].smap[idx].light = core::lighting::LIGHT_MAX;
             }
+
+            plr_change_light(gs, nr);
+
+            let tbuf = &gs.players[nr].tbuf;
+            assert_eq!(tbuf[3] as usize, LIGHT_RUN_MAX);
+            let second = 4 + LIGHT_RUN_MAX;
+            assert_eq!(tbuf[second], ServerCommandType::SetLight8 as u8);
+            assert_eq!(
+                u16::from_le_bytes([tbuf[second + 1], tbuf[second + 2]]) as usize,
+                LIGHT_RUN_MAX
+            );
+            assert_eq!(tbuf[second + 3] as usize, 300 - LIGHT_RUN_MAX);
+            assert_eq!(gs.players[nr].tptr, 8 + 300);
+            for idx in 0..300 {
+                assert_eq!(gs.players[nr].cmap[idx].light, core::lighting::LIGHT_MAX);
+            }
+        });
+    }
+
+    #[test]
+    fn plr_getmap_collects_perception_scaled_light_sources_and_sight_blockers() {
+        with_test_gs(|gs| {
+            let (cn, nr) = add_test_player(gs);
+            gs.characters[cn].skill[core::skills::SK_PERCEPT][5] = 5;
+            gs.characters[cn].light = 40;
+            let (px, py) = (
+                i32::from(gs.characters[cn].x),
+                i32::from(gs.characters[cn].y),
+            );
+            gs.map[map_index(px as i16, py as i16)].ch = cn as u32;
+            let torch = map_index((px + 2) as i16, py as i16);
+            gs.map[torch].it = 1;
+            gs.items[1].used = USE_ACTIVE;
+            gs.items[1].active = 1;
+            gs.items[1].light = [0, 100];
+            gs.items[1].flags = ItemFlags::IF_SIGHTBLOCK.bits();
+            gs.globals.dlight = 255;
+
+            plr_getmap(gs, nr);
+
+            let sources = &gs.players[nr].light_sources;
+            let torch_idx = small_map_index(gs, cn, px + 2, py);
+            let own_idx = small_map_index(gs, cn, px, py);
+            let at = |idx: usize| {
+                (
+                    (idx % core::constants::TILEX) as u8,
+                    (idx / core::constants::TILEX) as u8,
+                )
+            };
+            assert!(sources.contains(&LightSource {
+                x: at(torch_idx).0,
+                y: at(torch_idx).1,
+                kind: LightSourceKind::Item,
+                strength: 50,
+            }));
+            assert!(sources.contains(&LightSource {
+                x: at(own_idx).0,
+                y: at(own_idx).1,
+                kind: LightSourceKind::Character,
+                strength: 20,
+            }));
+            assert_ne!(
+                gs.players[nr].smap[torch_idx].flags2 & core::constants::MF_SIGHTBLOCK,
+                0
+            );
+        });
+    }
+
+    #[test]
+    fn plr_change_light_sources_sends_only_on_change() {
+        with_test_gs(|gs| {
+            let (_, nr) = add_test_player(gs);
+            attach_test_socket(gs, nr);
+            reset_tbuf(gs, nr);
+            let src = LightSource {
+                x: 1,
+                y: 2,
+                kind: LightSourceKind::Item,
+                strength: 77,
+            };
+            gs.players[nr].light_sources = vec![src];
+
+            update::with_player_ctx(gs, nr, plr_change_light_sources_ctx);
+            let mut expected = vec![ServerCommandType::SetLightSources as u8, 1, 0];
+            expected.extend(src.encode());
+            assert_eq!(&gs.players[nr].tbuf[..gs.players[nr].tptr], &expected[..]);
+
+            reset_tbuf(gs, nr);
+            update::with_player_ctx(gs, nr, plr_change_light_sources_ctx);
+            assert_eq!(gs.players[nr].tptr, 0);
+        });
+    }
+
+    #[test]
+    fn plr_change_position_scroll_keeps_static_light_sources_unsent() {
+        with_test_gs(|gs| {
+            let (cn, nr) = add_test_player(gs);
+            attach_test_socket(gs, nr);
+            gs.characters[cn].skill[core::skills::SK_PERCEPT][5] = 10;
+            let (px, py) = (
+                i32::from(gs.characters[cn].x),
+                i32::from(gs.characters[cn].y),
+            );
+            gs.players[nr].cpl.x = px;
+            gs.players[nr].cpl.y = py;
+            gs.map[map_index((px + 3) as i16, (py + 2) as i16)].it = 1;
+            gs.items[1].used = USE_ACTIVE;
+            gs.items[1].light = [60, 60];
+            gs.globals.dlight = 255;
+
+            plr_getmap(gs, nr);
+            update::with_player_ctx(gs, nr, plr_change_light_sources_ctx);
+            let before = gs.players[nr].sent_light_sources.clone();
+            assert_eq!(before.len(), 1);
+
+            // Step diagonally: the torch stays put on the map, so after the
+            // scroll the client already holds the right list.
+            gs.characters[cn].x += 1;
+            gs.characters[cn].y -= 1;
+            plr_change_position(gs, nr, cn);
+            assert_eq!(
+                gs.players[nr].sent_light_sources,
+                vec![LightSource {
+                    x: before[0].x - 1,
+                    y: before[0].y + 1,
+                    ..before[0]
+                }]
+            );
+            plr_getmap(gs, nr);
+            reset_tbuf(gs, nr);
+            update::with_player_ctx(gs, nr, plr_change_light_sources_ctx);
+            assert_eq!(gs.players[nr].tptr, 0);
+
+            // A jump sends no scroll, so the list is left alone and resent.
+            gs.characters[cn].x += 5;
+            plr_change_position(gs, nr, cn);
+            plr_getmap(gs, nr);
+            reset_tbuf(gs, nr);
+            update::with_player_ctx(gs, nr, plr_change_light_sources_ctx);
+            assert_ne!(gs.players[nr].tptr, 0);
+        });
+    }
+
+    #[test]
+    fn light_needs_send_applies_hysteresis_and_bucket_changes() {
+        for v in 0..=u8::MAX {
+            assert!(!light_needs_send(v, v));
+        }
+        assert!(light_needs_send(10, 10 + LIGHT_RESEND_DELTA));
+        // A one-step change is sent only when it crosses a darkness bucket.
+        let crossing = (0..u8::MAX)
+            .find(|&v| core::lighting::darkness_bucket(v) != core::lighting::darkness_bucket(v + 1))
+            .expect("bucket boundary");
+        assert!(light_needs_send(crossing, crossing + 1));
+        let flat = (0..u8::MAX)
+            .find(|&v| core::lighting::darkness_bucket(v) == core::lighting::darkness_bucket(v + 1))
+            .expect("flat step");
+        assert!(!light_needs_send(flat, flat + 1));
+    }
+
+    #[test]
+    fn plr_change_light_sends_ambient_channel() {
+        with_test_gs(|gs| {
+            let (_, nr) = add_test_player(gs);
+            attach_test_socket(gs, nr);
+            reset_tbuf(gs, nr);
+            gs.players[nr].smap[9].ambient = 30;
+
+            plr_change_light(gs, nr);
+
+            assert_eq!(
+                &gs.players[nr].tbuf[..5],
+                &[ServerCommandType::SetAmbient8 as u8, 9, 0, 1, 30]
+            );
+            assert_eq!(gs.players[nr].cmap[9].ambient, 30);
+        });
+    }
+
+    #[test]
+    fn plr_change_map_does_not_overwrite_unsent_light() {
+        with_test_gs(|gs| {
+            let (_, nr) = add_test_player(gs);
+            attach_test_socket(gs, nr);
+            reset_tbuf(gs, nr);
+            gs.players[nr].cmap[4].light = 40;
+            gs.players[nr].smap[4].light = 41;
+            gs.players[nr].smap[4].ba_sprite = 99;
+
+            plr_change_map(gs, nr);
+
+            assert_eq!(gs.players[nr].cmap[4].ba_sprite, 99);
+            assert_eq!(gs.players[nr].cmap[4].light, 40);
+        });
+    }
+
+    #[test]
+    fn plr_change_light_suppresses_one_step_changes_within_a_bucket() {
+        with_test_gs(|gs| {
+            let (_, nr) = add_test_player(gs);
+            attach_test_socket(gs, nr);
+            reset_tbuf(gs, nr);
+            // 45 -> 44: same bucket (2), delta 1 -> suppressed.
+            gs.players[nr].cmap[5].light = 45;
+            gs.players[nr].smap[5].light = 44;
+            // 41 -> 40: crosses a bucket boundary -> sent.
+            gs.players[nr].cmap[7].light = 41;
+            gs.players[nr].smap[7].light = 40;
+
+            plr_change_light(gs, nr);
+
+            assert_eq!(
+                &gs.players[nr].tbuf[..5],
+                &[ServerCommandType::SetLight8 as u8, 7, 0, 1, 40]
+            );
+            assert_eq!(gs.players[nr].tptr, 5);
+            assert_eq!(gs.players[nr].cmap[5].light, 45);
         });
     }
 
