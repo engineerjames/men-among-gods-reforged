@@ -34,6 +34,9 @@ enum FloorPass {
     /// Hidden (empty-pattern) tiles and the floor extras, drawn after the
     /// lightmap so neither is darkened by it.
     HiddenAndExtras,
+    /// Only the floor extras: the Smooth lightmap already fades hidden tiles
+    /// to black, and their hard-edged empty pattern would undo that.
+    Extras,
 }
 
 /// How world sprites are shaded for the current draw.
@@ -814,6 +817,7 @@ impl GameScene {
                     FloorPass::All => true,
                     FloorPass::Visible => !hidden,
                     FloorPass::HiddenAndExtras => hidden,
+                    FloorPass::Extras => false,
                 };
                 if draw_floor {
                     Self::draw_world_sprite(
@@ -1073,10 +1077,12 @@ impl GameScene {
                 super::perf_profiler::PerfLabel::DrawLighting,
                 started.elapsed(),
             );
+            let mut after_lightmap = FloorPass::Extras;
             if let Err(e) = lit {
                 log::warn!("Smooth lighting unavailable ({e}); falling back to Classic");
                 self.smooth_lighting_failed = true;
                 lighting = Lighting::Classic;
+                after_lightmap = FloorPass::HiddenAndExtras;
             }
             Self::draw_background_pass(
                 canvas,
@@ -1086,7 +1092,7 @@ impl GameScene {
                 hover_highlight,
                 cam_xoff,
                 cam_yoff,
-                FloorPass::HiddenAndExtras,
+                after_lightmap,
             )?;
         } else {
             Self::draw_background_pass(

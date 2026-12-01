@@ -46,9 +46,11 @@ fn vertex(x: f32, y: f32, color: Color, u: f32, v: f32) -> Vertex {
 /// are the light field evaluated at the ground point under each vertex.
 ///
 /// Drawn once over the unlit floor with `BlendMode::Mod`, this multiplies
-/// every floor pixel by the light from the actual sources around it. Each
-/// source is splatted only into the grid points inside its radius, so the
-/// cost scales with lit area rather than `points × sources`.
+/// every floor pixel by the light from the actual sources around it, and by
+/// the field's soft visibility so the edge of sight fades out to black
+/// instead of ending in tile diamonds. Each source is splatted only into the
+/// grid points inside its radius, so the cost scales with lit area rather
+/// than `points × sources`.
 ///
 /// # Arguments
 ///
@@ -115,7 +117,9 @@ pub(in crate::scenes::game) fn build_floor_lightmap(
     for j in 0..rows {
         for i in 0..cols {
             let (u, v) = tile_at(i, j);
-            let color = to_color(field.shade(u, v, scratch[j * cols + i]));
+            let vis = field.visibility(u, v);
+            let shade = field.shade(u, v, scratch[j * cols + i]).map(|c| c * vis);
+            let color = to_color(shade);
             verts.push(vertex(
                 i as f32 * LIGHTMAP_STEP,
                 j as f32 * LIGHTMAP_STEP,
@@ -318,7 +322,8 @@ mod tests {
         let cy0 = cy0 + (FLOOR_TILE_HEIGHT / 2) as f32;
         for vtx in verts.iter().step_by(97) {
             let (u, v) = screen_to_tile_delta(vtx.position.x - cx0, vtx.position.y - cy0);
-            assert_eq!(vtx.color, to_color(field.sample(u, v)));
+            let vis = field.visibility(u, v);
+            assert_eq!(vtx.color, to_color(field.sample(u, v).map(|c| c * vis)));
         }
 
         // Rebuilding keeps the cached index buffer.

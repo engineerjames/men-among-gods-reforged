@@ -13,6 +13,9 @@
 //!   `MF_SIGHTBLOCK` bit the server sets for sight-blocking tiles and items.
 //! * **Ambient light** (`SV_SETAMBIENT8`): the daylight reaching each tile,
 //!   interpolated between tile centres and eased over [`FADE_SECS`].
+//! * **Visibility** (`INVIS`): a soft mask that is `0` over every hidden
+//!   tile and fades in across the edge of the visible area, so the limit of
+//!   sight is a smooth outline rather than a staircase of tile diamonds.
 //!
 //! Like the server, the light at a point is `max(sources, ambient)`; it is then
 //! mapped through the classic darkness curve and tinted for
@@ -55,6 +58,19 @@ const CUTOFF_R2: f32 = (LIGHT_RADIUS * LIGHT_RADIUS + 1) as f32;
 
 /// Squared radius where the edge taper begins, hiding the hard cutoff ring.
 const TAPER_R2: f32 = ((LIGHT_RADIUS - 1) * (LIGHT_RADIUS - 1)) as f32;
+
+/// Columns of the visibility lattice: tile centres, edge midpoints and
+/// corners, i.e. half-tile spacing. Lattice index `k` is grid coordinate
+/// `(k - 1) / 2`, so odd indices are tile centres.
+const VIS_W: usize = 2 * TILEX + 1;
+
+/// Rows of the visibility lattice (see [`VIS_W`]).
+const VIS_H: usize = 2 * TILEY + 1;
+
+/// Masked blur passes over the visibility lattice. More passes round the
+/// outline of the visible area further, at the cost of dimming more of the
+/// outermost visible tiles.
+const VIS_BLUR_PASSES: usize = 3;
 
 /// A light source prepared by the caller for one frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -244,6 +260,10 @@ pub(in crate::scenes::game) struct LightField {
     weight: Vec<f32>,
     /// Brightness for evenly spaced light values in `0..=LIGHT_MAX`.
     lut: Vec<f32>,
+    /// Soft visibility on the half-tile lattice (see [`VIS_W`]).
+    vis_lattice: Vec<f32>,
+    /// Scratch buffer for blurring `vis_lattice`.
+    vis_scratch: Vec<f32>,
     /// World coordinate of grid tile `(0, 0)` at the last update.
     origin: Option<(i32, i32)>,
 }
@@ -273,6 +293,8 @@ impl LightField {
             self.blocked = vec![false; total];
             self.params = vec![[0.0; 5]; total];
             self.weight = vec![0.0; total];
+            self.vis_lattice = vec![0.0; VIS_W * VIS_H];
+            self.vis_scratch = vec![0.0; VIS_W * VIS_H];
             self.origin = None;
         }
         if self.lut.is_empty() {
@@ -323,6 +345,7 @@ impl LightField {
             self.visible[i] = vis;
         }
         self.fill_hidden();
+        self.build_visibility();
         for i in 0..total {
             let w = if self.has_value[i] { 1.0 } else { 0.0 };
             let [r, g, b] = self.tint[i];
@@ -408,6 +431,104 @@ impl LightField {
                 }
             }
         }
+    }
+
+    /// Rebuilds the soft visibility lattice from the tiles' visibility.
+    ///
+    /// A lattice point starts at `1.0` only when every tile it touches is
+    /// visible (a tile centre touches one tile, an edge midpoint two, a corner
+    /// four), so whole hidden diamonds are `0.0`. Masked blur passes then
+    /// round the outline while keeping those points at `0.0`.
+    fn build_visibility(&mut self) {
+        // Grid tiles a lattice index touches along one axis.
+        let span = |k: usize| -> (i32, i32) {
+            let k = k as i32;
+            if k % 2 == 1 {
+                ((k - 1) / 2, (k - 1) / 2)
+            } else {
+                (k / 2 - 1, k / 2)
+            }
+        };
+        let visible = |x: i32, y: i32| {
+            (0..TILEX as i32).contains(&x)
+                && (0..TILEY as i32).contains(&y)
+                && self.visible[x as usize + y as usize * TILEX]
+        };
+        for j in 0..VIS_H {
+            let (y0, y1) = span(j);
+            for i in 0..VIS_W {
+                let (x0, x1) = span(i);
+                let all = (y0..=y1).all(|y| (x0..=x1).all(|x| visible(x, y)));
+                self.vis_lattice[i + j * VIS_W] = if all { 1.0 } else { 0.0 };
+            }
+        }
+
+        for _ in 0..VIS_BLUR_PASSES {
+            let (src, dst) = (&self.vis_lattice, &mut self.vis_scratch);
+            for j in 0..VIS_H {
+                for i in 0..VIS_W {
+                    let idx = i + j * VIS_W;
+                    // Blurring never zeroes a positive point, so `> 0` is
+                    // still exactly the original mask.
+                    if src[idx] <= 0.0 {
+                        dst[idx] = 0.0;
+                        continue;
+                    }
+                    // 3×3 tent kernel (1 2 1 / 2 4 2 / 1 2 1) / 16; outside is 0.
+                    let mut sum = 0.0;
+                    for dj in -1i32..=1 {
+                        let y = j as i32 + dj;
+                        if !(0..VIS_H as i32).contains(&y) {
+                            continue;
+                        }
+                        for di in -1i32..=1 {
+                            let x = i as i32 + di;
+                            if !(0..VIS_W as i32).contains(&x) {
+                                continue;
+                            }
+                            let w = ((2 - di.abs()) * (2 - dj.abs())) as f32;
+                            sum += w * src[x as usize + y as usize * VIS_W];
+                        }
+                    }
+                    dst[idx] = sum / 16.0;
+                }
+            }
+            std::mem::swap(&mut self.vis_lattice, &mut self.vis_scratch);
+        }
+    }
+
+    /// How much of the point `(u, v)` lies in the visible area.
+    ///
+    /// # Arguments
+    ///
+    /// * `u` - Fractional grid column.
+    /// * `v` - Fractional grid row.
+    ///
+    /// # Returns
+    ///
+    /// * `0.0` over hidden tiles, rising smoothly to `1.0` inside the
+    ///   visible area.
+    #[inline]
+    pub(in crate::scenes::game) fn visibility(&self, u: f32, v: f32) -> f32 {
+        if self.vis_lattice.is_empty() {
+            return 1.0;
+        }
+        let (lu, lv) = (2.0 * u + 1.0, 2.0 * v + 1.0);
+        let (fu, fv) = (lu.floor(), lv.floor());
+        let (fx, fy) = (lu - fu, lv - fv);
+        let (x0, y0) = (fu as i32, fv as i32);
+        let at = |x: i32, y: i32| {
+            if (0..VIS_W as i32).contains(&x) && (0..VIS_H as i32).contains(&y) {
+                self.vis_lattice[x as usize + y as usize * VIS_W]
+            } else {
+                0.0
+            }
+        };
+        let s = at(x0, y0) * (1.0 - fx) * (1.0 - fy)
+            + at(x0 + 1, y0) * fx * (1.0 - fy)
+            + at(x0, y0 + 1) * (1.0 - fx) * fy
+            + at(x0 + 1, y0 + 1) * fx * fy;
+        s * s * (3.0 - 2.0 * s)
     }
 
     /// Whether grid tile `(x, y)` blocks light; tiles outside the grid do.
@@ -766,6 +887,36 @@ mod tests {
         let water = f.sample(30.0, 30.0);
         assert!(water[0] < water[2]);
         assert_eq!(f.sample(50.0, 50.0), [brightness(15.0); 3]);
+    }
+
+    #[test]
+    fn visibility_is_zero_over_hidden_tiles_and_fades_in() {
+        let mut map = dark_map();
+        // Hide everything with x >= 40.
+        for y in 0..TILEY {
+            for x in 40..TILEX {
+                let i = GameMap::tile_index(x, y).unwrap();
+                map.tile_at_index_mut(i).unwrap().flags = INVIS;
+            }
+        }
+        let f = field(&map, &[]);
+        // The whole hidden diamond, corners included, is fully dark.
+        for (u, v) in [(40.0, 20.0), (39.5, 20.0), (39.5, 19.5), (39.5, 20.5)] {
+            assert_eq!(f.visibility(u, v), 0.0, "({u}, {v})");
+        }
+        // Well inside the visible area it is fully visible.
+        assert_eq!(f.visibility(30.0, 20.0), 1.0);
+        // It rises monotonically across the boundary.
+        let mut prev = 0.0;
+        for k in 0..=40 {
+            let u = 39.5 - k as f32 * 0.1;
+            let vis = f.visibility(u, 20.0);
+            assert!(vis >= prev - 1e-6, "u {u}");
+            prev = vis;
+        }
+        assert!(f.visibility(39.0, 20.0) > 0.0 && f.visibility(39.0, 20.0) < 1.0);
+        // Visibility only affects the floor lightmap, not sprite shading.
+        assert_eq!(f.sample(39.0, 20.0), f.sample(30.0, 20.0));
     }
 
     #[test]
