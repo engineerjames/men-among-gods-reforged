@@ -601,6 +601,9 @@ impl EffectManager {
                 effect.effect_type = effect_type as u8;
                 effect.duration = duration as u32;
                 effect.flags = 0;
+                // Slots are recycled: clear leftover data (e.g. a death mist's
+                // killer id in data[3]) so it isn't read as a respawn retry count.
+                effect.data = [0; 10];
                 effect.data[0] = d1 as u32;
                 effect.data[1] = d2 as u32;
                 effect.data[2] = d3 as u32;
@@ -964,6 +967,24 @@ mod tests {
             EffectManager::handle_effect_type_10(gs, effect_id);
 
             assert_eq!(gs.effects[effect_id].used, USE_EMPTY);
+        });
+    }
+
+    /// Regression test: a recycled slot kept the previous effect's data[3]
+    /// (death mist killer id), so mine-wall respawns started past the retry
+    /// cap and were silently dropped instead of rebuilding the wall.
+    #[test]
+    fn fx_add_effect_clears_stale_data_from_recycled_slot() {
+        with_test_gs(|gs| {
+            let effect_id = EffectManager::fx_add_effect(gs, 3, 0, 1, 2, 3).expect("effect slot");
+            gs.effects[effect_id].data[3] = 4000;
+            gs.effects[effect_id].used = USE_EMPTY;
+
+            let reused =
+                EffectManager::fx_add_effect(gs, 10, 100, 10, 10, 332).expect("effect slot");
+
+            assert_eq!(reused, effect_id);
+            assert_eq!(gs.effects[reused].data, [10, 10, 332, 0, 0, 0, 0, 0, 0, 0]);
         });
     }
 }
