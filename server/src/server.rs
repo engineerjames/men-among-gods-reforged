@@ -3168,4 +3168,32 @@ mod tests {
             }
         });
     }
+
+    /// Regression test: when two characters claimed the same tile,
+    /// `check_valid` relocated the stray one via `drop_char`, whose
+    /// `plr_map_remove` cleared the tile out from under its rightful owner.
+    /// Another NPC could then walk onto it, and the owner got "fixed" in
+    /// turn, producing an endless "Not on map" warning cycle.
+    #[test]
+    fn check_valid_keeps_rightful_occupant_on_map() {
+        crate::test_helpers::with_test_gs(|gs| {
+            let server = Server::new();
+            let (owner, stray) = (2, 3);
+            for cn in [owner, stray] {
+                let ch = &mut gs.characters[cn];
+                *ch = core::types::Character::default();
+                ch.used = core::constants::USE_ACTIVE;
+                (ch.x, ch.y, ch.tox, ch.toy) = (10, 10, 10, 10);
+            }
+            gs.map[tile(10, 10)].ch = owner as u32;
+
+            server.check_valid(gs, stray);
+
+            assert_eq!(gs.map[tile(10, 10)].ch, owner as u32);
+            let (sx, sy) = (gs.characters[stray].x, gs.characters[stray].y);
+            assert_ne!((sx, sy), (10, 10), "stray should be relocated");
+            assert_eq!(gs.map[tile(sx as usize, sy as usize)].ch, stray as u32);
+            assert_eq!(phantom_tiles(gs), Vec::<String>::new());
+        });
+    }
 }
