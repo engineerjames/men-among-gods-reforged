@@ -1628,13 +1628,8 @@ impl GameScene {
         }
 
         if let Some(sprite) = death_sprite(tile.flags) {
-            let (dx, dy) = if tile.obj2 != 0 {
-                (ch_xoff, ch_yoff)
-            } else {
-                (0, 0)
-            };
             Self::draw_world_sprite(
-                canvas, gfx, lighting, sprite, x, y, cam_xoff, cam_yoff, dx, dy, tile.light,
+                canvas, gfx, lighting, sprite, x, y, cam_xoff, cam_yoff, 0, 0, tile.light,
             )?;
         }
 

@@ -16,6 +16,9 @@
 //!
 //! # Remove every player character from a snapshot (does not touch KeyDB)
 //! world_snapshot clear-players --input world_seed.wsnap --output world_cleared.wsnap
+//!
+//! # Reset every mined/damaged mine wall to a full wall (does not touch KeyDB)
+//! world_snapshot repair-mines --input world_seed.wsnap --output world_seed.wsnap
 //! ```
 //!
 //! The resulting `.wsnap` file is a single `bincode`-encoded
@@ -23,7 +26,7 @@
 //! to version control, copied between environments, or edited by external
 //! tooling.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::path::{Path, PathBuf};
 use std::process;
@@ -56,6 +59,10 @@ enum Command {
         input: PathBuf,
         output: PathBuf,
     },
+    RepairMines {
+        input: PathBuf,
+        output: PathBuf,
+    },
 }
 
 /// Parse `std::env::args` into a [`Command`].
@@ -75,6 +82,7 @@ fn parse_args() -> Command {
          \n  {prog} import        --input  <file.wsnap> [--skip-if-seeded] [--force]\
          \n  {prog} verify        --input  <file.wsnap>\
          \n  {prog} clear-players --input  <file.wsnap> --output <file.wsnap>\
+         \n  {prog} repair-mines  --input  <file.wsnap> --output <file.wsnap>\
          \n\nEnv vars:\
          \n  MAG_KEYDB_URL   — KeyDB connection URL (default: redis://127.0.0.1:5556/)\
          \n  KEYDB_PASSWORD  — password, if MAG_KEYDB_URL is not set\
@@ -125,6 +133,20 @@ fn parse_args() -> Command {
                 process::exit(1);
             });
             Command::ClearPlayers {
+                input: PathBuf::from(input),
+                output: PathBuf::from(output),
+            }
+        }
+        "repair-mines" => {
+            let input = flag_value(&args, "--input").unwrap_or_else(|| {
+                eprintln!("Error: --input <file> is required for 'repair-mines'.\n\n{usage}");
+                process::exit(1);
+            });
+            let output = flag_value(&args, "--output").unwrap_or_else(|| {
+                eprintln!("Error: --output <file> is required for 'repair-mines'.\n\n{usage}");
+                process::exit(1);
+            });
+            Command::RepairMines {
                 input: PathBuf::from(input),
                 output: PathBuf::from(output),
             }
@@ -196,6 +218,94 @@ fn cmd_clear_players(input: &Path, output: &Path) {
         stats.destroyed_items,
         size_bytes as f64 / (1024.0 * 1024.0),
     );
+}
+
+/// Reset every mined or damaged mine wall in a snapshot and write the result.
+///
+/// Does **not** connect to KeyDB. `input` and `output` may be the same path.
+///
+/// # Arguments
+///
+/// * `input`  - Source `.wsnap` file.
+/// * `output` - Destination `.wsnap` file.
+fn cmd_repair_mines(input: &Path, output: &Path) {
+    let mut snapshot = WorldSnapshot::from_file(input).unwrap_or_else(|e| {
+        eprintln!("Failed to read snapshot: {e}");
+        process::exit(1);
+    });
+
+    let repaired = repair_mines(&mut snapshot);
+
+    snapshot.to_file(output).unwrap_or_else(|e| {
+        eprintln!("Failed to write snapshot: {e}");
+        process::exit(1);
+    });
+    println!(
+        "Repaired {repaired} mine wall tile(s); wrote {}.",
+        output.display()
+    );
+}
+
+/// Restore every on-map mine-wall tile to a fresh copy of its full-wall template.
+///
+/// Mining walks an item through a chain of `driver == 25` templates (each
+/// stage's `data[0]` names the next) ending in a "Stone Pile"; the chain's
+/// first template is the one with `data[3] != 0` (the rebuild flag). Any
+/// map-placed item in a chain that is past the first stage, or whose
+/// remaining wall strength differs from the template, is replaced in place.
+///
+/// Tiles whose Stone Pile was already picked up are empty and cannot be
+/// identified, so they are left alone.
+///
+/// # Arguments
+///
+/// * `snapshot` - The world snapshot to mutate in place.
+///
+/// # Returns
+///
+/// * Number of tiles that were repaired.
+fn repair_mines(snapshot: &mut WorldSnapshot) -> usize {
+    let templates = &snapshot.item_templates;
+    let mut root_of: HashMap<usize, usize> = HashMap::new();
+    for (root, t) in templates.iter().enumerate() {
+        if t.driver != 25 || t.data[3] == 0 {
+            continue;
+        }
+        let mut cur = root;
+        while cur < templates.len() && !root_of.contains_key(&cur) {
+            root_of.insert(cur, root);
+            if templates[cur].driver != 25 {
+                break;
+            }
+            cur = templates[cur].data[0] as usize;
+        }
+    }
+
+    let mut repaired = 0;
+    for idx in 1..snapshot.items.len() {
+        let item = snapshot.items[idx];
+        if item.used == core::constants::USE_EMPTY || item.carried != 0 {
+            continue;
+        }
+        let Some(&root) = root_of.get(&(item.temp as usize)) else {
+            continue;
+        };
+        let m = item.x as usize + item.y as usize * core::constants::SERVER_MAPX as usize;
+        if snapshot.map.get(m).map(|tile| tile.it as usize) != Some(idx) {
+            continue;
+        }
+
+        let mut fresh = snapshot.item_templates[root];
+        fresh.x = item.x;
+        fresh.y = item.y;
+        fresh.carried = 0;
+        fresh.temp = root as u16;
+        if item.temp != fresh.temp || item.data != fresh.data {
+            snapshot.items[idx] = fresh;
+            repaired += 1;
+        }
+    }
+    repaired
 }
 
 /// Statistics returned by [`clear_player_characters`].
@@ -634,6 +744,7 @@ fn main() {
         } => cmd_import(&input, skip_if_seeded, force),
         Command::Verify { input } => cmd_verify(&input),
         Command::ClearPlayers { input, output } => cmd_clear_players(&input, &output),
+        Command::RepairMines { input, output } => cmd_repair_mines(&input, &output),
     }
 }
 
@@ -721,6 +832,43 @@ mod tests {
 
         assert_eq!(stats.cleared_map_refs, 1);
         assert_eq!(snapshot.map[100].ch, 0);
+    }
+
+    /// `repair_mines` resets mid-stage walls and Stone Piles to the chain's
+    /// full-wall template, leaving intact walls and carried items alone.
+    #[test]
+    fn repair_mines_resets_mined_tiles_to_full_wall() {
+        let mut snapshot = minimal_snapshot_with_player();
+        let mapx = core::constants::SERVER_MAPX as usize;
+        // Chain: 10 (full wall, rebuild flag) -> 11 (damaged wall) -> 12 (stone pile).
+        snapshot.item_templates[10].driver = 25;
+        snapshot.item_templates[10].data = [11, 50, 8, 1, 0, 0, 0, 0, 0, 0];
+        snapshot.item_templates[11].driver = 25;
+        snapshot.item_templates[11].data = [12, 50, 7, 0, 0, 0, 0, 0, 0, 0];
+        snapshot.item_templates[12].driver = 22;
+
+        // (item idx, template, x, carried)
+        for (idx, temp, x, carried) in [(2, 11, 5, 0), (3, 12, 6, 0), (4, 10, 7, 0), (5, 12, 8, 1)]
+        {
+            snapshot.items[idx] = snapshot.item_templates[temp];
+            snapshot.items[idx].used = core::constants::USE_ACTIVE;
+            snapshot.items[idx].temp = temp as u16;
+            snapshot.items[idx].x = x;
+            snapshot.items[idx].y = 3;
+            snapshot.items[idx].carried = carried;
+            if carried == 0 {
+                snapshot.map[x as usize + 3 * mapx].it = idx as u32;
+            }
+        }
+
+        assert_eq!(repair_mines(&mut snapshot), 2);
+        for idx in [2, 3, 4] {
+            assert_eq!(snapshot.items[idx].temp, 10);
+            assert_eq!(snapshot.items[idx].data[1], 50);
+        }
+        assert_eq!(snapshot.items[2].x, 5);
+        assert_eq!(snapshot.items[5].temp, 12);
+        assert_eq!(repair_mines(&mut snapshot), 0);
     }
 
     /// A non-player character is left untouched by the sanitizer.
