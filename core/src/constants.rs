@@ -879,8 +879,13 @@ pub const AUTOLOOT_SCROLL_TEMPLATE_IDS: &[usize] = &[
 ];
 
 /// Template every soulstone is created from (`do_make_soulstone`), whatever
-/// its rank; the rank lives in `data[0]`.
+/// its rank; the rank lives in `data[0]`.  Note the creators reset the
+/// instance's `temp` to 0, so identify live soulstones by
+/// [`IT_DRIVER_SOULSTONE`] instead.
 pub const IT_GENERIC_SOULSTONE: usize = 1146;
+
+/// Item driver shared by every soulstone instance (`use_soulstone`).
+pub const IT_DRIVER_SOULSTONE: u8 = 68;
 
 // Ratling eyes, one template per social rank (lowest to highest).
 pub const IT_RATLING_EYE: usize = 254;

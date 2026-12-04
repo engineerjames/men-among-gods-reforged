@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::time::Instant;
 
 use mag_core::client_commands::ClientCommand;
@@ -249,8 +250,9 @@ impl GameScene {
     /// Called once per server tick. Scans tiles within Chebyshev distance 1
     /// of the player's position (the always-at-center tile `(TILEX/2, TILEY/2)`)
     /// for any tile with [`IS_GRAVE`] set.  At most one command is issued per
-    /// tick; once a world coordinate is recorded in `autoloot_visited`, it is
-    /// never retried until the scene is re-entered.
+    /// tick; a world coordinate recorded in `autoloot_visited` is not retried
+    /// until its grave disappears from view, so a later grave on the same tile
+    /// is looted again.
     ///
     /// # Arguments
     ///
@@ -264,7 +266,16 @@ impl GameScene {
             return;
         };
 
-        // TODO: Need some kind of cache invalidator for `autoloot_visited` in case the player moves or new graves spawn.
+        // Forget tiles whose grave is gone (or out of view) so a new grave on the
+        // same tile — common in pentagram areas — is looted again.
+        let map = ps.map();
+        let visible_graves: HashSet<(u16, u16)> = (0..map.len())
+            .filter_map(|i| map.tile_at_index(i))
+            .filter(|t| t.flags & IS_GRAVE != 0)
+            .map(|t| (t.x, t.y))
+            .collect();
+        self.autoloot_visited.retain(|k| visible_graves.contains(k));
+
         const CX: usize = TILEX / 2;
         const CY: usize = TILEY / 2;
 

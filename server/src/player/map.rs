@@ -121,8 +121,15 @@ pub fn plr_map_remove(gs: &mut GameState, cn: usize) {
     let (x, y) = (ch.x, ch.y);
     let is_body = (ch.flags & CharacterFlags::Body.bits()) != 0;
 
-    gs.map[m].ch = 0;
-    gs.map[to_m].to_ch = 0;
+    // Only release slots this character actually holds. `check_valid` relocates
+    // a character whose tile is owned by someone else; clearing unconditionally
+    // would evict that rightful occupant and leave its tile looking empty.
+    if gs.map[m].ch == cn as u32 {
+        gs.map[m].ch = 0;
+    }
+    if gs.map[to_m].to_ch == cn as u32 {
+        gs.map[to_m].to_ch = 0;
+    }
     if light != 0 {
         gs.do_add_light(i32::from(x), i32::from(y), -i32::from(light));
     }

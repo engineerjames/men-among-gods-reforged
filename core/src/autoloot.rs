@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::constants::{
     AUTOLOOT_MAGICAL_WEAPON_TEMPLATE_IDS, AUTOLOOT_POTION_TEMPLATE_IDS,
     AUTOLOOT_QUEST_ITEM_TEMPLATE_IDS, AUTOLOOT_SCROLL_TEMPLATE_IDS, GREENLING_EYE_TEMPLATE_IDS,
-    IT_GENERIC_SOULSTONE, IT_GHOST_KING_SOUL, ItemFlags, PL_NECK, PL_RING,
+    IT_DRIVER_SOULSTONE, IT_GHOST_KING_SOUL, ItemFlags, PL_NECK, PL_RING,
     RATLING_EYE_TEMPLATE_IDS,
 };
 use crate::types::Item;
@@ -281,7 +281,8 @@ impl AutolootConfig {
         let temp = usize::from(item.temp);
         let flags = ItemFlags::from_bits_truncate(item.flags);
 
-        if temp == IT_GENERIC_SOULSTONE {
+        // Soulstone instances have `temp` reset to 0 on creation, so match the driver.
+        if item.driver == IT_DRIVER_SOULSTONE {
             return self.has(AutolootCategories::SOULSTONES);
         }
 
@@ -440,6 +441,14 @@ mod tests {
         }
     }
 
+    /// A soulstone as `boost_char`/`do_make_soulstone` leave it: `temp` reset to 0.
+    fn soulstone() -> Item {
+        Item {
+            driver: IT_DRIVER_SOULSTONE,
+            ..item(0, ItemFlags::IF_TAKE, PL_RING)
+        }
+    }
+
     fn only(cat: AutolootCategories) -> AutolootConfig {
         AutolootConfig {
             categories: cat,
@@ -473,7 +482,7 @@ mod tests {
         assert!(cfg.wants_gold());
         assert!(cfg.wants_item(&item(IT_HEALING_POTION, ItemFlags::IF_TAKE, 0)));
         assert!(cfg.wants_item(&item(IT_SCROLL_OF_HEAL, ItemFlags::IF_TAKE, 0)));
-        assert!(cfg.wants_item(&item(IT_GENERIC_SOULSTONE, ItemFlags::IF_TAKE, PL_RING)));
+        assert!(cfg.wants_item(&soulstone()));
         assert!(!cfg.wants_item(&item(IT_RATLING_DUKE_EYE, ItemFlags::IF_TAKE, 0)));
     }
 
@@ -547,7 +556,7 @@ mod tests {
         let cfg = only(AutolootCategories::JEWELRY);
         assert!(cfg.wants_item(&item(337, ItemFlags::IF_TAKE, PL_RING)));
         assert!(cfg.wants_item(&item(105, ItemFlags::IF_TAKE, PL_NECK)));
-        assert!(!cfg.wants_item(&item(IT_GENERIC_SOULSTONE, ItemFlags::IF_TAKE, PL_RING)));
+        assert!(!cfg.wants_item(&soulstone()));
         assert!(!cfg.wants_item(&item(IT_GHOST_KING_SOUL, ItemFlags::IF_TAKE, PL_RING)));
     }
 
