@@ -266,6 +266,7 @@ dependencies = [
  "axum-server",
  "base64 0.22.1",
  "bincode",
+ "chrono",
  "core",
  "flate2",
  "jsonwebtoken",
@@ -1147,6 +1148,7 @@ version = "1.4.6"
 dependencies = [
  "argon2",
  "base64 0.22.1",
+ "chrono",
  "core",
  "embed-resource",
  "flate2",

@@ -25,5 +25,6 @@ pub mod server_status;
 pub mod sfx_cache;
 pub mod state;
 pub mod steam;
+pub mod system_info;
 pub mod types;
 pub mod ui;

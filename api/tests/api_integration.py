@@ -974,8 +974,30 @@ def test_create_game_login_ticket_rejects_unsupported_version(base_url: str) -> 
         assert_status(400, status, f"create game login ticket {label} status")
 
 
+def mint_diag_token(base_url: str, token: str, character_id: int) -> str:
+    """Mint a game login ticket and return the diagnostics token issued with it.
+
+    :param base_url: Base URL for the API.
+    :param token: Account JWT.
+    :param character_id: Owned character id.
+    :returns: Diagnostics bearer token.
+    """
+    status, body = request_json(
+        "POST",
+        f"{base_url}/game/login_ticket",
+        payload={"character_id": character_id, "client_version": CLIENT_VERSION},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert_status(200, status, "create game login ticket status")
+    diag_token = json.loads(body or "{}").get("diag_token")
+    if not isinstance(diag_token, str) or not diag_token:
+        raise AssertionError("create ticket response missing diag_token")
+    return diag_token
+
+
 def test_diag_upload_client_log_ok(base_url: str) -> None:
-    """Test that ``POST /diag/client-log`` accepts a valid compressed payload.
+    """Test that ``POST /diag/client-log`` accepts a log and PNG screenshot
+    authorized by the diagnostics token, and rejects the account JWT.
 
     :param base_url: Base URL for the API.
     :raises AssertionError: If diagnostics upload fails.
@@ -983,14 +1005,26 @@ def test_diag_upload_client_log_ok(base_url: str) -> None:
     """
     token, _ = create_account_and_token(base_url, f"diagok{unique_suffix()}")
     character_id = create_character_for_ticket(base_url, token)
+    diag_token = mint_diag_token(base_url, token, character_id)
+    payload = {
+        "character_id": character_id,
+        "compressed_log_b64": encode_gzip_base64("diag line one\ndiag line two\n"),
+        "screenshot_png_b64": base64.b64encode(b"\x89PNG\r\n\x1a\nfake").decode("ascii"),
+    }
+
+    status, _ = request_json(
+        "POST",
+        f"{base_url}/diag/client-log",
+        payload=payload,
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert_status(401, status, "diag upload with account JWT status")
 
     status, body = request_json(
         "POST",
         f"{base_url}/diag/client-log",
-        payload={
-            "character_id": character_id,
-            "compressed_log_b64": encode_gzip_base64("diag line one\ndiag line two\n"),
-        },
+        payload=payload,
+        headers={"Authorization": f"Bearer {diag_token}"},
     )
     assert_status(200, status, "diag upload status")
 
@@ -1007,10 +1041,15 @@ def test_diag_upload_client_log_rejects_bad_base64(base_url: str) -> None:
     :raises AssertionError: If malformed payload is accepted.
     :returns: None.
     """
+    token, _ = create_account_and_token(base_url, f"diagbad{unique_suffix()}")
+    character_id = create_character_for_ticket(base_url, token)
+    diag_token = mint_diag_token(base_url, token, character_id)
+
     status, _ = request_json(
         "POST",
         f"{base_url}/diag/client-log",
-        payload={"character_id": 1, "compressed_log_b64": "not-valid-base64!!!"},
+        payload={"character_id": character_id, "compressed_log_b64": "not-valid-base64!!!"},
+        headers={"Authorization": f"Bearer {diag_token}"},
     )
     assert_status(400, status, "diag upload malformed base64 status")
 

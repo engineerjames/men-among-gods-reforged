@@ -42,7 +42,7 @@ pub struct CharacterSelectionScene {
     characters_rx: Option<std::sync::mpsc::Receiver<Result<Vec<CharacterSummary>, String>>>,
     characters_thread: Option<std::thread::JoinHandle<()>>,
 
-    login_rx: Option<std::sync::mpsc::Receiver<Result<u64, String>>>,
+    login_rx: Option<std::sync::mpsc::Receiver<Result<(u64, Option<String>), String>>>,
     login_thread: Option<std::thread::JoinHandle<()>>,
 
     delete_rx: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
@@ -463,7 +463,7 @@ impl Scene for CharacterSelectionScene {
                 self.login_rx = None;
 
                 match result {
-                    Ok(ticket) => {
+                    Ok((ticket, diag_token)) => {
                         log::info!("Created game login ticket {}", ticket);
                         let Some(character_id) = self.selected_character_id else {
                             self.form
@@ -482,6 +482,7 @@ impl Scene for CharacterSelectionScene {
                             ticket,
                             character_id,
                             character_name: selected.name.clone(),
+                            diag_token,
                         });
                         return Some(SceneType::Game);
                     }

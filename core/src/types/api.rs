@@ -64,6 +64,11 @@ pub struct CreateGameLoginTicketRequest {
 pub struct CreateGameLoginTicketResponse {
     pub ticket: Option<u64>,
     pub error: Option<String>,
+    /// Bearer token for the `/diag/*` endpoints, scoped to this character's
+    /// game session. Outlives the account JWT so in-game diagnostics keep
+    /// working after it expires.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diag_token: Option<String>,
 }
 
 /// Upload payload for client diagnostics logs.
@@ -73,7 +78,17 @@ pub struct UploadClientLogRequest {
     pub character_id: u64,
     /// Gzip-compressed client log data encoded as base64.
     pub compressed_log_b64: String,
+    /// Optional PNG screenshot of the client window, encoded as base64.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screenshot_png_b64: Option<String>,
+    /// Optional plain-text summary of the client's OS, hardware, display, and
+    /// settings, at most [`MAX_SYSTEM_INFO_BYTES`] long.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_info: Option<String>,
 }
+
+/// Maximum accepted size of [`UploadClientLogRequest::system_info`] in bytes.
+pub const MAX_SYSTEM_INFO_BYTES: usize = 256 * 1024;
 
 /// Response returned after the API stores a diagnostics log upload.
 #[derive(Serialize, Deserialize, Debug, Clone)]

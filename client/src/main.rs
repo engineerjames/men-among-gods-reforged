@@ -20,6 +20,7 @@ use client::scenes::scene::SceneType;
 use client::sfx_cache::SoundCache;
 use client::state::{ApiTokenState, AppState, DisplayCommand};
 use client::steam::integration::{Presence, Steam, SteamApi, presence_for};
+use client::system_info::{self, DiagCapture};
 use client::ui::visuals::panning_background::PanningBackground;
 use client::ui::widget::Bounds;
 use client::{constants, dpi_scaling, filepaths, hosts, preferences, scenes};
@@ -526,6 +527,19 @@ fn main() -> Result<(), String> {
             && let Err(err) = save_screenshot(&canvas, &path)
         {
             log::error!("Failed to save screenshot {}: {err}", path.display());
+        }
+
+        // Diagnostics capture: a local screenshot copy is kept next to the log file.
+        if let Some(tx) = app_state.diag_capture_request.take() {
+            let path = preferences::log_file_path().with_file_name("diag_screenshot.png");
+            let screenshot_png = save_screenshot(&canvas, &path)
+                .and_then(|()| std::fs::read(&path).map_err(|e| e.to_string()))
+                .inspect_err(|err| log::warn!("Diagnostics screenshot failed: {err}"))
+                .ok();
+            let _ = tx.send(DiagCapture {
+                screenshot_png,
+                sdl_report: system_info::collect_sdl_report(&sdl_context, &canvas, &app_state),
+            });
         }
 
         if scene_manager.get_scene() == SceneType::Exit {

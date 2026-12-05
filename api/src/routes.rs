@@ -6,6 +6,7 @@ use std::time::UNIX_EPOCH;
 use crate::ApiState;
 use crate::admin::routes_bans;
 use crate::auth_extractor::AuthUser;
+use crate::diag;
 use crate::helpers;
 use crate::password;
 use crate::pipelines;
@@ -335,6 +336,7 @@ pub(crate) async fn create_game_login_ticket(
             StatusCode::BAD_REQUEST,
             Json(CreateGameLoginTicketResponse {
                 ticket: None,
+                diag_token: None,
                 error: Some("Unsupported client version".to_owned()),
             }),
         );
@@ -348,6 +350,7 @@ pub(crate) async fn create_game_login_ticket(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(CreateGameLoginTicketResponse {
                     ticket: None,
+                    diag_token: None,
                     error: Some("Server error".to_owned()),
                 }),
             );
@@ -363,6 +366,7 @@ pub(crate) async fn create_game_login_ticket(
             StatusCode::UNAUTHORIZED,
             Json(CreateGameLoginTicketResponse {
                 ticket: None,
+                diag_token: None,
                 error: Some("Unauthorized".to_owned()),
             }),
         );
@@ -378,6 +382,7 @@ pub(crate) async fn create_game_login_ticket(
                 StatusCode::FORBIDDEN,
                 Json(CreateGameLoginTicketResponse {
                     ticket: None,
+                    diag_token: None,
                     error: Some("Account banned".to_owned()),
                 }),
             );
@@ -389,6 +394,7 @@ pub(crate) async fn create_game_login_ticket(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(CreateGameLoginTicketResponse {
                     ticket: None,
+                    diag_token: None,
                     error: Some("Server error".to_owned()),
                 }),
             );
@@ -405,6 +411,7 @@ pub(crate) async fn create_game_login_ticket(
                 StatusCode::FORBIDDEN,
                 Json(CreateGameLoginTicketResponse {
                     ticket: None,
+                    diag_token: None,
                     error: Some("Character banned".to_owned()),
                 }),
             );
@@ -416,6 +423,7 @@ pub(crate) async fn create_game_login_ticket(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(CreateGameLoginTicketResponse {
                     ticket: None,
+                    diag_token: None,
                     error: Some("Server error".to_owned()),
                 }),
             );
@@ -434,6 +442,7 @@ pub(crate) async fn create_game_login_ticket(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(CreateGameLoginTicketResponse {
                         ticket: None,
+                        diag_token: None,
                         error: Some("Server error".to_owned()),
                     }),
                 );
@@ -444,6 +453,7 @@ pub(crate) async fn create_game_login_ticket(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(CreateGameLoginTicketResponse {
                         ticket: None,
+                        diag_token: None,
                         error: Some("Server error".to_owned()),
                     }),
                 );
@@ -464,6 +474,7 @@ pub(crate) async fn create_game_login_ticket(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(CreateGameLoginTicketResponse {
                     ticket: None,
+                    diag_token: None,
                     error: Some("Server error".to_owned()),
                 }),
             );
@@ -481,6 +492,7 @@ pub(crate) async fn create_game_login_ticket(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(CreateGameLoginTicketResponse {
                     ticket: None,
+                    diag_token: None,
                     error: Some("Server error".to_owned()),
                 }),
             );
@@ -507,6 +519,7 @@ pub(crate) async fn create_game_login_ticket(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(CreateGameLoginTicketResponse {
                         ticket: None,
+                        diag_token: None,
                         error: Some("Server error".to_owned()),
                     }),
                 );
@@ -518,11 +531,21 @@ pub(crate) async fn create_game_login_ticket(
                 "Issued game login ticket for account {} character {} version {} race {}",
                 account_id, payload.character_id, payload.client_version, race
             );
+            // Diagnostics are best-effort: a token failure must not block play.
+            let diag_token =
+                match diag::issue_diag_token(&mut con, account_id, payload.character_id).await {
+                    Ok(value) => Some(value),
+                    Err(err) => {
+                        error!("Failed to issue diagnostics token: {}", err);
+                        None
+                    }
+                };
             return (
                 StatusCode::OK,
                 Json(CreateGameLoginTicketResponse {
                     ticket: Some(ticket),
                     error: None,
+                    diag_token,
                 }),
             );
         }

@@ -223,9 +223,27 @@ character name exactly, and must not contain double quotes. Updating a linked
 character's description is rejected when the live game character has the
 `NoDesc` flag set.
 
-## Diagnostics network test endpoints
+## Diagnostics endpoints
 
-The diagnostics route group includes endpoints used by the in-game Settings ->
+All `/diag/*` routes authenticate with a **diagnostics token**, not the account
+JWT. `POST /game/login_ticket` returns it as `diag_token` alongside the ticket;
+it is stored at `diag_token:{token}` = `"{account_id}:{character_id}"` with a
+24h TTL, so in-game diagnostics keep working after the 1-hour JWT expires. It
+only grants access to `/diag/*`, and only for the character it was minted for.
+
+- `POST /diag/client-log`
+    - Request body: `UploadClientLogRequest` (gzip+base64 log, optional
+        base64 PNG `screenshot_png_b64`, optional plain-text `system_info`
+        report of OS/hardware/display/settings, max 256 KiB)
+    - Response body: `UploadClientLogResponse`
+    - Purpose: in-game Settings -> "Send logs". Writes
+        `{character}_{YYYYMMDDTHHMMSSZ}.log` (UTC receipt time) plus
+        `.png` / `.system.txt` sidecars with the same stem to
+        `/var/mag/diag-uploads`. The system report is prefixed with the
+        server receipt time and includes the client's UTC and local capture
+        times, so clock skew is visible.
+
+The network-test endpoints are used by the in-game Settings ->
 Diagnostics "Network Test" action:
 
 - `POST /diag/network-test/probe`
@@ -239,7 +257,7 @@ Diagnostics "Network Test" action:
     - Purpose: submit and log aggregate run metrics (duration, sample counts,
         latency min/avg/max, jitter estimate, quality rating).
 
-Both endpoints are mounted under the existing `/diag` route group and are
+All endpoints are mounted under the existing `/diag` route group and are
 subject to the public per-IP rate limit middleware.
 
 ## Public world information endpoints
@@ -424,7 +442,8 @@ sequenceDiagram
     C->>API: POST /game/login_ticket (Authorization: Bearer JWT, character_id, client_version)
     API->>API: Validate client_version and derive race from character sex/class
     API->>DB: SET game_login_ticket:{ticket} bincode(GameLoginTicketMetadata) EX 30 NX
-    API-->>C: 200 { ticket }
+    API->>DB: SET diag_token:{token} "{account_id}:{character_id}" EX 86400
+    API-->>C: 200 { ticket, diag_token }
 
     Note over C,GS: Ticket is sent over the TCP login handshake
     C->>GS: CL_API_LOGIN { ticket }
@@ -459,7 +478,8 @@ sequenceDiagram
     C->>API: POST /game/login_ticket (Authorization: Bearer JWT, character_id, client_version)
     API->>API: Validate client_version and derive race from character sex/class
     API->>DB: SET game_login_ticket:{ticket} bincode(GameLoginTicketMetadata) EX 30 NX
-    API-->>C: 200 { ticket }
+    API->>DB: SET diag_token:{token} "{account_id}:{character_id}" EX 86400
+    API-->>C: 200 { ticket, diag_token }
 
     C->>GS: CL_API_LOGIN { ticket }
     GS->>DB: GET+DEL game_login_ticket:{ticket} (atomic consume)
