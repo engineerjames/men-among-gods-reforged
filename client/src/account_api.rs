@@ -375,12 +375,14 @@ pub fn delete_character(base_url: &str, token: &str, character_id: u64) -> Resul
 ///
 /// # Returns
 ///
-/// * `Ok` when `create_game_login_ticket` succeeds, or `Err` with failure details.
+/// * `Ok((ticket, diag_token))` when `create_game_login_ticket` succeeds, or
+///   `Err` with failure details. `diag_token` authorizes `/diag/*` uploads for
+///   this game session.
 pub fn create_game_login_ticket(
     base_url: &str,
     token: &str,
     character_id: u64,
-) -> Result<u64, String> {
+) -> Result<(u64, Option<String>), String> {
     log::info!(
         "Creating game login ticket using API at {} for character id {}",
         base_url,
@@ -406,7 +408,7 @@ pub fn create_game_login_ticket(
             .json()
             .map_err(|err| format!("Failed to parse create ticket response: {err}"))?;
         if let Some(ticket) = body.ticket {
-            return Ok(ticket);
+            return Ok((ticket, body.diag_token));
         }
         return Err("Ticket creation failed: empty ticket".to_owned());
     }
@@ -436,13 +438,16 @@ pub fn create_game_login_ticket(
     ))
 }
 
-/// Uploads a gzip-compressed client log to the diagnostics API endpoint.
+/// Uploads a gzip-compressed client log (and optional screenshot) to the
+/// diagnostics API endpoint.
 ///
 /// # Arguments
 ///
 /// * `base_url` - API base URL used by this function.
+/// * `diag_token` - Diagnostics token issued with the game login ticket.
 /// * `character_id` - Character id associated with the uploaded log.
 /// * `compressed_log` - Gzip-compressed log bytes.
+/// * `screenshot_png` - Optional PNG screenshot of the client window.
 ///
 /// # Returns
 ///
@@ -450,9 +455,10 @@ pub fn create_game_login_ticket(
 /// * `Err(String)` when the request fails.
 pub fn upload_client_log(
     base_url: &str,
-    token: &str,
+    diag_token: &str,
     character_id: u64,
     compressed_log: &[u8],
+    screenshot_png: Option<&[u8]>,
 ) -> Result<String, String> {
     if compressed_log.is_empty() {
         return Err("Diagnostics upload failed: compressed payload is empty".to_owned());
@@ -460,18 +466,19 @@ pub fn upload_client_log(
 
     let client = cert_trust::build_reqwest_client()?;
     let url = format!("{}/diag/client-log", base_url.trim_end_matches('/'));
-    let compressed_log_b64 = STANDARD.encode(compressed_log);
+    let request = UploadClientLogRequest {
+        character_id,
+        compressed_log_b64: STANDARD.encode(compressed_log),
+        screenshot_png_b64: screenshot_png.map(|png| STANDARD.encode(png)),
+    };
 
     let mut last_status = None;
     let mut last_error: Option<String> = None;
     for attempt in 0..=2u32 {
         let resp = client
             .post(&url)
-            .bearer_auth(token)
-            .json(&UploadClientLogRequest {
-                character_id,
-                compressed_log_b64: compressed_log_b64.clone(),
-            })
+            .bearer_auth(diag_token)
+            .json(&request)
             .send()
             .map_err(|err| format!("Diagnostics upload request failed: {err}"))?;
 

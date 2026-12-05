@@ -122,6 +122,8 @@ const NETWORK_TEST_SERVER_PAYLOAD_BYTES: [u16; 4] = [2, 18, 31, 50];
 const MAX_CLIENT_LOG_UPLOAD_BYTES: usize = 8 * 1024 * 1024;
 /// Maximum base64-encoded compressed payload accepted by the diagnostics API.
 const MAX_CLIENT_LOG_UPLOAD_B64_BYTES: usize = 12 * 1024 * 1024;
+/// Maximum base64-encoded screenshot accepted by the diagnostics API.
+const MAX_SCREENSHOT_UPLOAD_B64_BYTES: usize = 12 * 1024 * 1024;
 /// Amount removed from the oldest side of the log when shrinking an upload.
 const CLIENT_LOG_UPLOAD_SHRINK_STEP_BYTES: usize = 256 * 1024;
 
@@ -341,6 +343,74 @@ fn compress_log_for_upload(log_bytes: &[u8]) -> Result<(Vec<u8>, usize), String>
     }
 
     Err("log file is too large to upload after compression".to_owned())
+}
+
+/// Reads, compresses, and uploads the client log plus an optional screenshot.
+///
+/// Runs on a worker thread. The screenshot is best-effort: if the main loop
+/// does not deliver one in time, or it is too large, the log is sent alone.
+///
+/// # Arguments
+///
+/// * `base_url` - API base URL.
+/// * `diag_token` - Diagnostics token issued with the game login ticket.
+/// * `character_id` - Character the upload is attributed to.
+/// * `screenshot_rx` - Receives PNG bytes of the next rendered frame.
+///
+/// # Returns
+///
+/// * `Ok(message)` with a player-facing success message.
+/// * `Err(message)` describing why the upload failed.
+fn upload_client_diagnostics(
+    base_url: &str,
+    diag_token: &str,
+    character_id: u64,
+    screenshot_rx: &Receiver<Vec<u8>>,
+) -> Result<String, String> {
+    let log_path = preferences::log_file_path();
+    let log_bytes = read_client_log_history(&log_path).map_err(|err| {
+        log::warn!("Diagnostics upload failed reading log history: {err}");
+        format!("could not read log file {}", log_path.display())
+    })?;
+    let (compressed, retained_log_bytes) = compress_log_for_upload(&log_bytes)?;
+    if retained_log_bytes < log_bytes.len() {
+        log::info!(
+            "Diagnostics upload trimming client log from {} to {} bytes",
+            log_bytes.len(),
+            retained_log_bytes
+        );
+    }
+
+    let screenshot = screenshot_rx
+        .recv_timeout(Duration::from_secs(2))
+        .ok()
+        .filter(|png| {
+            let fits = base64_encoded_len(png.len()) <= MAX_SCREENSHOT_UPLOAD_B64_BYTES;
+            if !fits {
+                log::warn!(
+                    "Diagnostics screenshot omitted: {} bytes exceeds upload limit",
+                    png.len()
+                );
+            }
+            fits
+        });
+
+    let saved_file = account_api::upload_client_log(
+        base_url,
+        diag_token,
+        character_id,
+        &compressed,
+        screenshot.as_deref(),
+    )?;
+
+    let mut message = format!("Diagnostics uploaded: {saved_file}");
+    if screenshot.is_some() {
+        message.push_str(" + screenshot");
+    }
+    if retained_log_bytes < log_bytes.len() {
+        message.push_str(&format!(" (latest {retained_log_bytes} bytes)"));
+    }
+    Ok(message)
 }
 
 /// Builds the fixed-width probe payload used to approximate one gameplay client command.
@@ -769,6 +839,8 @@ pub struct GameScene {
     network_test_running: bool,
     /// Cancellation flag for the active diagnostics network-test worker.
     network_test_cancel: Option<Arc<AtomicBool>>,
+    /// Result receiver for an in-flight background log upload.
+    log_upload_rx: Option<Receiver<Result<String, String>>>,
     /// Complete server packets waiting for their matching animation step.
     pending_tick_batches: VecDeque<crate::network::ServerTickBatch>,
     /// Local simulation ticker used by legacy animation stepping.
@@ -982,6 +1054,7 @@ impl GameScene {
             hud_btn_fade_t: 1.0,
             network_test_result_rx: None,
             network_test_running: false,
+            log_upload_rx: None,
             network_test_cancel: None,
             pending_tick_batches: VecDeque::new(),
             sim_ticker: 0,
@@ -1356,91 +1429,81 @@ impl GameScene {
         scene_change
     }
 
-    /// Compresses and uploads the latest client log file to the diagnostics API.
+    /// Compresses the latest client log, captures a screenshot of the next
+    /// frame, and uploads both to the diagnostics API on a worker thread.
     ///
     /// # Arguments
     ///
     /// * `app_state` - Shared application state carrying API/session data.
-    fn send_latest_client_log(&self, app_state: &mut AppState<'_>) {
-        let Some(login_target) = app_state.api.login_target.as_ref() else {
-            log::warn!("Diagnostics upload skipped: no active login target");
+    fn send_latest_client_log(&mut self, app_state: &mut AppState<'_>) {
+        let tlog = |app_state: &mut AppState<'_>, msg: &str| {
             if let Some(ps) = app_state.player_state.as_mut() {
-                ps.tlog(1, "Failed to send logs: no active character session.");
+                ps.tlog(1, msg.to_owned());
             }
+        };
+        if self.log_upload_rx.is_some() {
+            tlog(app_state, "Logs are already being sent...");
             return;
-        };
-        let Some(token) = app_state.api.token.as_deref() else {
-            log::warn!("Diagnostics upload skipped: no auth token");
-            if let Some(ps) = app_state.player_state.as_mut() {
-                ps.tlog(1, "Failed to send logs: not authenticated.");
-            }
-            return;
-        };
-        let character_id = login_target.character_id;
-
-        let log_path = preferences::log_file_path();
-        let log_bytes = match read_client_log_history(&log_path) {
-            Ok(value) => value,
-            Err(err) => {
-                log::warn!(
-                    "Diagnostics upload failed reading log history {}: {err}",
-                    log_path.display()
-                );
-                if let Some(ps) = app_state.player_state.as_mut() {
-                    ps.tlog(
-                        1,
-                        format!("Failed to read log file: {}", log_path.display()),
-                    );
-                }
-                return;
-            }
-        };
-        let (compressed, retained_log_bytes) = match compress_log_for_upload(&log_bytes) {
-            Ok(value) => value,
-            Err(err) => {
-                log::warn!("Diagnostics upload failed preparing log payload: {err}");
-                if let Some(ps) = app_state.player_state.as_mut() {
-                    ps.tlog(1, format!("Failed to send logs: {err}"));
-                }
-                return;
-            }
-        };
-
-        if retained_log_bytes < log_bytes.len() {
-            log::info!(
-                "Diagnostics upload trimming client log from {} to {} bytes",
-                log_bytes.len(),
-                retained_log_bytes
-            );
         }
+        let target = app_state
+            .api
+            .login_target
+            .as_ref()
+            .map(|t| (t.character_id, t.diag_token.clone()));
+        let Some((character_id, diag_token)) = target else {
+            log::warn!("Diagnostics upload skipped: no active login target");
+            tlog(
+                app_state,
+                "Failed to send logs: no active character session.",
+            );
+            return;
+        };
+        let Some(diag_token) = diag_token else {
+            log::warn!("Diagnostics upload skipped: no diagnostics token");
+            tlog(app_state, "Failed to send logs: not authenticated.");
+            return;
+        };
+        let base_url = app_state.api.base_url.clone();
 
-        match account_api::upload_client_log(
-            &app_state.api.base_url,
-            token,
-            character_id,
-            &compressed,
-        ) {
-            Ok(saved_file) => {
-                if let Some(ps) = app_state.player_state.as_mut() {
-                    if retained_log_bytes < log_bytes.len() {
-                        ps.tlog(
-                            1,
-                            format!(
-                                "Diagnostics uploaded: {saved_file} (latest {} bytes)",
-                                retained_log_bytes
-                            ),
-                        );
-                    } else {
-                        ps.tlog(1, format!("Diagnostics uploaded: {saved_file}"));
-                    }
-                }
+        let (screenshot_tx, screenshot_rx) = mpsc::channel();
+        app_state.screenshot_request = Some(screenshot_tx);
+        let (tx, rx) = mpsc::channel();
+        self.log_upload_rx = Some(rx);
+        tlog(app_state, "Sending logs...");
+
+        std::thread::spawn(move || {
+            let _ = tx.send(upload_client_diagnostics(
+                &base_url,
+                &diag_token,
+                character_id,
+                &screenshot_rx,
+            ));
+        });
+    }
+
+    /// Reports the outcome of a finished background log upload in the chat log.
+    ///
+    /// # Arguments
+    ///
+    /// * `app_state` - Shared application state carrying player log state.
+    fn poll_log_upload_result(&mut self, app_state: &mut AppState<'_>) {
+        let Some(rx) = self.log_upload_rx.as_ref() else {
+            return;
+        };
+        let message = match rx.try_recv() {
+            Ok(Ok(message)) => message,
+            Ok(Err(err)) => {
+                log::warn!("Diagnostics upload failed: {err}");
+                format!("Failed to send logs: {err}")
             }
-            Err(err) => {
-                log::warn!("Diagnostics upload request failed: {err}");
-                if let Some(ps) = app_state.player_state.as_mut() {
-                    ps.tlog(1, format!("Failed to send logs: {err}"));
-                }
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => {
+                "Failed to send logs: upload worker stopped".to_owned()
             }
+        };
+        self.log_upload_rx = None;
+        if let Some(ps) = app_state.player_state.as_mut() {
+            ps.tlog(1, message);
         }
     }
 
@@ -1467,8 +1530,8 @@ impl GameScene {
             }
             return;
         };
-        let Some(token) = app_state.api.token.clone() else {
-            log::warn!("Network test skipped: no auth token");
+        let Some(token) = login_target.diag_token.clone() else {
+            log::warn!("Network test skipped: no diagnostics token");
             if let Some(ps) = app_state.player_state.as_mut() {
                 ps.tlog(1, "Failed to start network test: not authenticated.");
             }
@@ -2254,6 +2317,7 @@ impl Scene for GameScene {
         self.left_stick_x = 0;
         self.left_stick_y = 0;
         self.cancel_network_test();
+        self.log_upload_rx = None;
 
         app_state.settings.spell_effects_enabled = true;
         app_state.settings.character.key_bindings = KeyBindings::default();
@@ -2562,6 +2626,7 @@ impl Scene for GameScene {
             }
         }
         self.poll_network_test_result(app_state);
+        self.poll_log_upload_result(app_state);
 
         // --- Right-side HUD button fade ---
         {

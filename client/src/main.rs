@@ -528,6 +528,19 @@ fn main() -> Result<(), String> {
             log::error!("Failed to save screenshot {}: {err}", path.display());
         }
 
+        // Diagnostics screenshot: a local copy is kept next to the log file.
+        if let Some(tx) = app_state.screenshot_request.take() {
+            let path = preferences::log_file_path().with_file_name("diag_screenshot.png");
+            match save_screenshot(&canvas, &path)
+                .and_then(|()| std::fs::read(&path).map_err(|e| e.to_string()))
+            {
+                Ok(png) => {
+                    let _ = tx.send(png);
+                }
+                Err(err) => log::warn!("Diagnostics screenshot failed: {err}"),
+            }
+        }
+
         if scene_manager.get_scene() == SceneType::Exit {
             break 'running;
         }

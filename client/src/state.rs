@@ -73,6 +73,8 @@ pub struct GameLoginTarget {
     pub ticket: u64,
     pub character_id: u64,
     pub character_name: String,
+    /// Bearer token for `/diag/*` uploads; outlives the account JWT.
+    pub diag_token: Option<String>,
 }
 
 /// Tracks the current API authentication state, including the base URL,
@@ -171,6 +173,9 @@ pub struct AppState<'tc> {
     pub reset_username: Option<String>,
     /// The platform detected at startup, used for platform-specific behaviour.
     pub platform: PlatformProfile,
+    /// Pending screenshot request. The main loop captures the next rendered
+    /// frame and sends its PNG bytes; the sender is dropped on failure.
+    pub screenshot_request: Option<std::sync::mpsc::Sender<Vec<u8>>>,
 }
 
 impl<'tc> AppState<'tc> {
@@ -211,6 +216,7 @@ impl<'tc> AppState<'tc> {
             panning_background,
             reset_username: None,
             platform,
+            screenshot_request: None,
         }
     }
 }
