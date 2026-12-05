@@ -14,7 +14,8 @@ use mag_core::types::api::{
     NetworkTestSummaryResponse, UploadClientLogRequest, UploadClientLogResponse,
 };
 
-use crate::{ApiState, auth_extractor::AuthUser, pipelines};
+use super::DiagSession;
+use crate::{ApiState, pipelines};
 
 /// Hard-coded diagnostics upload directory inside the API container.
 const DIAG_UPLOAD_DIR: &str = "/var/mag/diag-uploads";
@@ -27,6 +28,10 @@ pub(crate) const MAX_COMPRESSED_LOG_B64_LEN: usize = 12 * 1024 * 1024;
 pub(crate) const MAX_DECOMPRESSED_LOG_BYTES: usize = 8 * 1024 * 1024;
 /// Maximum supported diagnostics run ID length.
 const MAX_RUN_ID_LEN: usize = 64;
+/// Maximum accepted size for the base64 screenshot field (~9 MiB of PNG).
+pub(crate) const MAX_SCREENSHOT_B64_LEN: usize = 12 * 1024 * 1024;
+/// Leading signature bytes of every PNG file.
+const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 /// Maximum accepted decoded network-test payload size in bytes.
 const MAX_NETWORK_TEST_PAYLOAD_BYTES: usize = 256;
 
@@ -52,7 +57,7 @@ enum CharacterAccess {
 /// * `(400, error)` on invalid request data.
 pub(crate) async fn network_test_probe(
     State(state): State<ApiState>,
-    auth_user: AuthUser,
+    session: DiagSession,
     Json(payload): Json<NetworkTestProbeRequest>,
 ) -> (StatusCode, Json<NetworkTestProbeResponse>) {
     if !is_valid_run_id(&payload.run_id) {
@@ -93,35 +98,30 @@ pub(crate) async fn network_test_probe(
         );
     }
 
-    let character_name = match resolve_owned_character_name(
-        &state,
-        auth_user.account_id,
-        payload.character_id,
-    )
-    .await
-    {
-        CharacterAccess::Owned(name) => name,
-        CharacterAccess::Unauthorized => {
-            return (
-                StatusCode::UNAUTHORIZED,
-                Json(NetworkTestProbeResponse {
-                    server_unix_ms: None,
-                    server_payload_b64: None,
-                    error: Some("Unauthorized".to_owned()),
-                }),
-            );
-        }
-        CharacterAccess::Internal => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(NetworkTestProbeResponse {
-                    server_unix_ms: None,
-                    server_payload_b64: None,
-                    error: Some("server error".to_owned()),
-                }),
-            );
-        }
-    };
+    let character_name =
+        match resolve_owned_character_name(&state, session, payload.character_id).await {
+            CharacterAccess::Owned(name) => name,
+            CharacterAccess::Unauthorized => {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    Json(NetworkTestProbeResponse {
+                        server_unix_ms: None,
+                        server_payload_b64: None,
+                        error: Some("Unauthorized".to_owned()),
+                    }),
+                );
+            }
+            CharacterAccess::Internal => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(NetworkTestProbeResponse {
+                        server_unix_ms: None,
+                        server_payload_b64: None,
+                        error: Some("server error".to_owned()),
+                    }),
+                );
+            }
+        };
 
     let server_payload = build_probe_payload(
         payload.sample_index,
@@ -130,7 +130,7 @@ pub(crate) async fn network_test_probe(
 
     info!(
         "diag network test probe: account_id={} character_id={} character_name={} run_id={} sample_index={} client_payload_bytes={} server_payload_bytes={}",
-        auth_user.account_id,
+        session.account_id,
         payload.character_id,
         character_name,
         payload.run_id,
@@ -163,7 +163,7 @@ pub(crate) async fn network_test_probe(
 /// * `(404, error)` when the character id does not exist.
 /// * `(500, error)` on unexpected internal failures.
 pub(crate) async fn network_test_summary(
-    auth_user: AuthUser,
+    session: DiagSession,
     State(state): State<ApiState>,
     Json(payload): Json<NetworkTestSummaryRequest>,
 ) -> (StatusCode, Json<NetworkTestSummaryResponse>) {
@@ -197,37 +197,32 @@ pub(crate) async fn network_test_summary(
         );
     }
 
-    let character_name = match resolve_owned_character_name(
-        &state,
-        auth_user.account_id,
-        payload.character_id,
-    )
-    .await
-    {
-        CharacterAccess::Owned(name) => name,
-        CharacterAccess::Unauthorized => {
-            return (
-                StatusCode::UNAUTHORIZED,
-                Json(NetworkTestSummaryResponse {
-                    accepted: false,
-                    error: Some("Unauthorized".to_owned()),
-                }),
-            );
-        }
-        CharacterAccess::Internal => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(NetworkTestSummaryResponse {
-                    accepted: false,
-                    error: Some("server error".to_owned()),
-                }),
-            );
-        }
-    };
+    let character_name =
+        match resolve_owned_character_name(&state, session, payload.character_id).await {
+            CharacterAccess::Owned(name) => name,
+            CharacterAccess::Unauthorized => {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    Json(NetworkTestSummaryResponse {
+                        accepted: false,
+                        error: Some("Unauthorized".to_owned()),
+                    }),
+                );
+            }
+            CharacterAccess::Internal => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(NetworkTestSummaryResponse {
+                        accepted: false,
+                        error: Some("server error".to_owned()),
+                    }),
+                );
+            }
+        };
 
     info!(
         "diag network test summary: account_id={} character_id={} character_name={} run_id={} duration_ms={} total_samples={} failed_samples={} min_rtt_ms={:?} avg_rtt_ms={:?} max_rtt_ms={:?} jitter_ms={:?} quality={}",
-        auth_user.account_id,
+        session.account_id,
         payload.character_id,
         character_name,
         payload.run_id,
@@ -264,7 +259,7 @@ pub(crate) async fn network_test_summary(
 /// * `(404, error)` when the character id does not exist.
 /// * `(500, error)` on unexpected internal failures.
 pub(crate) async fn upload_client_log(
-    auth_user: AuthUser,
+    session: DiagSession,
     State(state): State<ApiState>,
     Json(payload): Json<UploadClientLogRequest>,
 ) -> (StatusCode, Json<UploadClientLogResponse>) {
@@ -287,6 +282,20 @@ pub(crate) async fn upload_client_log(
             }),
         );
     }
+
+    let screenshot = match decode_screenshot(payload.screenshot_png_b64.as_deref()) {
+        Ok(value) => value,
+        Err(err) => {
+            warn!("Diagnostics upload rejected: {err}");
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(UploadClientLogResponse {
+                    saved_file: None,
+                    error: Some(err.to_owned()),
+                }),
+            );
+        }
+    };
 
     let compressed_bytes = match STANDARD.decode(payload.compressed_log_b64.as_bytes()) {
         Ok(value) => value,
@@ -335,33 +344,28 @@ pub(crate) async fn upload_client_log(
         );
     }
 
-    let character_name = match resolve_owned_character_name(
-        &state,
-        auth_user.account_id,
-        payload.character_id,
-    )
-    .await
-    {
-        CharacterAccess::Owned(name) => name,
-        CharacterAccess::Unauthorized => {
-            return (
-                StatusCode::UNAUTHORIZED,
-                Json(UploadClientLogResponse {
-                    saved_file: None,
-                    error: Some("Unauthorized".to_owned()),
-                }),
-            );
-        }
-        CharacterAccess::Internal => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(UploadClientLogResponse {
-                    saved_file: None,
-                    error: Some("server error".to_owned()),
-                }),
-            );
-        }
-    };
+    let character_name =
+        match resolve_owned_character_name(&state, session, payload.character_id).await {
+            CharacterAccess::Owned(name) => name,
+            CharacterAccess::Unauthorized => {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    Json(UploadClientLogResponse {
+                        saved_file: None,
+                        error: Some("Unauthorized".to_owned()),
+                    }),
+                );
+            }
+            CharacterAccess::Internal => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(UploadClientLogResponse {
+                        saved_file: None,
+                        error: Some("server error".to_owned()),
+                    }),
+                );
+            }
+        };
 
     let safe_character_name = sanitize_filename_component(&character_name);
     let timestamp = SystemTime::now()
@@ -396,6 +400,17 @@ pub(crate) async fn upload_client_log(
         );
     }
 
+    // The log is already saved, so a screenshot write failure is only logged.
+    if let Some(png) = screenshot {
+        let png_path = output_path.with_extension("png");
+        if let Err(err) = std::fs::write(&png_path, png) {
+            error!(
+                "Diagnostics upload failed writing {}: {err}",
+                png_path.display()
+            );
+        }
+    }
+
     (
         StatusCode::OK,
         Json(UploadClientLogResponse {
@@ -405,12 +420,22 @@ pub(crate) async fn upload_client_log(
     )
 }
 
-/// Resolves a character name only when the character belongs to the authenticated account.
+/// Resolves a character name only when the request targets the character the
+/// diagnostics token is bound to, and that character still belongs to the
+/// token's account.
 async fn resolve_owned_character_name(
     state: &ApiState,
-    account_id: u64,
+    session: DiagSession,
     character_id: u64,
 ) -> CharacterAccess {
+    if character_id != session.character_id {
+        warn!(
+            "Diagnostics request rejected: token for character {} used for character {}",
+            session.character_id, character_id
+        );
+        return CharacterAccess::Unauthorized;
+    }
+    let account_id = session.account_id;
     let mut con = state.con.clone();
     let owner_id = match pipelines::get_character_account_id(&mut con, character_id).await {
         Ok(value) => value,
@@ -442,6 +467,32 @@ async fn resolve_owned_character_name(
             CharacterAccess::Internal
         }
     }
+}
+
+/// Decodes and validates an optional base64-encoded PNG screenshot.
+///
+/// # Arguments
+///
+/// * `value` - Raw `screenshot_png_b64` field, if present.
+///
+/// # Returns
+///
+/// * `Ok(Some(png_bytes))` for a valid PNG, `Ok(None)` when absent.
+/// * `Err(message)` when oversized, not base64, or not a PNG.
+fn decode_screenshot(value: Option<&str>) -> Result<Option<Vec<u8>>, &'static str> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    if value.len() > MAX_SCREENSHOT_B64_LEN {
+        return Err("screenshot payload is too large");
+    }
+    let bytes = STANDARD
+        .decode(value.as_bytes())
+        .map_err(|_| "screenshot_png_b64 must be valid base64")?;
+    if !bytes.starts_with(PNG_SIGNATURE) {
+        return Err("screenshot_png_b64 must contain a PNG image");
+    }
+    Ok(Some(bytes))
 }
 
 /// Decodes and validates a base64-encoded probe payload.
@@ -521,10 +572,23 @@ fn is_valid_run_id(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        build_probe_payload, decode_probe_payload, is_valid_run_id, sanitize_filename_component,
+        PNG_SIGNATURE, build_probe_payload, decode_probe_payload, decode_screenshot,
+        is_valid_run_id, sanitize_filename_component,
     };
     use base64::Engine;
     use base64::engine::general_purpose::STANDARD;
+
+    #[test]
+    fn decode_screenshot_accepts_png_and_rejects_other_bytes() {
+        assert_eq!(decode_screenshot(None), Ok(None));
+        let png = [PNG_SIGNATURE, b"rest"].concat();
+        assert_eq!(
+            decode_screenshot(Some(&STANDARD.encode(&png))),
+            Ok(Some(png))
+        );
+        assert!(decode_screenshot(Some(&STANDARD.encode(b"GIF89a..."))).is_err());
+        assert!(decode_screenshot(Some("***")).is_err());
+    }
 
     #[test]
     fn sanitize_filename_component_replaces_unsafe_chars() {
