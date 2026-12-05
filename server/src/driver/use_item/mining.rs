@@ -890,13 +890,8 @@ pub fn use_mine_fast(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     gs.remove_lights(i32::from(x), i32::from(y));
 
     // Remove item from map
-    {
-        gs.map[(x + y * SERVER_MAPX as u16) as usize].it = 0;
-    };
-
-    {
-        gs.items[item_idx].used = USE_EMPTY;
-    };
+    gs.map[x as usize + y as usize * SERVER_MAPX as usize].it = 0;
+    gs.items[item_idx].used = USE_EMPTY;
 
     gs.reset_go(i32::from(x), i32::from(y));
     gs.add_lights(i32::from(x), i32::from(y));
@@ -1027,6 +1022,8 @@ mod tests {
             let wall = 1;
             make_wall_item(gs, wall);
             gs.items[wall].temp = 45;
+            // y >= 64 overflows a u16 `y * SERVER_MAPX` index.
+            gs.items[wall].y = 200;
             let map_idx =
                 gs.items[wall].x as usize + gs.items[wall].y as usize * SERVER_MAPX as usize;
             gs.map[map_idx].it = wall as u32;
