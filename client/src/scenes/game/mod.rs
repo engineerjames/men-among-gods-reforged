@@ -2267,6 +2267,10 @@ impl Scene for GameScene {
                     .start_with_duration(Duration::from_secs(secs.max(1)));
                 Ok(())
             }
+            "send_logs" => {
+                self.send_latest_client_log(app_state);
+                Ok(())
+            }
             other => Err(format!(
                 "action `{other}` is not supported by the game scene"
             )),
