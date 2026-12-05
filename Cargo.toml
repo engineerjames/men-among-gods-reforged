@@ -19,6 +19,7 @@ argon2 = "0.5.3"
 base64 = "0.22"
 bincode = { version = "2.0", features = ["derive"] }
 bitflags = "2.10.0"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 flate2 = "1.1.5"
 log = "0.4.29"
 log4rs = "1.4.0"

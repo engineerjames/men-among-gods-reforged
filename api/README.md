@@ -233,11 +233,15 @@ only grants access to `/diag/*`, and only for the character it was minted for.
 
 - `POST /diag/client-log`
     - Request body: `UploadClientLogRequest` (gzip+base64 log, optional
-        base64 PNG `screenshot_png_b64`)
+        base64 PNG `screenshot_png_b64`, optional plain-text `system_info`
+        report of OS/hardware/display/settings, max 256 KiB)
     - Response body: `UploadClientLogResponse`
     - Purpose: in-game Settings -> "Send logs". Writes
-        `{character}_{unix}.log` (and `.png` when a screenshot is attached) to
-        `/var/mag/diag-uploads`.
+        `{character}_{YYYYMMDDTHHMMSSZ}.log` (UTC receipt time) plus
+        `.png` / `.system.txt` sidecars with the same stem to
+        `/var/mag/diag-uploads`. The system report is prefixed with the
+        server receipt time and includes the client's UTC and local capture
+        times, so clock skew is visible.
 
 The network-test endpoints are used by the in-game Settings ->
 Diagnostics "Network Test" action:

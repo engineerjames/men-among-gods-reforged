@@ -10,8 +10,9 @@ use base64::engine::general_purpose::STANDARD;
 use flate2::read::GzDecoder;
 use log::{error, info, warn};
 use mag_core::types::api::{
-    NetworkTestProbeRequest, NetworkTestProbeResponse, NetworkTestSummaryRequest,
-    NetworkTestSummaryResponse, UploadClientLogRequest, UploadClientLogResponse,
+    MAX_SYSTEM_INFO_BYTES, NetworkTestProbeRequest, NetworkTestProbeResponse,
+    NetworkTestSummaryRequest, NetworkTestSummaryResponse, UploadClientLogRequest,
+    UploadClientLogResponse,
 };
 
 use super::DiagSession;
@@ -283,6 +284,20 @@ pub(crate) async fn upload_client_log(
         );
     }
 
+    if payload
+        .system_info
+        .as_ref()
+        .is_some_and(|info| info.len() > MAX_SYSTEM_INFO_BYTES)
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(UploadClientLogResponse {
+                saved_file: None,
+                error: Some("system_info payload is too large".to_owned()),
+            }),
+        );
+    }
+
     let screenshot = match decode_screenshot(payload.screenshot_png_b64.as_deref()) {
         Ok(value) => value,
         Err(err) => {
@@ -367,12 +382,8 @@ pub(crate) async fn upload_client_log(
             }
         };
 
-    let safe_character_name = sanitize_filename_component(&character_name);
-    let timestamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let output_file_name = format!("{}_{}.log", safe_character_name, timestamp);
+    let received_at = chrono::Utc::now();
+    let output_file_name = upload_file_name(&character_name, received_at);
     let output_path = Path::new(DIAG_UPLOAD_DIR).join(&output_file_name);
 
     if let Err(err) = std::fs::create_dir_all(DIAG_UPLOAD_DIR) {
@@ -400,13 +411,24 @@ pub(crate) async fn upload_client_log(
         );
     }
 
-    // The log is already saved, so a screenshot write failure is only logged.
-    if let Some(png) = screenshot {
-        let png_path = output_path.with_extension("png");
-        if let Err(err) = std::fs::write(&png_path, png) {
+    // The log is already saved, so sidecar write failures are only logged.
+    let system_info = payload.system_info.map(|info| {
+        format!(
+            "Received (server UTC): {}\n{info}",
+            received_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+        )
+    });
+    let sidecars = [
+        ("png", screenshot),
+        ("system.txt", system_info.map(String::into_bytes)),
+    ];
+    for (extension, bytes) in sidecars {
+        let Some(bytes) = bytes else { continue };
+        let path = output_path.with_extension(extension);
+        if let Err(err) = std::fs::write(&path, bytes) {
             error!(
                 "Diagnostics upload failed writing {}: {err}",
-                png_path.display()
+                path.display()
             );
         }
     }
@@ -550,6 +572,24 @@ fn sanitize_filename_component(value: &str) -> String {
     }
 }
 
+/// Builds the diagnostics log file name shared (by stem) with its sidecars.
+///
+/// # Arguments
+///
+/// * `character_name` - Uploading character's name; sanitized for the file system.
+/// * `received_at` - Upload receipt time.
+///
+/// # Returns
+///
+/// * `<name>_<YYYYMMDDTHHMMSSZ>.log`, a sortable ISO 8601 UTC stamp.
+fn upload_file_name(character_name: &str, received_at: chrono::DateTime<chrono::Utc>) -> String {
+    format!(
+        "{}_{}.log",
+        sanitize_filename_component(character_name),
+        received_at.format("%Y%m%dT%H%M%SZ")
+    )
+}
+
 /// Returns current unix timestamp in milliseconds.
 fn current_unix_ms() -> u64 {
     SystemTime::now()
@@ -573,10 +613,22 @@ fn is_valid_run_id(value: &str) -> bool {
 mod tests {
     use super::{
         PNG_SIGNATURE, build_probe_payload, decode_probe_payload, decode_screenshot,
-        is_valid_run_id, sanitize_filename_component,
+        is_valid_run_id, sanitize_filename_component, upload_file_name,
     };
     use base64::Engine;
     use base64::engine::general_purpose::STANDARD;
+    use chrono::TimeZone;
+
+    #[test]
+    fn upload_file_name_uses_sortable_utc_stamp() {
+        let at = chrono::Utc
+            .with_ymd_and_hms(2026, 12, 5, 0, 44, 23)
+            .unwrap();
+        assert_eq!(
+            upload_file_name("Jey kare", at),
+            "Jey_kare_20261205T004423Z.log"
+        );
+    }
 
     #[test]
     fn decode_screenshot_accepts_png_and_rejects_other_bytes() {

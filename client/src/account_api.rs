@@ -438,8 +438,8 @@ pub fn create_game_login_ticket(
     ))
 }
 
-/// Uploads a gzip-compressed client log (and optional screenshot) to the
-/// diagnostics API endpoint.
+/// Uploads a gzip-compressed client log (plus optional screenshot and system
+/// report) to the diagnostics API endpoint.
 ///
 /// # Arguments
 ///
@@ -448,6 +448,7 @@ pub fn create_game_login_ticket(
 /// * `character_id` - Character id associated with the uploaded log.
 /// * `compressed_log` - Gzip-compressed log bytes.
 /// * `screenshot_png` - Optional PNG screenshot of the client window.
+/// * `system_info` - Optional plain-text system report.
 ///
 /// # Returns
 ///
@@ -459,6 +460,7 @@ pub fn upload_client_log(
     character_id: u64,
     compressed_log: &[u8],
     screenshot_png: Option<&[u8]>,
+    system_info: Option<&str>,
 ) -> Result<String, String> {
     if compressed_log.is_empty() {
         return Err("Diagnostics upload failed: compressed payload is empty".to_owned());
@@ -470,6 +472,7 @@ pub fn upload_client_log(
         character_id,
         compressed_log_b64: STANDARD.encode(compressed_log),
         screenshot_png_b64: screenshot_png.map(|png| STANDARD.encode(png)),
+        system_info: system_info.map(ToOwned::to_owned),
     };
 
     let mut last_status = None;

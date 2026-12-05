@@ -173,9 +173,9 @@ pub struct AppState<'tc> {
     pub reset_username: Option<String>,
     /// The platform detected at startup, used for platform-specific behaviour.
     pub platform: PlatformProfile,
-    /// Pending screenshot request. The main loop captures the next rendered
-    /// frame and sends its PNG bytes; the sender is dropped on failure.
-    pub screenshot_request: Option<std::sync::mpsc::Sender<Vec<u8>>>,
+    /// Pending diagnostics capture. The main loop sends the next rendered
+    /// frame's screenshot plus the SDL system report section.
+    pub diag_capture_request: Option<std::sync::mpsc::Sender<crate::system_info::DiagCapture>>,
 }
 
 impl<'tc> AppState<'tc> {
@@ -216,7 +216,7 @@ impl<'tc> AppState<'tc> {
             panning_background,
             reset_username: None,
             platform,
-            screenshot_request: None,
+            diag_capture_request: None,
         }
     }
 }

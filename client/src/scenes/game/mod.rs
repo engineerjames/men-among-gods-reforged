@@ -47,7 +47,7 @@ use mag_core::{
         SK_BLAST, SK_CONTAGION, SK_CURSE, SK_ICE_STUN, SK_INNER_STRENGTH, SK_LAVA_BLAST, SK_STUN,
         SK_THUNDEROUS_FURY, SK_WARCRY, SkillIndex,
     },
-    types::api::NetworkTestSummary,
+    types::api::{MAX_SYSTEM_INFO_BYTES, NetworkTestSummary},
 };
 
 use crate::{
@@ -60,6 +60,7 @@ use crate::{
     quests::QuestLog,
     scenes::scene::{Scene, SceneType},
     state::{AppState, apply_global_settings_action},
+    system_info::{self, DiagCapture},
     types::mouse::{
         ExtraMouseButton, FIRST_HIGH_RAW_BUTTON_INDEX, LAST_HIGH_RAW_BUTTON_INDEX, MouseModifier,
     },
@@ -274,14 +275,20 @@ fn read_client_log_history(log_path: &std::path::Path) -> Result<Vec<u8>, String
     let mut remaining = MAX_CLIENT_LOG_UPLOAD_BYTES;
     let mut chunks = VecDeque::new();
 
+    // Keeps only whole lines so the oldest uploaded line still has its timestamp.
+    // Once a file is cut, older files are skipped to avoid a gap in the history.
     let append_newest_chunk =
         |bytes: Vec<u8>, remaining: &mut usize, chunks: &mut VecDeque<Vec<u8>>| {
             if *remaining == 0 {
                 return;
             }
-            let start = bytes.len().saturating_sub(*remaining);
-            *remaining -= bytes.len().min(*remaining);
-            chunks.push_front(bytes[start..].to_vec());
+            let (slice, len) = newest_log_slice_for_upload(&bytes, *remaining);
+            *remaining = if len < bytes.len() {
+                0
+            } else {
+                *remaining - len
+            };
+            chunks.push_front(slice.to_vec());
         };
 
     append_newest_chunk(active, &mut remaining, &mut chunks);
@@ -345,17 +352,19 @@ fn compress_log_for_upload(log_bytes: &[u8]) -> Result<(Vec<u8>, usize), String>
     Err("log file is too large to upload after compression".to_owned())
 }
 
-/// Reads, compresses, and uploads the client log plus an optional screenshot.
+/// Reads, compresses, and uploads the client log plus an optional screenshot
+/// and system report.
 ///
-/// Runs on a worker thread. The screenshot is best-effort: if the main loop
-/// does not deliver one in time, or it is too large, the log is sent alone.
+/// Runs on a worker thread. Screenshot and the SDL report section are
+/// best-effort: if the main loop does not deliver them in time, the log is
+/// sent with only the OS part of the system report.
 ///
 /// # Arguments
 ///
 /// * `base_url` - API base URL.
 /// * `diag_token` - Diagnostics token issued with the game login ticket.
 /// * `character_id` - Character the upload is attributed to.
-/// * `screenshot_rx` - Receives PNG bytes of the next rendered frame.
+/// * `capture_rx` - Receives the next rendered frame and SDL report section.
 ///
 /// # Returns
 ///
@@ -365,7 +374,7 @@ fn upload_client_diagnostics(
     base_url: &str,
     diag_token: &str,
     character_id: u64,
-    screenshot_rx: &Receiver<Vec<u8>>,
+    capture_rx: &Receiver<DiagCapture>,
 ) -> Result<String, String> {
     let log_path = preferences::log_file_path();
     let log_bytes = read_client_log_history(&log_path).map_err(|err| {
@@ -381,19 +390,36 @@ fn upload_client_diagnostics(
         );
     }
 
-    let screenshot = screenshot_rx
-        .recv_timeout(Duration::from_secs(2))
-        .ok()
-        .filter(|png| {
-            let fits = base64_encoded_len(png.len()) <= MAX_SCREENSHOT_UPLOAD_B64_BYTES;
-            if !fits {
-                log::warn!(
-                    "Diagnostics screenshot omitted: {} bytes exceeds upload limit",
-                    png.len()
-                );
-            }
-            fits
-        });
+    let capture = capture_rx.recv_timeout(Duration::from_secs(2)).ok();
+    let (screenshot, sdl_report) = match capture {
+        Some(c) => (c.screenshot_png, Some(c.sdl_report)),
+        None => (None, None),
+    };
+    let report = system_info::build_report(sdl_report.as_deref());
+    let local_report = preferences::log_file_path().with_file_name("diag_system_info.txt");
+    if let Err(err) = std::fs::write(&local_report, &report) {
+        log::warn!("Diagnostics system report local copy failed: {err}");
+    }
+    let report = Some(report).filter(|r| {
+        let fits = r.len() <= MAX_SYSTEM_INFO_BYTES;
+        if !fits {
+            log::warn!(
+                "Diagnostics system report omitted: {} bytes exceeds upload limit",
+                r.len()
+            );
+        }
+        fits
+    });
+    let screenshot = screenshot.filter(|png| {
+        let fits = base64_encoded_len(png.len()) <= MAX_SCREENSHOT_UPLOAD_B64_BYTES;
+        if !fits {
+            log::warn!(
+                "Diagnostics screenshot omitted: {} bytes exceeds upload limit",
+                png.len()
+            );
+        }
+        fits
+    });
 
     let saved_file = account_api::upload_client_log(
         base_url,
@@ -401,11 +427,15 @@ fn upload_client_diagnostics(
         character_id,
         &compressed,
         screenshot.as_deref(),
+        report.as_deref(),
     )?;
 
     let mut message = format!("Diagnostics uploaded: {saved_file}");
     if screenshot.is_some() {
         message.push_str(" + screenshot");
+    }
+    if report.is_some() {
+        message.push_str(" + system info");
     }
     if retained_log_bytes < log_bytes.len() {
         message.push_str(&format!(" (latest {retained_log_bytes} bytes)"));
@@ -1465,8 +1495,8 @@ impl GameScene {
         };
         let base_url = app_state.api.base_url.clone();
 
-        let (screenshot_tx, screenshot_rx) = mpsc::channel();
-        app_state.screenshot_request = Some(screenshot_tx);
+        let (capture_tx, capture_rx) = mpsc::channel();
+        app_state.diag_capture_request = Some(capture_tx);
         let (tx, rx) = mpsc::channel();
         self.log_upload_rx = Some(rx);
         tlog(app_state, "Sending logs...");
@@ -1476,7 +1506,7 @@ impl GameScene {
                 &base_url,
                 &diag_token,
                 character_id,
-                &screenshot_rx,
+                &capture_rx,
             ));
         });
     }
@@ -3408,6 +3438,25 @@ mod tests {
         let history = read_client_log_history(&active_path).unwrap();
 
         assert_eq!(history, b"oldest-rotated\nnewest-rotated\nactive\n");
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn read_client_log_history_starts_on_whole_line_when_trimmed() {
+        let directory =
+            std::env::temp_dir().join(format!("mag-client-trim-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let active_path = directory.join("mag_client.log");
+        let mut active = b"ab\n".to_vec();
+        active.extend(std::iter::repeat_n(b'c', MAX_CLIENT_LOG_UPLOAD_BYTES - 2));
+        active.push(b'\n');
+        std::fs::write(&active_path, &active).unwrap();
+        std::fs::write(directory.join("mag_client.log.0"), b"older\n").unwrap();
+
+        let history = read_client_log_history(&active_path).unwrap();
+
+        assert_eq!(history, &active[3..]);
         std::fs::remove_dir_all(directory).unwrap();
     }
 }
