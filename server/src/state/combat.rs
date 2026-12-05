@@ -708,12 +708,18 @@ impl GameState {
                 driver::skill::cast_blast_effect(self, attacker_index, defender_index, power, dam);
             }
             SeyanRune::FreeCurse => {
-                driver::skill::cast_curse_effect(
-                    self,
-                    attacker_index,
-                    defender_index,
-                    skills::SK_CURSE,
-                );
+                // The player never cast this, so a resisted proc stays silent
+                // and never targets a corpse or an immortal.
+                let flags = self.characters[defender_index].flags;
+                if flags & (CharacterFlags::Body.bits() | CharacterFlags::Immortal.bits()) == 0 {
+                    driver::skill::cast_curse_effect(
+                        self,
+                        attacker_index,
+                        defender_index,
+                        skills::SK_CURSE,
+                        false,
+                    );
+                }
             }
             SeyanRune::Corrosion => {
                 self.apply_corrosion_stack(attacker_index, defender_index);

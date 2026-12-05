@@ -616,7 +616,7 @@ pub fn skill_contagion(gs: &mut GameState, cn: usize) {
         return;
     }
 
-    cast_curse_effect(gs, cn, co, SK_CONTAGION);
+    cast_curse_effect(gs, cn, co, SK_CONTAGION, true);
 
     let name = gs.characters[co].get_name().to_owned();
     gs.do_character_log(
@@ -782,7 +782,7 @@ mod tests {
                 TICKS * 60,
                 b"Contagion",
             ));
-            cast_curse_effect(gs, cn, co, SK_CONTAGION);
+            cast_curse_effect(gs, cn, co, SK_CONTAGION, true);
 
             assert!(active_spell_item(gs, co, SK_CONTAGION).is_some());
             assert!(active_spell_item(gs, co, SK_CURSE).is_none());

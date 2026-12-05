@@ -2047,41 +2047,12 @@ mod tests {
     use super::{
         ALL_COMMANDS, format_talent_bonus_lines, match_command, take_creator_confirmation,
     };
-    use crate::{
-        game_state::GameState,
-        test_helpers::{add_test_player, with_test_gs},
-        tls::GameStream,
-    };
-    use core::server_commands::ServerCommandType;
+    use crate::test_helpers::{add_test_player, attach_test_socket, logged_text, with_test_gs};
     use core::{
         skills::{Attribute, SK_WEAPON, SkillIndex},
         talent_trees::{TalentStatBonuses, mercenary},
         traits,
     };
-    use std::net::{TcpListener, TcpStream};
-
-    fn attach_test_socket(gs: &mut GameState, nr: usize) {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind test listener");
-        let addr = listener.local_addr().expect("listener addr");
-        let client = TcpStream::connect(addr).expect("connect client");
-        let (server, _) = listener.accept().expect("accept client");
-        drop(client);
-        gs.players[nr].sock = Some(GameStream::Plain(server));
-    }
-
-    fn logged_text(gs: &GameState, nr: usize) -> String {
-        let mut bytes = Vec::new();
-        for packet in gs.players[nr].tbuf[..gs.players[nr].tptr].chunks(16) {
-            if packet.is_empty() {
-                continue;
-            }
-            let log_start = ServerCommandType::Log0 as u8;
-            if (log_start..=log_start + 3).contains(&packet[0]) {
-                bytes.extend(packet[1..].iter().copied().filter(|b| *b != 0));
-            }
-        }
-        String::from_utf8_lossy(&bytes).into_owned()
-    }
 
     #[test]
     fn creator_confirmation_requires_repeat_from_same_caller_within_window() {

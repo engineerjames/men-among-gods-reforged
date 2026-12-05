@@ -57,6 +57,16 @@ pub fn spell_stun(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool 
         gs.items[in_idx].power = power as u32;
     }
 
+    // Attach before announcing: Seeing Red (or a stronger stun) can reject it.
+    if add_spell(gs, co, in_idx) == 0 {
+        gs.do_character_log(
+            cn,
+            FontColor::Green,
+            "Magical interference neutralised the stun's effect.\n",
+        );
+        return false;
+    }
+
     if gs.characters[co].skill[SK_SENSE][5] + 10 > power as u16 {
         gs.do_character_log(
             co,
@@ -106,18 +116,6 @@ pub fn spell_stun(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool 
         gs.characters[co].get_name().to_owned(),
         power
     );
-
-    if add_spell(gs, co, in_idx) == 0 {
-        gs.do_character_log(
-            cn,
-            FontColor::Green,
-            &format!(
-                "Magical interference neutralised the {}'s effect.\n",
-                "stun"
-            ),
-        );
-        return false;
-    }
 
     EffectManager::fx_add_effect(
         gs,
@@ -268,9 +266,10 @@ pub fn skill_stun(gs: &mut GameState, cn: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::driver::skill::tests::{active_spell_item, caster_and_target};
-    use crate::test_helpers::with_test_gs;
+    use crate::driver::skill::tests::{active_spell_item, attach_marker, caster_and_target};
+    use crate::test_helpers::{attach_test_socket, logged_text, with_test_gs};
     use core::constants::TICKS;
+    use core::skills::SK_SEEING_RED2;
 
     #[test]
     fn spell_stun_lasts_power_plus_one_second() {
@@ -295,6 +294,21 @@ mod tests {
 
             let in_ = active_spell_item(gs, co, SK_STUN).expect("stun");
             assert_eq!(gs.items[in_].active, (20 + TICKS) as u32);
+        });
+    }
+
+    #[test]
+    fn spell_stun_blocked_by_seeing_red_does_not_report_a_stun() {
+        with_test_gs(|gs| {
+            let (player, npc) = caster_and_target(gs);
+            attach_test_socket(gs, gs.characters[player].player as usize);
+            attach_marker(gs, player, 0, 500, SK_SEEING_RED2 as u16);
+
+            assert!(!spell_stun(gs, npc, player, 30));
+
+            assert!(active_spell_item(gs, player, SK_STUN).is_none());
+            let log = logged_text(gs, gs.characters[player].player as usize);
+            assert!(!log.contains("stun"), "unexpected stun message: {log:?}");
         });
     }
 

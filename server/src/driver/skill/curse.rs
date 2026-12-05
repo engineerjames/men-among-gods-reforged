@@ -1,6 +1,6 @@
 use super::common::{
-    add_exhaust, add_spell, chance_base, effective_resist, is_exhausted, spell_immunity,
-    spell_race_mod, spellcost,
+    add_exhaust, add_spell, chance_base, effective_resist, focus_roll_passes, is_exhausted,
+    spell_immunity, spell_race_mod, spellcost,
 };
 use super::resolve_offensive_target;
 use crate::chlog;
@@ -166,7 +166,7 @@ pub fn skill_curse(gs: &mut GameState, cn: usize) {
     }
 
     // A lost focus still costs mana but must not exhaust, so the caster can retry immediately.
-    if cast_curse_effect(gs, cn, co, SK_CURSE) {
+    if cast_curse_effect(gs, cn, co, SK_CURSE, true) {
         add_exhaust(gs, cn, core::constants::TICKS * 4);
     }
 }
@@ -184,20 +184,28 @@ pub fn skill_curse(gs: &mut GameState, cn: usize) {
 /// * `cn` - Caster character index.
 /// * `co` - Primary target character index.
 /// * `source_skill` - Skill row that supplies Curse power and area scaling.
+/// * `announce_focus_loss` - Whether a failed roll tells the caster they lost
+///   focus. Passive procs pass `false` since the caster never attempted a cast.
 ///
 /// # Returns
 ///
 /// * `true` when the caster kept focus and the curse was cast, `false` when focus was lost.
-pub fn cast_curse_effect(gs: &mut GameState, cn: usize, co: usize, source_skill: usize) -> bool {
+pub fn cast_curse_effect(
+    gs: &mut GameState,
+    cn: usize,
+    co: usize,
+    source_skill: usize,
+    announce_focus_loss: bool,
+) -> bool {
     let source_power = gs.characters[cn].skill[source_skill][5];
-    if chance_base(
-        gs,
-        cn,
-        i32::from(source_power),
-        10,
-        effective_resist(gs, cn, i32::from(gs.characters[co].skill[SK_RESIST][5])),
-    ) != 0
-    {
+    let skill = i32::from(source_power);
+    let resist = effective_resist(gs, cn, i32::from(gs.characters[co].skill[SK_RESIST][5]));
+    let kept_focus = if announce_focus_loss {
+        chance_base(gs, cn, skill, 10, resist) == 0
+    } else {
+        focus_roll_passes(gs, cn, skill, 10, resist)
+    };
+    if !kept_focus {
         if cn != co && gs.characters[co].skill[SK_SENSE][5] > (source_power + 5) {
             let reference = gs.characters[cn].reference;
             gs.do_character_log(
@@ -302,7 +310,7 @@ pub(super) fn apply_curse_effect_after_focus(
 mod tests {
     use super::*;
     use crate::driver::skill::tests::{active_spell_item, caster_and_target};
-    use crate::test_helpers::with_test_gs;
+    use crate::test_helpers::{attach_test_socket, logged_text, with_test_gs};
 
     #[test]
     fn spell_curse_lowers_every_attribute_by_a_third_of_power() {
@@ -397,10 +405,27 @@ mod tests {
             gs.characters[co].skill[SK_RESIST][5] = 100;
 
             for _ in 0..20 {
-                cast_curse_effect(gs, cn, co, SK_CURSE);
+                cast_curse_effect(gs, cn, co, SK_CURSE, true);
             }
 
             assert!(active_spell_item(gs, co, SK_CURSE).is_none());
+        });
+    }
+
+    #[test]
+    fn quiet_cast_curse_effect_hides_lost_focus_from_the_caster() {
+        with_test_gs(|gs| {
+            let (cn, co) = caster_and_target(gs);
+            let nr = gs.characters[cn].player as usize;
+            attach_test_socket(gs, nr);
+            gs.characters[cn].skill[SK_CURSE][5] = 10;
+            gs.characters[co].skill[SK_RESIST][5] = 100;
+
+            assert!(!cast_curse_effect(gs, cn, co, SK_CURSE, false));
+            assert!(!logged_text(gs, nr).contains("focus"));
+
+            assert!(!cast_curse_effect(gs, cn, co, SK_CURSE, true));
+            assert!(logged_text(gs, nr).contains("You lost your focus!"));
         });
     }
 
