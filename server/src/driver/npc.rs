@@ -1256,9 +1256,10 @@ pub fn npc_sight_turn_in(gs: &mut GameState, cn: usize, co: usize, in_item: usiz
                 c_string_to_str(&gs.item_templates[give_temp as usize].reference).to_owned()
             ),
         );
+        let new_item = God::create_item(gs, give_temp as usize);
         God::take_from_char(gs, in_item, co);
         gs.items[in_item].used = core::constants::USE_EMPTY;
-        if let Some(new_item) = God::create_item(gs, give_temp as usize) {
+        if let Some(new_item) = new_item {
             God::give_character_item(gs, co, new_item);
         }
         return true;
@@ -3511,6 +3512,33 @@ mod tests {
     }
 
     // ---- npc_sight_turn_in tests ----
+
+    #[test]
+    fn sight_turn_in_return_gift_uses_new_item_index() {
+        with_test_gs(|gs| {
+            let npc = 1;
+            let player = 2;
+            let item_id = 1;
+            let reward_temp = 600;
+
+            setup_npc(gs, npc, "Gatekeeper");
+            setup_player(gs, player, "Hero");
+            gs.characters[npc].data[49] = 500;
+            gs.characters[npc].data[66] = reward_temp;
+            gs.item_templates[reward_temp as usize].used = USE_ACTIVE;
+
+            setup_item(gs, item_id, 500, "Coconut", player);
+            gs.characters[player].item[0] = item_id as u32;
+
+            assert!(npc_sight_turn_in(gs, npc, player, item_id));
+            let reward = gs.characters[player].item[0] as usize;
+            // Same slot, so a reused index would be invisible to the client's inventory diff.
+            assert_ne!(reward, 0);
+            assert_ne!(reward, item_id);
+            assert_eq!(gs.items[reward].temp, reward_temp as u16);
+            assert_eq!(gs.items[item_id].used, USE_EMPTY);
+        });
+    }
 
     #[test]
     fn sight_turn_in_teaches_skill_and_consumes_one_item() {
