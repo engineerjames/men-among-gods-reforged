@@ -127,6 +127,40 @@ pub fn spellcost_endurance(gs: &mut GameState, cn: usize, cost: i32) -> i32 {
 ///
 /// * Panics if `cn` is not a valid character index.
 pub fn chance_base(gs: &mut GameState, cn: usize, skill: i32, d20: i32, power: i32) -> i32 {
+    if !focus_roll_passes(gs, cn, skill, d20, power) {
+        gs.do_character_log(cn, core::types::FontColor::Red, "You lost your focus!\n");
+        return -1;
+    }
+    0
+}
+
+/// Rolls the [`chance_base`] focus check without any caster feedback.
+///
+/// Used by passive procs, where the player did not attempt a cast and must not
+/// see "You lost your focus!" when the roll fails.
+///
+/// # Arguments
+///
+/// * `gs` - Active game state used for caster flags and luck.
+/// * `cn` - Caster character index.
+/// * `skill` - Caster skill value used for the check.
+/// * `d20` - Base d20 threshold before luck adjustment.
+/// * `power` - Opposing power or resistance value.
+///
+/// # Returns
+///
+/// * `true` when focus is kept, `false` when it is lost.
+///
+/// # Panics
+///
+/// * Panics if `cn` is not a valid character index.
+pub(crate) fn focus_roll_passes(
+    gs: &GameState,
+    cn: usize,
+    skill: i32,
+    d20: i32,
+    power: i32,
+) -> bool {
     // Ported from C++ chance_base(int cn, int skill, int d20, int power)
     let mut chance = d20 * skill / std::cmp::max(1, power);
     let (flags, luck) = (gs.characters[cn].flags, gs.characters[cn].luck);
@@ -137,11 +171,7 @@ pub fn chance_base(gs: &mut GameState, cn: usize, skill: i32, d20: i32, power: i
     chance = chance.clamp(0, 18);
 
     let roll = crate::helpers::random_mod(20);
-    if roll as i32 > chance || power > skill + (skill / 2) {
-        gs.do_character_log(cn, core::types::FontColor::Red, "You lost your focus!\n");
-        return -1;
-    }
-    0
+    roll as i32 <= chance && power <= skill + (skill / 2)
 }
 
 /// Reduces spell power by a target immunity value.

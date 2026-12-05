@@ -1,9 +1,12 @@
 use core::{
     constants::{CharacterFlags, ST_NORMAL, USE_ACTIVE},
+    server_commands::ServerCommandType,
     string_operations::write_ascii_into_fixed,
 };
+use std::net::{TcpListener, TcpStream};
 
 use crate::game_state::GameState;
+use crate::tls::GameStream;
 
 /// Run a test closure with a freshly initialized in-memory `GameState`.
 ///
@@ -69,6 +72,49 @@ pub(crate) fn add_test_player(gs: &mut GameState) -> (usize, usize) {
     write_ascii_into_fixed(&mut ch.reference, "Tester");
 
     (cn, nr)
+}
+
+/// Attach a connected loopback socket so `xsend` buffers log packets for a player.
+///
+/// # Arguments
+///
+/// * `gs` - Active test game state.
+/// * `nr` - Player slot receiving the socket.
+///
+/// # Panics
+///
+/// * Panics if the loopback listener or connection cannot be created.
+pub(crate) fn attach_test_socket(gs: &mut GameState, nr: usize) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind test listener");
+    let addr = listener.local_addr().expect("listener addr");
+    let client = TcpStream::connect(addr).expect("connect client");
+    let (server, _) = listener.accept().expect("accept client");
+    drop(client);
+    gs.players[nr].sock = Some(GameStream::Plain(server));
+}
+
+/// Collect the chat-log text queued for a player since the last tick flush.
+///
+/// # Arguments
+///
+/// * `gs` - Active test game state.
+/// * `nr` - Player slot whose outgoing buffer is inspected.
+///
+/// # Returns
+///
+/// * Concatenated text of all queued `Log*` packets.
+pub(crate) fn logged_text(gs: &GameState, nr: usize) -> String {
+    let mut bytes = Vec::new();
+    for packet in gs.players[nr].tbuf[..gs.players[nr].tptr].chunks(16) {
+        if packet.is_empty() {
+            continue;
+        }
+        let log_start = ServerCommandType::Log0 as u8;
+        if (log_start..=log_start + 3).contains(&packet[0]) {
+            bytes.extend(packet[1..].iter().copied().filter(|b| *b != 0));
+        }
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 /// Overwrite a player's incoming packet buffer for a direct handler call.
