@@ -131,6 +131,17 @@ impl TextInput {
         self.recalculate_view_offset();
     }
 
+    /// Replaces the faded hint text shown while the field is empty.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - New placeholder text.
+    pub fn set_placeholder(&mut self, text: &str) {
+        if self.placeholder != text {
+            self.placeholder = text.to_owned();
+        }
+    }
+
     /// Returns `true` once if the value changed since the last call, then
     /// clears the flag.
     ///
