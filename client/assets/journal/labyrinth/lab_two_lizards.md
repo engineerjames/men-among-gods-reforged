@@ -1,4 +1,4 @@
-**Lab Two: Lizards**
+**Lab II: Lizards**
 
 **Overview**
 

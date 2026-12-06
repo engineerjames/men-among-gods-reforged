@@ -34,6 +34,8 @@ const H_INSET: i32 = 8;
 /// Width of each nav column (categories, subcategories).
 const NAV_COL_W: i32 = 130;
 /// Row height for nav entries.
+const SUBCAT_COL_W: i32 = 155;
+/// Width of the middle column ((edit by Brian, 12/5/26))
 const ROW_H: i32 = 18;
 /// Y offset of the first nav row below the title bar.
 const Y_FIRST_ROW: i32 = TITLE_BAR_H + 8;
@@ -495,7 +497,7 @@ impl JournalPanel {
         Some(Bounds::new(
             cats.x + NAV_COL_W,
             cats.y,
-            NAV_COL_W as u32,
+            SUBCAT_COL_W as u32,
             cats.height,
         ))
     }

@@ -1,4 +1,4 @@
-**Lab Four**
+**Lab IV: Cultist Temple**
 
 **Overview**
 
@@ -10,4 +10,8 @@ Consider the “Big Picture” in this Labyrinth. Things are not as they may app
 
 ```spoiler
 Don't let the enemies here pull the rug out from under you. There may just be something underneath it.
+```
+
+```spoiler
+Not everything comes in 3’s for these dungeons.
 ```
