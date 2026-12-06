@@ -395,8 +395,10 @@ impl Scene for LoginScene {
     fn update(&mut self, app_state: &mut AppState<'_>, dt: Duration) -> Option<SceneType> {
         // Animate background and form.
         app_state.panning_background.update(dt);
+        if self.login_form.saved_password_stale() {
+            self.refresh_saved_password();
+        }
         self.login_form.update(dt);
-
         // Keep the API URL tracking the server combo box so the pre-game
         // server status (and any non-login flow) targets the selected host.
         if let Some(url) = crate::hosts::build_api_base_url(self.login_form.server_ip())
@@ -433,6 +435,7 @@ impl Scene for LoginScene {
                         if let Err(err) = preferences::save_last_username(&username) {
                             log::warn!("Failed to save last username: {}", err);
                         }
+                        self.login_form.clear_password();
                         return Some(SceneType::CharacterSelection);
                     }
                     Err(error) => {

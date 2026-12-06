@@ -142,9 +142,10 @@ pub struct LoginForm {
     password_input: TextInput,
     /// "Remember password" checkbox.
     remember_checkbox: Checkbox,
-    /// Remembered `(lowercased username, password hash)` loaded from the OS
-    /// keyring, if any.
-    saved_password: Option<(String, String)>,
+    /// Normalized username the OS keyring was last checked for.
+    keyring_user: String,
+    /// Remembered password hash for `keyring_user`, if one is stored.
+    keyring_hash: Option<String>,
     /// Login button.
     login_button: RectButton,
     /// Create-account button.
@@ -324,7 +325,8 @@ impl LoginForm {
             username_input,
             password_input,
             remember_checkbox,
-            saved_password: None,
+            keyring_user: String::new(),
+            keyring_hash: None,
             login_button,
             create_button,
             reset_button,
@@ -372,15 +374,37 @@ impl LoginForm {
         self.password_input.value()
     }
 
-    /// Records the remembered password hash for the current username and
-    /// syncs the "Remember password" checkbox to whether one exists.
+    /// Clears the password field (e.g. after a successful login so it is not
+    /// kept for the session or sent for a different account).
+    pub fn clear_password(&mut self) {
+        self.password_input.clear();
+    }
+
+    /// Records the OS keyring lookup result for the current username.
+    ///
+    /// Ticks "Remember password" when a hash was found; otherwise leaves the
+    /// checkbox as the player set it.
     ///
     /// # Arguments
     ///
     /// * `hash` - Hash loaded from the OS keyring, or `None`.
     pub fn set_saved_password(&mut self, hash: Option<String>) {
-        self.remember_checkbox.set_checked(hash.is_some());
-        self.saved_password = hash.map(|hash| (normalized_username(self.username()), hash));
+        if hash.is_some() {
+            self.remember_checkbox.set_checked(true);
+        }
+        self.keyring_user = normalized_username(self.username());
+        self.keyring_hash = hash;
+    }
+
+    /// Returns whether the OS keyring should be checked again: the player
+    /// has left the username field after changing it to a different account.
+    ///
+    /// # Returns
+    ///
+    /// * `true` when [`Self::set_saved_password`] should be called with a
+    ///   fresh lookup for [`Self::username`].
+    pub fn saved_password_stale(&self) -> bool {
+        self.focused_field != 0 && normalized_username(self.username()) != self.keyring_user
     }
 
     /// Returns the remembered hash to log in with: only when the password
@@ -390,14 +414,11 @@ impl LoginForm {
     ///
     /// * `Some(hash)` when the remembered password applies, otherwise `None`.
     pub fn saved_hash(&self) -> Option<String> {
-        if !self.password().is_empty() {
+        if !self.password().is_empty() || normalized_username(self.username()) != self.keyring_user
+        {
             return None;
         }
-        let username = normalized_username(self.username());
-        self.saved_password
-            .as_ref()
-            .filter(|(saved_user, _)| *saved_user == username)
-            .map(|(_, hash)| hash.clone())
+        self.keyring_hash.clone()
     }
 
     /// Returns whether the "Remember password" checkbox is ticked.
@@ -1139,6 +1160,33 @@ mod tests {
         assert_eq!(form.saved_hash(), None);
         form.handle_event(&enter);
         assert!(form.take_login_actions().is_empty());
+    }
+
+    #[test]
+    fn keyring_rechecked_after_leaving_changed_username() {
+        let mut form = make_form();
+        form.set_saved_password(Some("hash_a".to_owned()));
+
+        // Not while the player is still typing the username.
+        form.set_text_focus(0);
+        form.inject_char('2');
+        assert!(!form.saved_password_stale());
+
+        form.set_text_focus(1);
+        assert!(form.saved_password_stale());
+        // Second account has no entry; the checkbox keeps the player's choice.
+        form.set_saved_password(None);
+        assert!(!form.saved_password_stale());
+        assert!(form.remember_password());
+        assert_eq!(form.saved_hash(), None);
+
+        // Switching back looks the first account up again.
+        form.set_text_focus(0);
+        form.inject_backspace();
+        form.set_text_focus(1);
+        assert!(form.saved_password_stale());
+        form.set_saved_password(Some("hash_a".to_owned()));
+        assert_eq!(form.saved_hash().as_deref(), Some("hash_a"));
     }
 
     #[test]
