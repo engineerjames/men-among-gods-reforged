@@ -570,6 +570,85 @@ pub fn save_last_username(username: &str) -> Result<(), String> {
     write_storage(&path, &storage)
 }
 
+/// OS keyring service name under which remembered password hashes are stored.
+const KEYRING_SERVICE: &str = "men-among-gods-reforged";
+
+/// Opens the OS keyring entry (Keychain, Credential Manager, or Secret
+/// Service) for `username`'s remembered password hash.
+///
+/// # Arguments
+/// * `username` - Account name; trimmed and lowercased like the API does.
+///
+/// # Returns
+/// * The keyring entry, or `None` for a blank username.
+/// * `Err` when the platform credential store is unavailable.
+fn password_hash_entry(username: &str) -> Result<Option<keyring::Entry>, keyring::Error> {
+    let username = username.trim().to_lowercase();
+    if username.is_empty() {
+        return Ok(None);
+    }
+    keyring::Entry::new(KEYRING_SERVICE, &username).map(Some)
+}
+
+/// Loads the remembered Argon2 password hash for `username` from the OS
+/// keyring.
+///
+/// The hash is what the client sends to the API in place of the password,
+/// so it is a password-equivalent credential and never touches disk outside
+/// the platform credential store.
+///
+/// # Arguments
+/// * `username` - Account name.
+///
+/// # Returns
+/// * `Some(hash)` when one is stored, `None` when absent or the keyring
+///   cannot be read (logged).
+pub fn load_password_hash(username: &str) -> Option<String> {
+    match password_hash_entry(username)
+        .and_then(|entry| entry.map(|e| e.get_password()).transpose())
+    {
+        Ok(hash) => hash,
+        Err(keyring::Error::NoEntry) => None,
+        Err(err) => {
+            log::warn!("Failed to read remembered password from OS keyring: {err}");
+            None
+        }
+    }
+}
+
+/// Stores `password_hash` for `username` in the OS keyring.
+///
+/// # Arguments
+/// * `username` - Account name.
+/// * `password_hash` - Argon2 PHC string sent to the API at login.
+///
+/// # Returns
+/// * `Ok(())` on success, `Err(String)` when the keyring rejects the write.
+pub fn save_password_hash(username: &str, password_hash: &str) -> Result<(), String> {
+    match password_hash_entry(username) {
+        Ok(Some(entry)) => entry.set_password(password_hash),
+        Ok(None) => return Ok(()),
+        Err(err) => Err(err),
+    }
+    .map_err(|err| format!("Failed to save password to OS keyring: {err}"))
+}
+
+/// Removes any remembered password hash for `username` from the OS keyring.
+///
+/// # Arguments
+/// * `username` - Account name.
+///
+/// # Returns
+/// * `Ok(())` when removed or nothing was stored, `Err(String)` otherwise.
+pub fn delete_password_hash(username: &str) -> Result<(), String> {
+    match password_hash_entry(username)
+        .and_then(|entry| entry.map(|e| e.delete_credential()).transpose())
+    {
+        Ok(_) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(err) => Err(format!("Failed to remove password from OS keyring: {err}")),
+    }
+}
+
 /// Persists a character's settings to the profile file.
 ///
 /// Both the global fields (in the global section) and per-character
@@ -603,6 +682,25 @@ pub fn save_settings(identity: &CharacterIdentity, settings: &Settings) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "touches the real OS keyring"]
+    fn password_hash_keyring_roundtrip() {
+        let user = "MAG_Keyring_Test_User";
+        delete_password_hash(user).unwrap();
+        assert_eq!(load_password_hash(user), None);
+
+        save_password_hash(user, "$argon2id$test").unwrap();
+        // Lookup is case/whitespace-insensitive like the API's username index.
+        assert_eq!(
+            load_password_hash(" mag_keyring_test_user ").as_deref(),
+            Some("$argon2id$test")
+        );
+
+        delete_password_hash(user).unwrap();
+        assert_eq!(load_password_hash(user), None);
+        delete_password_hash(user).unwrap();
+    }
 
     #[test]
     fn settings_serde_roundtrip() {

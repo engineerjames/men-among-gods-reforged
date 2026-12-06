@@ -54,6 +54,9 @@ pub fn server_is_live(base_url: &str) -> bool {
 
 /// Hashes a password into Argon2 PHC format using a deterministic salt.
 ///
+/// The result is what the API stores and checks, so it is a
+/// password-equivalent credential.
+///
 /// # Arguments
 /// * `username` - Account username (used to derive the salt).
 /// * `password` - Raw password input.
@@ -61,7 +64,7 @@ pub fn server_is_live(base_url: &str) -> bool {
 /// # Returns
 /// * `Ok(hash)` containing the PHC string.
 /// * `Err(String)` when hashing fails.
-fn hash_password(username: &str, password: &str) -> Result<String, String> {
+pub fn hash_password(username: &str, password: &str) -> Result<String, String> {
     let username_lc = username.trim().to_lowercase();
     let salt_seed = format!("mag:{}", username_lc);
     let salt = SaltString::encode_b64(salt_seed.as_bytes())
@@ -78,18 +81,17 @@ fn hash_password(username: &str, password: &str) -> Result<String, String> {
 /// # Arguments
 /// * `base_url` - API base URL.
 /// * `username` - Account username.
-/// * `password` - Raw password input.
+/// * `password_hash` - Argon2 PHC string from [`hash_password`].
 ///
 /// # Returns
 /// * `Ok(token)` containing the JWT.
 /// * `Err(String)` when the request or authentication fails.
-pub fn login(base_url: &str, username: &str, password: &str) -> Result<String, String> {
+pub fn login(base_url: &str, username: &str, password_hash: &str) -> Result<String, String> {
     log::info!(
         "Logging in using API at {} with username '{}'",
         base_url,
         username
     );
-    let password_hash = hash_password(username, password)?;
     let client = cert_trust::build_reqwest_client()?;
 
     let url = format!("{}/login", base_url.trim_end_matches('/'));
@@ -97,7 +99,7 @@ pub fn login(base_url: &str, username: &str, password: &str) -> Result<String, S
         .post(url)
         .json(&LoginRequest {
             username: username.to_owned(),
-            password: password_hash,
+            password: password_hash.to_owned(),
         })
         .send()
         .map_err(|err| format!("Login request failed: {err}"))?;

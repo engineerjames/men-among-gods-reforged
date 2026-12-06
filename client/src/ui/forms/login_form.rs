@@ -15,6 +15,7 @@ use crate::ui::RenderContext;
 use crate::ui::style::{Background, Border};
 use crate::ui::widget::{Bounds, EventResponse, MouseButton, UiEvent, Widget};
 use crate::ui::widgets::button::RectButton;
+use crate::ui::widgets::checkbox::Checkbox;
 use crate::ui::widgets::dropdown::Dropdown;
 use crate::ui::widgets::text_input::TextInput;
 
@@ -24,7 +25,19 @@ use crate::ui::widgets::text_input::TextInput;
 
 /// Panel dimensions.
 const PANEL_W: u32 = 350;
-const PANEL_H: u32 = 334;
+const PANEL_H: u32 = 334 + REMEMBER_TOP_GAP as u32 + REMEMBER_H;
+
+/// Height of the "Remember password" checkbox row.
+const REMEMBER_H: u32 = 14;
+
+/// Gap between the password field and the "Remember password" checkbox.
+const REMEMBER_TOP_GAP: i32 = 4;
+
+/// Label of the "Remember password" checkbox.
+const REMEMBER_LABEL: &str = "Remember password";
+
+/// Password-field hint shown when a remembered password will be used.
+const SAVED_PASSWORD_HINT: &str = "(saved)";
 
 /// Display size of the Discord invite QR code.
 const QR_SIZE: u32 = 96;
@@ -91,6 +104,11 @@ pub enum LoginFormAction {
         username: String,
         /// Account password (plain-text; the scene hashes before sending).
         password: String,
+        /// Remembered password hash to send instead, when the password field
+        /// is empty and one is saved for `username`.
+        saved_hash: Option<String>,
+        /// Whether to remember the password in the OS keyring on success.
+        remember: bool,
     },
     /// User pressed the Create Account button.
     CreateAccount,
@@ -122,6 +140,11 @@ pub struct LoginForm {
     username_input: TextInput,
     /// Password input (masked).
     password_input: TextInput,
+    /// "Remember password" checkbox.
+    remember_checkbox: Checkbox,
+    /// Remembered `(lowercased username, password hash)` loaded from the OS
+    /// keyring, if any.
+    saved_password: Option<(String, String)>,
     /// Login button.
     login_button: RectButton,
     /// Create-account button.
@@ -149,8 +172,8 @@ pub struct LoginForm {
     /// Optional error message text.
     error_text: Option<String>,
     /// Controller focus index into the focusable elements list, if any.
-    /// Order: 0=server, 1=username, 2=password, 3=login, 4=create, 5=reset,
-    /// 6=quit, 7=Discord.
+    /// Order: 0=server, 1=username, 2=password, 3=remember, 4=login,
+    /// 5=create, 6=reset, 7=quit, 8=Discord.
     controller_focused: Option<usize>,
 }
 
@@ -228,7 +251,19 @@ impl LoginForm {
             border_normal,
             border_focused,
         );
-        cursor_y = pw_input_y + INPUT_H as i32 + FIELD_GAP + 2;
+        cursor_y = pw_input_y + INPUT_H as i32 + REMEMBER_TOP_GAP;
+
+        let remember_checkbox = Checkbox::new(
+            Bounds::new(
+                panel_x + PAD_X,
+                cursor_y,
+                font_cache::text_width(REMEMBER_LABEL) + 16,
+                REMEMBER_H,
+            ),
+            REMEMBER_LABEL,
+            FONT,
+        );
+        cursor_y += REMEMBER_H as i32 + FIELD_GAP + 2;
 
         // Buttons - laid out horizontally, evenly
         let total_btn_w = 4 * 75 + 3 * BTN_GAP as u32;
@@ -288,6 +323,8 @@ impl LoginForm {
             show_server,
             username_input,
             password_input,
+            remember_checkbox,
+            saved_password: None,
             login_button,
             create_button,
             reset_button,
@@ -333,6 +370,43 @@ impl LoginForm {
     /// * Value returned by `password`.
     pub fn password(&self) -> &str {
         self.password_input.value()
+    }
+
+    /// Records the remembered password hash for the current username and
+    /// syncs the "Remember password" checkbox to whether one exists.
+    ///
+    /// # Arguments
+    ///
+    /// * `hash` - Hash loaded from the OS keyring, or `None`.
+    pub fn set_saved_password(&mut self, hash: Option<String>) {
+        self.remember_checkbox.set_checked(hash.is_some());
+        self.saved_password = hash.map(|hash| (normalized_username(self.username()), hash));
+    }
+
+    /// Returns the remembered hash to log in with: only when the password
+    /// field is empty and the hash belongs to the entered username.
+    ///
+    /// # Returns
+    ///
+    /// * `Some(hash)` when the remembered password applies, otherwise `None`.
+    pub fn saved_hash(&self) -> Option<String> {
+        if !self.password().is_empty() {
+            return None;
+        }
+        let username = normalized_username(self.username());
+        self.saved_password
+            .as_ref()
+            .filter(|(saved_user, _)| *saved_user == username)
+            .map(|(_, hash)| hash.clone())
+    }
+
+    /// Returns whether the "Remember password" checkbox is ticked.
+    ///
+    /// # Returns
+    ///
+    /// * `true` when the password should be remembered on successful login.
+    pub fn remember_password(&self) -> bool {
+        self.remember_checkbox.is_checked()
     }
 
     /// Sets the "Logging in..." status indicator.
@@ -395,6 +469,7 @@ impl LoginForm {
             ("server", *self.server_dropdown.bounds()),
             ("username", *self.username_input.bounds()),
             ("password", *self.password_input.bounds()),
+            ("remember_password", *self.remember_checkbox.bounds()),
             ("login", *self.login_button.bounds()),
             ("new_account", *self.create_button.bounds()),
             ("reset_password", *self.reset_button.bounds()),
@@ -402,9 +477,11 @@ impl LoginForm {
         ]
     }
 
-    /// Returns whether both the username and password have been entered.
+    /// Returns whether a username and either a password or a remembered
+    /// password for it are available.
     fn can_login(&self) -> bool {
-        !self.username_input.value().trim().is_empty() && !self.password_input.value().is_empty()
+        !self.username_input.value().trim().is_empty()
+            && (!self.password_input.value().is_empty() || self.saved_hash().is_some())
     }
 
     /// Pushes a Login action with the current field values, unless the
@@ -417,6 +494,8 @@ impl LoginForm {
             ip: self.server_ip().to_owned(),
             username: self.username_input.value().to_owned(),
             password: self.password_input.value().to_owned(),
+            saved_hash: self.saved_hash(),
+            remember: self.remember_password(),
         });
     }
 
@@ -461,9 +540,9 @@ impl LoginForm {
     }
 
     /// Total number of controller-focusable elements.
-    /// 0=IP, 1=username, 2=password, 3=login, 4=create, 5=reset, 6=quit,
-    /// 7=Discord.
-    const FOCUSABLE_COUNT: usize = 8;
+    /// 0=IP, 1=username, 2=password, 3=remember, 4=login, 5=create, 6=reset,
+    /// 7=quit, 8=Discord.
+    const FOCUSABLE_COUNT: usize = 9;
 
     /// Moves controller focus one step forward or backward, skipping the
     /// hidden server row.
@@ -498,11 +577,12 @@ impl LoginForm {
         self.server_dropdown.set_hovered(focused == Some(0));
         self.username_input.set_hovered(focused == Some(1));
         self.password_input.set_hovered(focused == Some(2));
-        self.login_button.set_hovered(focused == Some(3));
-        self.create_button.set_hovered(focused == Some(4));
-        self.reset_button.set_hovered(focused == Some(5));
-        self.quit_button.set_hovered(focused == Some(6));
-        self.discord_button.set_hovered(focused == Some(7));
+        self.remember_checkbox.set_hovered(focused == Some(3));
+        self.login_button.set_hovered(focused == Some(4));
+        self.create_button.set_hovered(focused == Some(5));
+        self.reset_button.set_hovered(focused == Some(6));
+        self.quit_button.set_hovered(focused == Some(7));
+        self.discord_button.set_hovered(focused == Some(8));
     }
 
     /// Injects a character into the currently focused text field.
@@ -569,11 +649,15 @@ impl Widget for LoginForm {
                         self.apply_focus();
                         self.actions.push(LoginFormAction::OpenKeyboard(i - 1));
                     }
-                    Some(3) => self.push_login_action(),
-                    Some(4) => self.actions.push(LoginFormAction::CreateAccount),
-                    Some(5) => self.actions.push(LoginFormAction::ResetPassword),
-                    Some(6) => self.actions.push(LoginFormAction::Quit),
-                    Some(7) => self.actions.push(LoginFormAction::OpenDiscord),
+                    Some(3) => {
+                        let checked = !self.remember_checkbox.is_checked();
+                        self.remember_checkbox.set_checked(checked);
+                    }
+                    Some(4) => self.push_login_action(),
+                    Some(5) => self.actions.push(LoginFormAction::CreateAccount),
+                    Some(6) => self.actions.push(LoginFormAction::ResetPassword),
+                    Some(7) => self.actions.push(LoginFormAction::Quit),
+                    Some(8) => self.actions.push(LoginFormAction::OpenDiscord),
                     _ => {}
                 }
                 return EventResponse::Consumed;
@@ -682,6 +766,10 @@ impl Widget for LoginForm {
             return EventResponse::Consumed;
         }
 
+        if self.remember_checkbox.handle_event(event) == EventResponse::Consumed {
+            return EventResponse::Consumed;
+        }
+
         // Text inputs
         self.username_input.handle_event(event);
         self.password_input.handle_event(event);
@@ -704,6 +792,12 @@ impl Widget for LoginForm {
     fn update(&mut self, dt: Duration) {
         self.username_input.update(dt);
         self.password_input.update(dt);
+        let hint = if self.saved_hash().is_some() {
+            SAVED_PASSWORD_HINT
+        } else {
+            ""
+        };
+        self.password_input.set_placeholder(hint);
         self.login_button.set_enabled(self.can_login());
     }
 
@@ -784,7 +878,12 @@ impl Widget for LoginForm {
         self.password_input
             .set_position(self.bounds.x + PAD_X, cursor_y);
         self.password_input.render(ctx)?;
-        cursor_y += INPUT_H as i32 + FIELD_GAP + 2;
+        cursor_y += INPUT_H as i32 + REMEMBER_TOP_GAP;
+
+        self.remember_checkbox
+            .set_position(self.bounds.x + PAD_X, cursor_y);
+        self.remember_checkbox.render(ctx)?;
+        cursor_y += REMEMBER_H as i32 + FIELD_GAP + 2;
 
         // ── Buttons ──────────────────────────────────────────────────────
         let total_btn_w: i32 = 4 * 75 + 3 * BTN_GAP;
@@ -838,7 +937,7 @@ impl Widget for LoginForm {
                 Some(sdl2::rect::Rect::new(qr_x, cursor_y, QR_SIZE, QR_SIZE)),
             )?;
         }
-        if self.discord_qr_hovered || self.controller_focused == Some(7) {
+        if self.discord_qr_hovered || self.controller_focused == Some(8) {
             ctx.canvas.set_draw_color(Color::RGB(180, 180, 255));
             ctx.canvas.draw_rect(sdl2::rect::Rect::new(
                 qr_x - 1,
@@ -889,6 +988,11 @@ impl Widget for LoginForm {
 
         Ok(())
     }
+}
+
+/// Normalizes a username the way the API and keyring key it.
+fn normalized_username(username: &str) -> String {
+    username.trim().to_lowercase()
 }
 
 /// Builds the combo-box option list with the current server value first.
@@ -1007,9 +1111,48 @@ mod tests {
     }
 
     #[test]
+    fn saved_password_used_only_for_matching_username_and_empty_field() {
+        let mut form = make_form();
+        let enter = UiEvent::KeyDown {
+            keycode: Keycode::Return,
+            modifiers: KeyModifiers::default(),
+        };
+        form.set_saved_password(Some("hash".to_owned()));
+        assert!(form.remember_password());
+
+        form.handle_event(&enter);
+        assert!(matches!(
+            form.take_login_actions().as_slice(),
+            [LoginFormAction::Login { saved_hash: Some(h), remember: true, .. }] if h == "hash"
+        ));
+
+        // A typed password overrides the remembered one.
+        form.set_text_focus(1);
+        form.inject_char('x');
+        assert_eq!(form.saved_hash(), None);
+        form.inject_backspace();
+        assert_eq!(form.saved_hash().as_deref(), Some("hash"));
+
+        // Remembered hash never applies to a different account.
+        form.set_text_focus(0);
+        form.inject_char('2');
+        assert_eq!(form.saved_hash(), None);
+        form.handle_event(&enter);
+        assert!(form.take_login_actions().is_empty());
+    }
+
+    #[test]
+    fn controller_can_toggle_remember_password() {
+        let mut form = make_form();
+        form.controller_focused = Some(3);
+        form.handle_event(&UiEvent::NavConfirm);
+        assert!(form.remember_password());
+    }
+
+    #[test]
     fn controller_can_activate_discord_invite() {
         let mut form = make_form();
-        form.controller_focused = Some(7);
+        form.controller_focused = Some(8);
         form.handle_event(&UiEvent::NavConfirm);
 
         assert!(matches!(

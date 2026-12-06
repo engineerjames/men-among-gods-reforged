@@ -69,7 +69,7 @@ impl LoginScene {
             &preferences::load_last_username().unwrap_or_default(),
         );
 
-        Self {
+        let mut scene = Self {
             login_form,
             cert_dialog: None,
             pending_scene: None,
@@ -80,23 +80,41 @@ impl LoginScene {
             mouse_y: 0,
             controller_nav: ControllerNavState::new(),
             keyboard: OnScreenKeyboard::new(),
-        }
+        };
+        scene.refresh_saved_password();
+        scene
+    }
+
+    /// Reloads the remembered password for the entered username from the OS
+    /// keyring into the form.
+    fn refresh_saved_password(&mut self) {
+        let hash = preferences::load_password_hash(self.login_form.username());
+        self.login_form.set_saved_password(hash);
     }
 
     /// Starts an asynchronous login request using the current form values.
+    ///
+    /// Hashing, the API call, and the OS keyring update all run on a
+    /// background thread since each may block.
     ///
     /// # Arguments
     ///
     /// * `app_state` - Shared application state used to persist API session fields.
     /// * `api_base_url` - Resolved API base URL for the request.
     /// * `username` - Account username.
-    /// * `password` - Account password (plain-text; hashed by `account_api::login`).
+    /// * `password` - Account password (plain-text; hashed before sending).
+    /// * `saved_hash` - Remembered password hash to send instead of hashing
+    ///   `password`.
+    /// * `remember` - Store the hash in the OS keyring on success (`true`) or
+    ///   remove any stored one (`false`).
     fn begin_login_request(
         &mut self,
         app_state: &mut AppState<'_>,
         api_base_url: String,
         username: String,
         password: String,
+        saved_hash: Option<String>,
+        remember: bool,
     ) {
         let (sender, receiver) = mpsc::channel::<Result<String, String>>();
 
@@ -111,7 +129,20 @@ impl LoginScene {
         app_state.api.username = Some(username.clone());
 
         self.login_thread = Some(std::thread::spawn(move || {
-            let result = account_api::login(&base_url, &username, &password);
+            let result = saved_hash
+                .map_or_else(|| account_api::hash_password(&username, &password), Ok)
+                .and_then(|hash| {
+                    let token = account_api::login(&base_url, &username, &hash)?;
+                    let stored = if remember {
+                        preferences::save_password_hash(&username, &hash)
+                    } else {
+                        preferences::delete_password_hash(&username)
+                    };
+                    if let Err(err) = stored {
+                        log::warn!("{err}");
+                    }
+                    Ok(token)
+                });
             if let Err(error) = sender.send(result) {
                 log::error!("Failed to send login result: {}", error);
             }
@@ -127,12 +158,16 @@ impl LoginScene {
     /// * `ip` - Server IP / hostname from the form.
     /// * `username` - Username from the form.
     /// * `password` - Password from the form.
+    /// * `saved_hash` - Remembered password hash to use instead, if any.
+    /// * `remember` - Whether to remember the password on success.
     fn handle_login_action(
         &mut self,
         app_state: &mut AppState<'_>,
         ip: String,
         username: String,
         password: String,
+        saved_hash: Option<String>,
+        remember: bool,
     ) {
         log::info!("Login clicked: ip={}, username={}", ip, username);
 
@@ -153,7 +188,14 @@ impl LoginScene {
             }
         };
 
-        self.begin_login_request(app_state, api_base_url, username, password);
+        self.begin_login_request(
+            app_state,
+            api_base_url,
+            username,
+            password,
+            saved_hash,
+            remember,
+        );
     }
 }
 
@@ -167,6 +209,7 @@ impl Scene for LoginScene {
     }
 
     fn on_enter(&mut self, app_state: &mut AppState<'_>) {
+        self.refresh_saved_password();
         if app_state.api.take_session_expired() {
             self.login_form.set_error(Some(
                 "Your session expired. Please sign in again.".to_owned(),
@@ -283,7 +326,11 @@ impl Scene for LoginScene {
                             } else {
                                 let username = self.login_form.username().to_owned();
                                 let password = self.login_form.password().to_owned();
-                                self.begin_login_request(app_state, retry_url, username, password);
+                                let saved_hash = self.login_form.saved_hash();
+                                let remember = self.login_form.remember_password();
+                                self.begin_login_request(
+                                    app_state, retry_url, username, password, saved_hash, remember,
+                                );
                             }
                         }
                         Err(err) => {
@@ -310,8 +357,12 @@ impl Scene for LoginScene {
                     ip,
                     username,
                     password,
+                    saved_hash,
+                    remember,
                 } => {
-                    self.handle_login_action(app_state, ip, username, password);
+                    self.handle_login_action(
+                        app_state, ip, username, password, saved_hash, remember,
+                    );
                 }
                 LoginFormAction::CreateAccount => {
                     log::info!("Create new account clicked");
