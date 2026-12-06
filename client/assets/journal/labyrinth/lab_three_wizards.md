@@ -1,4 +1,4 @@
-**Lab Three: Wizards**
+**Lab III: Wizards**
 
 **Overview**
 

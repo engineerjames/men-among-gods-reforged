@@ -1,4 +1,4 @@
-**Lab One: Grolms**
+**Lab I: Grolms**
 
 **Overview**
 

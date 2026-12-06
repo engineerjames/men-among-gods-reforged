@@ -56,20 +56,44 @@ pub static JOURNAL_CATALOG: &[JournalCategory] = &[
                 content_file: "labyrinth/overview.md",
             },
             JournalSubcategory {
-                label: "Lab One: Grolms",
+                label: "Lab I: Grolms",
                 content_file: "labyrinth/lab_one_grolms.md",
             },
             JournalSubcategory {
-                label: "Lab Two: Lizards",
+                label: "Lab II: Lizards",
                 content_file: "labyrinth/lab_two_lizards.md",
             },
             JournalSubcategory {
-                label: "Lab Three: Wizards",
+                label: "Lab III: Wizards",
                 content_file: "labyrinth/lab_three_wizards.md",
             },
             JournalSubcategory {
-                label: "Lab Four",
-                content_file: "labyrinth/lab_four.md",
+                label: "Lab IV: Cultist Temple",
+                content_file: "labyrinth/lab_four_cultist_temple.md",
+            },
+            JournalSubcategory {
+                label: "Lab V: Graveyard",
+                content_file: "labyrinth/lab_five_graveyard.md",
+            },
+            JournalSubcategory {
+                label: "Lab VI: Light & Dark",
+                content_file: "labyrinth/lab_six_light_and_dark.md",
+            },
+            JournalSubcategory {
+                label: "Lab VII: Underwater",
+                content_file: "labyrinth/lab_seven_underwater.md",
+            },
+            JournalSubcategory {
+                label: "Lab VIII: Gold & Greed",
+                content_file: "labyrinth/lab_eight_gold.md",
+            },
+            JournalSubcategory {
+                label: "Lab IX: The Library",
+                content_file: "labyrinth/lab_nine_library.md",
+            },
+            JournalSubcategory {
+                label: "The Gatekeeper",
+                content_file: "labyrinth/gatekeeper.md",
             },
         ],
     },
