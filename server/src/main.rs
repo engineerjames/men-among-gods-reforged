@@ -21,6 +21,7 @@ mod points;
 mod populate;
 mod quest_completion;
 mod server;
+mod shutdown;
 mod state;
 mod talk;
 mod tls;
@@ -134,6 +135,7 @@ fn main() -> Result<(), String> {
 
     log::info!("Entering main game loop...");
 
+    let mut restart = false;
     while !quit_flag.load(Ordering::SeqCst) {
         server.drain_template_reloads(&mut gs);
         server.drain_text_reloads(&mut gs);
@@ -142,6 +144,14 @@ fn main() -> Result<(), String> {
         server.drain_character_patches(&mut gs);
         server.drain_ban_actions(&mut gs);
         server.drain_world_actions(&mut gs);
+        if let Some(requested_restart) = shutdown::tick(&mut gs) {
+            restart = requested_restart;
+            log::info!(
+                "Scheduled {} countdown expired.",
+                if restart { "restart" } else { "shutdown" }
+            );
+            break;
+        }
         core::measure!(server.tick(&mut gs));
     }
 
@@ -162,6 +172,16 @@ fn main() -> Result<(), String> {
     gs.shutdown();
 
     log::info!("Server shutdown complete.");
+
+    if restart {
+        // `process::exit` skips destructors; the saver is already shut down above.
+        log::info!(
+            "Exiting with code {} to request a restart.",
+            core::world_action_store::RESTART_EXIT_CODE
+        );
+        log::logger().flush();
+        process::exit(core::world_action_store::RESTART_EXIT_CODE);
+    }
 
     Ok(())
 }

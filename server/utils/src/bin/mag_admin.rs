@@ -120,6 +120,62 @@ enum Commands {
         #[command(subcommand)]
         command: WorldActionCommand,
     },
+    /// Shut down/restart the running server or announce to online players.
+    Server {
+        #[command(subcommand)]
+        command: ServerLifecycleCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ServerLifecycleCommand {
+    /// Warn players with a countdown, then shut the server down (it stays down).
+    Shutdown {
+        #[arg(long = "in", default_value = "5m", value_parser = parse_delay, help = "Countdown, e.g. 90, 30s, 10m, 1h")]
+        delay_secs: u64,
+        #[arg(
+            long,
+            short,
+            default_value = "",
+            help = "Shown to players, e.g. reason and expected downtime"
+        )]
+        message: String,
+        #[arg(long, help = "Wait until the running server reports action applied")]
+        wait: bool,
+        #[arg(long, default_value_t = DEFAULT_WAIT_TIMEOUT_SECS)]
+        timeout_seconds: u64,
+    },
+    /// Warn players with a countdown, then restart the server.
+    Restart {
+        #[arg(long = "in", default_value = "5m", value_parser = parse_delay, help = "Countdown, e.g. 90, 30s, 10m, 1h")]
+        delay_secs: u64,
+        #[arg(
+            long,
+            short,
+            default_value = "",
+            help = "Shown to players, e.g. reason and expected downtime"
+        )]
+        message: String,
+        #[arg(long, help = "Wait until the running server reports action applied")]
+        wait: bool,
+        #[arg(long, default_value_t = DEFAULT_WAIT_TIMEOUT_SECS)]
+        timeout_seconds: u64,
+    },
+    /// Cancel a pending shutdown or restart.
+    Cancel {
+        #[arg(long, help = "Wait until the running server reports action applied")]
+        wait: bool,
+        #[arg(long, default_value_t = DEFAULT_WAIT_TIMEOUT_SECS)]
+        timeout_seconds: u64,
+    },
+    /// Show a popup and chat announcement to all online players.
+    Announce {
+        message: String,
+        #[arg(long, help = "Wait until the running server reports action applied")]
+        wait: bool,
+        #[arg(long, default_value_t = DEFAULT_WAIT_TIMEOUT_SECS)]
+        timeout_seconds: u64,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -358,6 +414,7 @@ enum CliError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MenuAction {
     WorldEffects,
+    ServerLifecycle,
     BanManagement,
     BadwordManagement,
     TemplateManagement,
@@ -487,6 +544,7 @@ fn run(cli: Cli) -> Result<(), CliError> {
         Commands::Templates { command } => run_templates(&cli, &client, command),
         Commands::Globals { command } => run_globals(&cli, &client, command),
         Commands::World { command } => run_world_action(&cli, &client, command),
+        Commands::Server { command } => run_server_lifecycle(&cli, &client, command),
     }
 }
 
@@ -498,6 +556,7 @@ fn run_menu(cli: &Cli, client: &AdminClient) -> Result<(), CliError> {
         let action = choose_menu_action(&theme)?;
         match action {
             MenuAction::WorldEffects => run_world_effects_menu(client, &theme)?,
+            MenuAction::ServerLifecycle => run_server_menu(client, &theme)?,
             MenuAction::BanManagement => run_bans_menu(client, &theme)?,
             MenuAction::BadwordManagement => run_badwords_menu(client, &theme)?,
             MenuAction::TemplateManagement => run_templates_menu(client, &theme)?,
@@ -521,6 +580,7 @@ fn print_menu_header(api: &str) {
 fn choose_menu_action(theme: &ColorfulTheme) -> Result<MenuAction, CliError> {
     let items = [
         "World effects",
+        "Server shutdown / restart / announce",
         "Ban management",
         "Badword management",
         "Template management",
@@ -536,12 +596,92 @@ fn choose_menu_action(theme: &ColorfulTheme) -> Result<MenuAction, CliError> {
 
     Ok(match selected {
         0 => MenuAction::WorldEffects,
-        1 => MenuAction::BanManagement,
-        2 => MenuAction::BadwordManagement,
-        3 => MenuAction::TemplateManagement,
-        4 => MenuAction::ShowGlobals,
+        1 => MenuAction::ServerLifecycle,
+        2 => MenuAction::BanManagement,
+        3 => MenuAction::BadwordManagement,
+        4 => MenuAction::TemplateManagement,
+        5 => MenuAction::ShowGlobals,
         _ => MenuAction::Quit,
     })
+}
+
+fn run_server_menu(client: &AdminClient, theme: &ColorfulTheme) -> Result<(), CliError> {
+    let items = [
+        "Schedule shutdown",
+        "Schedule restart",
+        "Cancel pending shutdown/restart",
+        "Send announcement",
+        "Back",
+    ];
+    let selected = Select::with_theme(theme)
+        .with_prompt("Server lifecycle")
+        .items(&items)
+        .default(0)
+        .interact()
+        .map_err(|error| CliError::Runtime(format!("menu prompt failed: {error}")))?;
+
+    let (action, confirmation) = match selected {
+        0 | 1 => {
+            let delay = prompt_text(theme, "Countdown (e.g. 90, 30s, 10m, 1h)", Some("5m"))?;
+            let delay_secs = parse_delay(&delay).map_err(CliError::Runtime)?;
+            let message = prompt_text(
+                theme,
+                "Message for players (reason, expected downtime)",
+                Some(""),
+            )?;
+            if selected == 0 {
+                (
+                    WorldActionKind::Shutdown {
+                        delay_secs,
+                        message,
+                    },
+                    Some("shut down the server (it will stay down)"),
+                )
+            } else {
+                (
+                    WorldActionKind::Restart {
+                        delay_secs,
+                        message,
+                    },
+                    Some("restart the server"),
+                )
+            }
+        }
+        2 => (WorldActionKind::CancelShutdown, None),
+        3 => (
+            WorldActionKind::Announce {
+                message: prompt_text(theme, "Announcement text", None)?,
+            },
+            None,
+        ),
+        _ => return Ok(()),
+    };
+    menu_request_world_action(client, theme, action, confirmation)
+}
+
+/// Parse a countdown such as `90`, `30s`, `10m`, or `1h` into seconds.
+///
+/// # Arguments
+///
+/// * `raw` - Operator input.
+///
+/// # Returns
+///
+/// * `Ok(seconds)` on success, `Err(reason)` for malformed input.
+fn parse_delay(raw: &str) -> Result<u64, String> {
+    let raw = raw.trim();
+    let (digits, scale) = match raw.char_indices().last() {
+        Some((i, 's')) => (&raw[..i], 1),
+        Some((i, 'm')) => (&raw[..i], 60),
+        Some((i, 'h')) => (&raw[..i], 3600),
+        _ => (raw, 1),
+    };
+    digits
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .and_then(|n| n.checked_mul(scale))
+        .ok_or_else(|| format!("invalid countdown '{raw}'; use e.g. 90, 30s, 10m, 1h"))
 }
 
 fn run_bans_menu(client: &AdminClient, theme: &ColorfulTheme) -> Result<(), CliError> {
@@ -1502,6 +1642,57 @@ fn run_world_action(
         } => (WorldActionKind::ResetAll, *wait, *timeout_seconds),
     };
 
+    request_and_maybe_wait_world_action(cli, client, action, wait, timeout_seconds)
+}
+
+fn run_server_lifecycle(
+    cli: &Cli,
+    client: &AdminClient,
+    command: &ServerLifecycleCommand,
+) -> Result<(), CliError> {
+    let (action, wait, timeout_seconds) = match command {
+        ServerLifecycleCommand::Shutdown {
+            delay_secs,
+            message,
+            wait,
+            timeout_seconds,
+        } => (
+            WorldActionKind::Shutdown {
+                delay_secs: *delay_secs,
+                message: message.clone(),
+            },
+            *wait,
+            *timeout_seconds,
+        ),
+        ServerLifecycleCommand::Restart {
+            delay_secs,
+            message,
+            wait,
+            timeout_seconds,
+        } => (
+            WorldActionKind::Restart {
+                delay_secs: *delay_secs,
+                message: message.clone(),
+            },
+            *wait,
+            *timeout_seconds,
+        ),
+        ServerLifecycleCommand::Cancel {
+            wait,
+            timeout_seconds,
+        } => (WorldActionKind::CancelShutdown, *wait, *timeout_seconds),
+        ServerLifecycleCommand::Announce {
+            message,
+            wait,
+            timeout_seconds,
+        } => (
+            WorldActionKind::Announce {
+                message: message.clone(),
+            },
+            *wait,
+            *timeout_seconds,
+        ),
+    };
     request_and_maybe_wait_world_action(cli, client, action, wait, timeout_seconds)
 }
 
@@ -2723,6 +2914,18 @@ fn json_string<T: Serialize + ?Sized>(value: &T) -> Result<String, CliError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_delay_accepts_units_and_rejects_garbage() {
+        assert_eq!(parse_delay("90"), Ok(90));
+        assert_eq!(parse_delay("30s"), Ok(30));
+        assert_eq!(parse_delay(" 10m "), Ok(600));
+        assert_eq!(parse_delay("1h"), Ok(3600));
+        assert!(parse_delay("").is_err());
+        assert!(parse_delay("m").is_err());
+        assert!(parse_delay("5d").is_err());
+        assert!(parse_delay("-5m").is_err());
+    }
 
     #[test]
     fn parse_words_input_accepts_json_array() {

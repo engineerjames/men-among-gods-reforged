@@ -2124,6 +2124,15 @@ impl Server {
         );
         self.queue_action_status(ActionStatusRequest::WorldRunning(request.clone()));
 
+        // Lifecycle/announcement actions touch no persisted state, so skip the save.
+        if let Some(result) = crate::shutdown::execute_world_action(gs, &request.action) {
+            self.queue_action_status(match result {
+                Ok(message) => ActionStatusRequest::WorldApplied { request, message },
+                Err(message) => ActionStatusRequest::WorldFailed { request, message },
+            });
+            return;
+        }
+
         match populate::execute_world_action(gs, &request.action) {
             Ok(outcome) => {
                 gs.globals.set_dirty(true);

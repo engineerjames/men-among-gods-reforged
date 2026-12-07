@@ -119,6 +119,13 @@ cargo run --package server-utils --bin mag-admin -- --auto world action reset-it
 cargo run --package server-utils --bin mag-admin -- --auto world action wipe --wait
 cargo run --package server-utils --bin mag-admin -- --auto world action reset-all --wait
 
+# Warn players with a popup + chat countdown, then shut down (stays down) or
+# restart (exit 75; docker-compose `restart: on-failure` brings it back)
+cargo run --package server-utils --bin mag-admin -- --auto server shutdown --in 10m -m "Maintenance, back in ~30 min" --wait
+cargo run --package server-utils --bin mag-admin -- --auto server restart --in 5m -m "Patch 1.5 rollout" --wait
+cargo run --package server-utils --bin mag-admin -- --auto server cancel --wait
+cargo run --package server-utils --bin mag-admin -- --auto server announce "Double XP this weekend!" --wait
+
 # List badwords as JSON
 cargo run --package server-utils --bin mag-admin -- --auto badwords list --format json
 
