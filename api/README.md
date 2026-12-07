@@ -590,7 +590,7 @@ Server lifecycle and player notices use the same endpoint:
 `{"action":"restart","delay_secs":300,"message":"..."}` (`message` optional,
 `delay_secs` ≤ 86400), `{"action":"cancel_shutdown"}`, and
 `{"action":"announce","message":"..."}`. Messages are limited to 500 bytes
-with no control characters other than newlines; invalid bodies return
+of printable ASCII (newlines allowed, matching the bitmap font); invalid bodies return
 `400 invalid_action`. Online players (and anyone logging in during a
 countdown) get a centered popup plus chat warnings at 60/30/15/10/5/2/1 min
 and 30/10 s. Shutdown exits the server with code 0; restart exits with code

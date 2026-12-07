@@ -173,8 +173,8 @@ impl WorldActionKind {
                 "message must be at most {MAX_ANNOUNCEMENT_LEN} bytes"
             ));
         }
-        if message.chars().any(|c| c.is_control() && c != '\n') {
-            return Err("message must not contain control characters".to_owned());
+        if message.chars().any(|c| !c.is_ascii() || (c.is_ascii_control() && c != '\n')) {
+            return Err("message must be printable ASCII (newlines allowed)".to_owned());
         }
         Ok(())
     }
@@ -353,6 +353,13 @@ mod tests {
         assert!(
             WorldActionKind::Announce {
                 message: "bad\x1b[31m".to_owned()
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            WorldActionKind::Announce {
+                message: "caf\u{e9}".to_owned()
             }
             .validate()
             .is_err()
