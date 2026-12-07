@@ -23,6 +23,7 @@
 //! All of these are sent to the client in `SetCompletionData`.
 
 use core::constants::CharacterFlags;
+use core::ranks::{Rank, points2rank};
 
 use crate::game_state::GameState;
 
@@ -75,7 +76,7 @@ pub struct QuestDef {
     /// Template number (`Character.temp`) of the NPC that accepts the
     /// quest-completing item turn-in, or `None` for quests completed by a
     /// player action instead (see [`record_self_buffed`],
-    /// [`record_points_spent`]).
+    /// [`record_points_spent`], [`record_location_visited`]).
     pub npc_temp: Option<u16>,
     /// Human-readable label shown on the client's Journal quest checklist.
     #[allow(dead_code)]
@@ -167,6 +168,66 @@ pub const QUEST_DEFS: &[QuestDef] = &[
         id: 15,
         npc_temp: None,
         label: "Spend Experience",
+    },
+    // Exploration quests, completed by walking near a spot (see
+    // [`EXPLORE_QUESTS`]).
+    QuestDef {
+        id: 16,
+        npc_temp: None,
+        label: "Strange Forest",
+    },
+    QuestDef {
+        id: 17,
+        npc_temp: None,
+        label: "Clan House (Gorn)",
+    },
+    QuestDef {
+        id: 18,
+        npc_temp: None,
+        label: "Clan House (Kwai)",
+    },
+];
+
+/// A quest completed by walking near a location rather than an NPC turn-in.
+pub struct ExploreQuest {
+    /// `QuestDef::id` set in `future3[1]` on completion.
+    pub id: u8,
+    /// Target world tile X; mirrors the client `quests.rs` step coordinate.
+    pub x: i16,
+    /// Target world tile Y; mirrors the client `quests.rs` step coordinate.
+    pub y: i16,
+    /// Mirrors the client chain's `min_rank`: the player has the quest once
+    /// their rank is at most one below it.
+    pub min_rank: Rank,
+    /// Experience granted once on completion.
+    pub exp: i32,
+}
+
+/// Max tile distance (per axis) from an [`ExploreQuest`] target that counts.
+pub const EXPLORE_RADIUS: i16 = 3;
+
+/// Exploration quests checked on every player step.
+pub const EXPLORE_QUESTS: &[ExploreQuest] = &[
+    ExploreQuest {
+        id: 16,
+        x: 485,
+        y: 401,
+        min_rank: Rank::Sergeant,
+        exp: 3000,
+    },
+    ExploreQuest {
+        id: 17,
+        x: 500,
+        y: 572,
+        min_rank: Rank::Corporal,
+        exp: 1500,
+    },
+    ExploreQuest {
+        id: 18,
+        x: 507,
+        y: 423,
+        min_rank: Rank::Sergeant,
+        exp: 3000,
     },
 ];
 
@@ -291,6 +352,44 @@ pub fn record_points_spent(gs: &mut GameState, cn: usize) {
     }
 }
 
+/// Completes every [`EXPLORE_QUESTS`] entry player `cn` has (tutorial left,
+/// rank at most one below `min_rank`) and is within [`EXPLORE_RADIUS`] of,
+/// granting its experience once. Call after `cn` arrives on a tile.
+///
+/// # Arguments
+///
+/// * `gs` - Active game state.
+/// * `cn` - Character index that just moved.
+pub fn record_location_visited(gs: &mut GameState, cn: usize) {
+    let ch = &gs.characters[cn];
+    if ch.flags & CharacterFlags::Player.bits() == 0
+        || crate::driver::special::zoetje_tutorial_step_for_client(ch)
+            != core::server_commands::TUTORIAL_STEP_LEFT
+    {
+        return;
+    }
+    let max_rank = points2rank(ch.points_tot.max(0) as u32) as usize + 1;
+    let (x, y, done) = (ch.x, ch.y, ch.future3[1]);
+    for quest in EXPLORE_QUESTS {
+        if done & (1 << quest.id) != 0
+            || quest.min_rank.index() > max_rank
+            || (x - quest.x).abs() > EXPLORE_RADIUS
+            || (y - quest.y).abs() > EXPLORE_RADIUS
+        {
+            continue;
+        }
+        set_quest_bit(gs, cn, 1, quest.id);
+        if let Some(def) = QUEST_DEFS.iter().find(|d| d.id == quest.id) {
+            gs.do_character_log(
+                cn,
+                core::types::FontColor::Green,
+                &format!("Quest complete: {}.\n", def.label),
+            );
+        }
+        gs.do_give_exp(cn, quest.exp, 0, -1);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -400,6 +499,48 @@ mod tests {
     #[test]
     fn ids_fit_in_32_bit_bitset() {
         assert!(QUEST_DEFS.iter().all(|q| q.id < 32));
+    }
+
+    #[test]
+    fn exploring_near_a_spot_completes_once_with_exp_when_rank_allows() {
+        with_test_gs(|gs| {
+            let player = 2;
+            let forest = &EXPLORE_QUESTS[0];
+            gs.characters[player].flags = CharacterFlags::Player.bits();
+            gs.characters[player].x = forest.x + EXPLORE_RADIUS + 1;
+            gs.characters[player].y = forest.y;
+            let done = |gs: &GameState| gs.characters[player].future3[1] & (1 << forest.id) != 0;
+
+            // Too far away.
+            gs.characters[player].points_tot = 4900; // Corporal
+            record_location_visited(gs, player);
+            assert!(!done(gs));
+
+            // Close enough, but Private is more than one rank below Sergeant.
+            gs.characters[player].x = forest.x + EXPLORE_RADIUS;
+            gs.characters[player].points_tot = 0;
+            record_location_visited(gs, player);
+            assert!(!done(gs));
+
+            gs.characters[player].points_tot = 4900;
+            record_location_visited(gs, player);
+            assert!(done(gs));
+            let rewarded = gs.characters[player].points_tot;
+            assert!(rewarded > 4900);
+
+            // Revisiting doesn't pay again.
+            record_location_visited(gs, player);
+            assert_eq!(gs.characters[player].points_tot, rewarded);
+        });
+    }
+
+    #[test]
+    fn explore_quests_reference_action_quest_defs() {
+        assert!(EXPLORE_QUESTS.iter().all(|e| {
+            QUEST_DEFS
+                .iter()
+                .any(|q| q.id == e.id && q.npc_temp.is_none())
+        }));
     }
 
     #[test]
