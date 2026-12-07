@@ -176,6 +176,9 @@ pub struct GameState {
     /// The server refuses to start if this field is empty (i.e. the env var was not provided).
     pub god_password: String,
 
+    /// Operator-scheduled shutdown/restart countdown (runtime only, not persisted).
+    pub pending_shutdown: Option<crate::shutdown::PendingShutdown>,
+
     /// Non-blocking KeyDB request sender installed by the server after startup.
     tick_keydb_client: Option<TickKeyDbClient>,
 }
@@ -273,6 +276,7 @@ impl GameState {
             // Runtime mode flags
             playtest_mode: false,
             god_password: String::new(),
+            pending_shutdown: None,
             tick_keydb_client: None,
         }
     }

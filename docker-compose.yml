@@ -125,7 +125,9 @@ services:
       - "5555:5555"
     stop_signal: SIGINT
     stop_grace_period: 2m
-    restart: unless-stopped
+    # on-failure (not unless-stopped) so an admin `shutdown` (exit 0) stays
+    # down while an admin `restart` (exit 75) or a crash is restarted.
+    restart: on-failure
 
   devtools:
     build:

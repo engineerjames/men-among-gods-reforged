@@ -29,6 +29,9 @@ pub const STATUS_APPLIED: &str = "applied";
 /// Status string written when the server rejects or fails an action.
 pub const STATUS_FAILED: &str = "failed";
 
+/// Longest allowed shutdown/restart countdown (24 hours).
+pub const MAX_SHUTDOWN_DELAY_SECS: u64 = 24 * 60 * 60;
+
 /// Build the KeyDB key for a world-action status response.
 ///
 /// # Arguments
@@ -82,7 +85,34 @@ pub enum WorldActionKind {
     },
     /// Reset all character and item templates.
     ResetAll,
+    /// Warn players, then shut the server down (process exits with code 0).
+    Shutdown {
+        /// Countdown before shutdown, in seconds.
+        delay_secs: u64,
+        /// Operator message shown to players (e.g. reason, expected downtime).
+        #[serde(default)]
+        message: String,
+    },
+    /// Warn players, then restart the server (process exits with
+    /// [`RESTART_EXIT_CODE`] so the supervisor starts it again).
+    Restart {
+        /// Countdown before restart, in seconds.
+        delay_secs: u64,
+        /// Operator message shown to players (e.g. reason, expected downtime).
+        #[serde(default)]
+        message: String,
+    },
+    /// Cancel a pending shutdown or restart.
+    CancelShutdown,
+    /// Show an announcement popup and chat message to all online players.
+    Announce {
+        /// Operator message shown to players.
+        message: String,
+    },
 }
+
+/// Process exit code the server uses to request a supervisor restart.
+pub const RESTART_EXIT_CODE: i32 = 75;
 
 impl WorldActionKind {
     /// Return a short stable name for logging and CLI display.
@@ -101,7 +131,52 @@ impl WorldActionKind {
             Self::ResetChar { .. } => "reset_char",
             Self::ResetItem { .. } => "reset_item",
             Self::ResetAll => "reset_all",
+            Self::Shutdown { .. } => "shutdown",
+            Self::Restart { .. } => "restart",
+            Self::CancelShutdown => "cancel_shutdown",
+            Self::Announce { .. } => "announce",
         }
+    }
+
+    /// Validate operator-supplied fields before the action is queued.
+    ///
+    /// # Returns
+    ///
+    /// * `Ok(())` when the action is acceptable.
+    /// * `Err(reason)` describing the first invalid field.
+    pub fn validate(&self) -> Result<(), String> {
+        use crate::server_commands::MAX_ANNOUNCEMENT_LEN;
+        let (message, require_message) = match self {
+            Self::Shutdown {
+                delay_secs,
+                message,
+            }
+            | Self::Restart {
+                delay_secs,
+                message,
+            } => {
+                if *delay_secs > MAX_SHUTDOWN_DELAY_SECS {
+                    return Err(format!(
+                        "delay_secs must be at most {MAX_SHUTDOWN_DELAY_SECS}"
+                    ));
+                }
+                (message, false)
+            }
+            Self::Announce { message } => (message, true),
+            _ => return Ok(()),
+        };
+        if require_message && message.trim().is_empty() {
+            return Err("message must not be empty".to_owned());
+        }
+        if message.len() > MAX_ANNOUNCEMENT_LEN {
+            return Err(format!(
+                "message must be at most {MAX_ANNOUNCEMENT_LEN} bytes"
+            ));
+        }
+        if message.chars().any(|c| c.is_control() && c != '\n') {
+            return Err("message must not contain control characters".to_owned());
+        }
+        Ok(())
     }
 }
 
@@ -244,6 +319,57 @@ mod tests {
             "reset_item"
         );
         assert_eq!(WorldActionKind::ResetAll.name(), "reset_all");
+    }
+
+    #[test]
+    fn validate_rejects_bad_shutdown_and_announce_fields() {
+        let ok = WorldActionKind::Restart {
+            delay_secs: 600,
+            message: "Patching\nback in ~15 min".to_owned(),
+        };
+        assert!(ok.validate().is_ok());
+        assert!(
+            WorldActionKind::Shutdown {
+                delay_secs: MAX_SHUTDOWN_DELAY_SECS + 1,
+                message: String::new(),
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            WorldActionKind::Announce {
+                message: "  ".to_owned()
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            WorldActionKind::Announce {
+                message: "x".repeat(501)
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            WorldActionKind::Announce {
+                message: "bad\x1b[31m".to_owned()
+            }
+            .validate()
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn shutdown_json_message_is_optional() {
+        let action: WorldActionKind =
+            serde_json::from_str(r#"{"action":"restart","delay_secs":30}"#).expect("parse");
+        assert_eq!(
+            action,
+            WorldActionKind::Restart {
+                delay_secs: 30,
+                message: String::new()
+            }
+        );
     }
 
     #[test]

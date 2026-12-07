@@ -318,6 +318,8 @@ fn plr_login_with_resolution(gs: &mut GameState, nr: usize) {
         gs.do_character_log(cn, core::types::FontColor::Yellow, intro3);
     }
 
+    crate::shutdown::notify_login(gs, nr, cn);
+
     // If god, remind invisibility
     if (gs.characters[cn].flags & CharacterFlags::ComputerControlledPlayer.bits()) == 0
         && (gs.characters[cn].flags & CharacterFlags::God.bits()) != 0

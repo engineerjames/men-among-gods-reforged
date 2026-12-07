@@ -583,7 +583,22 @@ latest state written to KeyDB by the server saver.
 `{"action":"sync_player_skills"}`, `{"action":"wipe_runtime"}`,
 `{"action":"reset_char","template_id":123}`,
 `{"action":"reset_item","template_id":456}`, or
-`{"action":"reset_all"}`. The API enqueues a bincode request in
+`{"action":"reset_all"}`.
+
+Server lifecycle and player notices use the same endpoint:
+`{"action":"shutdown","delay_secs":600,"message":"Maintenance, back in ~30 min"}`,
+`{"action":"restart","delay_secs":300,"message":"..."}` (`message` optional,
+`delay_secs` ≤ 86400), `{"action":"cancel_shutdown"}`, and
+`{"action":"announce","message":"..."}`. Messages are limited to 500 bytes
+with no control characters other than newlines; invalid bodies return
+`400 invalid_action`. Online players (and anyone logging in during a
+countdown) get a centered popup plus chat warnings at 60/30/15/10/5/2/1 min
+and 30/10 s. Shutdown exits the server with code 0; restart exits with code
+75 so `restart: on-failure` in `docker-compose.yml` brings it back up. These
+actions are not persisted; a pending countdown is lost if the server stops
+before it fires.
+
+The API enqueues a bincode request in
 `game:admin:world_action_queue`; the server drains it on the tick thread,
 flushes pending background saves before mutation, persists successful actions
 to KeyDB, and writes a pollable status under

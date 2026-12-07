@@ -113,7 +113,87 @@ pub enum ServerCommandType {
     /// [`crate::lighting::LIGHT_SOURCE_WIRE_LEN`] bytes
     /// (see [`crate::lighting::LightSource::encode`]) = **3 + 5 * count bytes**.
     SetLightSources = 81,
+    /// Operator announcement shown in a client popup window.
+    ///
+    /// Wire format: opcode (1) + kind (1, see [`AnnouncementKind`]) +
+    /// seconds_remaining (u32 LE, `0` = no countdown) + message_len (u16 LE)
+    /// + `message_len` UTF-8 bytes = **8 + message_len bytes**. Build with
+    /// [`encode_announcement`].
+    Announcement = 82,
     SetMap = 128,
+}
+
+/// Fixed header length of a [`ServerCommandType::Announcement`] packet.
+pub const ANNOUNCEMENT_HEADER_LEN: usize = 8;
+
+/// Maximum announcement message length in bytes.
+pub const MAX_ANNOUNCEMENT_LEN: usize = 500;
+
+/// Purpose of a [`ServerCommandType::Announcement`] packet.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum AnnouncementKind {
+    /// Free-form operator notice.
+    Notice = 0,
+    /// The server will shut down when the countdown reaches zero.
+    Shutdown = 1,
+    /// The server will restart when the countdown reaches zero.
+    Restart = 2,
+    /// A previously announced shutdown/restart was cancelled.
+    Cancelled = 3,
+}
+
+impl AnnouncementKind {
+    /// Decode a wire byte, mapping unknown values to [`AnnouncementKind::Notice`].
+    ///
+    /// # Arguments
+    ///
+    /// * `value` - Raw kind byte from the packet.
+    ///
+    /// # Returns
+    ///
+    /// * The matching kind.
+    pub fn from_u8(value: u8) -> Self {
+        match value {
+            1 => Self::Shutdown,
+            2 => Self::Restart,
+            3 => Self::Cancelled,
+            _ => Self::Notice,
+        }
+    }
+}
+
+/// Encode a [`ServerCommandType::Announcement`] packet.
+///
+/// Messages longer than [`MAX_ANNOUNCEMENT_LEN`] bytes are truncated at a
+/// character boundary so the packet always frames correctly.
+///
+/// # Arguments
+///
+/// * `kind` - Purpose of the announcement.
+/// * `seconds_remaining` - Countdown in seconds, `0` for none.
+/// * `message` - Operator-supplied text.
+///
+/// # Returns
+///
+/// * The encoded packet bytes.
+pub fn encode_announcement(
+    kind: AnnouncementKind,
+    seconds_remaining: u32,
+    message: &str,
+) -> Vec<u8> {
+    let mut end = message.len().min(MAX_ANNOUNCEMENT_LEN);
+    while !message.is_char_boundary(end) {
+        end -= 1;
+    }
+    let text = &message.as_bytes()[..end];
+    let mut buf = Vec::with_capacity(ANNOUNCEMENT_HEADER_LEN + text.len());
+    buf.push(ServerCommandType::Announcement as u8);
+    buf.push(kind as u8);
+    buf.extend_from_slice(&seconds_remaining.to_le_bytes());
+    buf.extend_from_slice(&(text.len() as u16).to_le_bytes());
+    buf.extend_from_slice(text);
+    buf
 }
 
 /// Computes the total byte length of a variable-length `SV_SETMAP` command
@@ -245,6 +325,12 @@ impl ServerCommandType {
                 3 + usize::from(u16::from_le_bytes([bytes[1], bytes[2]]))
                     * crate::lighting::LIGHT_SOURCE_WIRE_LEN
             }
+            ServerCommandType::Announcement => {
+                if bytes.len() < ANNOUNCEMENT_HEADER_LEN {
+                    return Err("SV_ANNOUNCEMENT truncated (need 8 header bytes)".to_owned());
+                }
+                ANNOUNCEMENT_HEADER_LEN + usize::from(u16::from_le_bytes([bytes[6], bytes[7]]))
+            }
             ServerCommandType::SetOrigin => 5,
             ServerCommandType::Tick => 2,
             ServerCommandType::ScrollRight => 1,
@@ -346,6 +432,7 @@ impl From<u8> for ServerCommandType {
             79 => ServerCommandType::SetLight8,
             80 => ServerCommandType::SetAmbient8,
             81 => ServerCommandType::SetLightSources,
+            82 => ServerCommandType::Announcement,
             128 => ServerCommandType::SetMap,
             _ => {
                 log::error!("Unknown server command opcode: {value}");
@@ -611,6 +698,12 @@ pub enum ServerCommandData {
     },
     Exit {
         reason: u32,
+    },
+    /// Operator announcement; see [`ServerCommandType::Announcement`].
+    Announcement {
+        kind: AnnouncementKind,
+        seconds_remaining: u32,
+        message: String,
     },
 }
 
@@ -1219,6 +1312,18 @@ fn from_bytes(bytes: &[u8]) -> Option<(ServerCommandType, ServerCommandData)> {
                 ServerCommandData::SetLightSources { sources },
             ))
         }
+        82 => {
+            let len = usize::from(read_u16(bytes, 6)?);
+            let text = bytes.get(ANNOUNCEMENT_HEADER_LEN..ANNOUNCEMENT_HEADER_LEN + len)?;
+            Some((
+                ServerCommandType::Announcement,
+                ServerCommandData::Announcement {
+                    kind: AnnouncementKind::from_u8(*bytes.get(1)?),
+                    seconds_remaining: read_u32(bytes, 2)?,
+                    message: String::from_utf8_lossy(text).into_owned(),
+                },
+            ))
+        }
         _ => None,
     }
 }
@@ -1351,6 +1456,43 @@ mod tests {
                 assert_eq!(values, vec![65, 12, 0]);
             }
             other => panic!("Expected SetLight8, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn announcement_encode_parse_roundtrip() {
+        let pkt = encode_announcement(AnnouncementKind::Restart, 600, "Patch day — back soon");
+        let mut last = -1;
+        assert_eq!(
+            ServerCommandType::get_expected_length(&pkt, &mut last).unwrap(),
+            pkt.len()
+        );
+        assert!(ServerCommandType::get_expected_length(&pkt[..7], &mut last).is_err());
+        match ServerCommand::from_bytes(&pkt).unwrap().structured_data {
+            ServerCommandData::Announcement {
+                kind,
+                seconds_remaining,
+                message,
+            } => {
+                assert_eq!(kind, AnnouncementKind::Restart);
+                assert_eq!(seconds_remaining, 600);
+                assert_eq!(message, "Patch day — back soon");
+            }
+            other => panic!("Expected Announcement, got {other:?}"),
+        }
+        assert!(ServerCommand::from_bytes(&pkt[..pkt.len() - 1]).is_none());
+    }
+
+    #[test]
+    fn announcement_truncates_long_message_at_char_boundary() {
+        let message = "é".repeat(MAX_ANNOUNCEMENT_LEN);
+        let pkt = encode_announcement(AnnouncementKind::Notice, 0, &message);
+        assert!(pkt.len() - ANNOUNCEMENT_HEADER_LEN <= MAX_ANNOUNCEMENT_LEN);
+        match ServerCommand::from_bytes(&pkt).unwrap().structured_data {
+            ServerCommandData::Announcement { message, .. } => {
+                assert!(message.chars().all(|c| c == 'é'));
+            }
+            other => panic!("Expected Announcement, got {other:?}"),
         }
     }
 
