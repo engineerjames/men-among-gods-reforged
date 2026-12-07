@@ -173,7 +173,10 @@ impl WorldActionKind {
                 "message must be at most {MAX_ANNOUNCEMENT_LEN} bytes"
             ));
         }
-        if message.chars().any(|c| !c.is_ascii() || (c.is_ascii_control() && c != '\n')) {
+        if message
+            .chars()
+            .any(|c| !c.is_ascii() || (c.is_ascii_control() && c != '\n'))
+        {
             return Err("message must be printable ASCII (newlines allowed)".to_owned());
         }
         Ok(())

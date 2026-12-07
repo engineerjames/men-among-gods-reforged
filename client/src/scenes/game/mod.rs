@@ -67,6 +67,7 @@ use crate::{
     ui::{
         self, RenderContext,
         forms::cert_dialog::CertDialog,
+        hud::announcement_window::AnnouncementWindow,
         hud::button_bar::HudButtonBar,
         hud::chat_box::ChatBox,
         hud::compass::Compass,
@@ -778,6 +779,8 @@ pub struct GameScene {
     pub(super) certificate_mismatch: Option<cert_trust::FingerprintMismatch>,
     /// SDL2 certificate-mismatch dialog (created on demand when a mismatch is detected).
     cert_dialog: Option<CertDialog>,
+    /// Server announcement / shutdown-countdown popup, until the player closes it.
+    pub(super) announcement_window: Option<AnnouncementWindow>,
     pub(super) ctrl_held: bool,
     pub(super) shift_held: bool,
     pub(super) alt_held: bool,
@@ -1039,6 +1042,7 @@ impl GameScene {
             pending_exit: None,
             certificate_mismatch: None,
             cert_dialog: None,
+            announcement_window: None,
             ctrl_held: false,
             shift_held: false,
             alt_held: false,
@@ -1899,6 +1903,13 @@ impl GameScene {
     /// * `true` when a visible widget is under the cursor.
     fn is_mouse_over_ui(&self, show_helper_window: bool) -> bool {
         let (mx, my) = (self.mouse_x, self.mouse_y);
+        if self
+            .announcement_window
+            .as_ref()
+            .is_some_and(|w| w.bounds().contains_point(mx, my))
+        {
+            return true;
+        }
         if show_helper_window && self.helper_window.bounds().contains_point(mx, my) {
             return true;
         }
@@ -2320,6 +2331,7 @@ impl Scene for GameScene {
         self.pending_exit = None;
         self.certificate_mismatch = None;
         self.cert_dialog = None;
+        self.announcement_window = None;
         self.ctrl_held = false;
         self.shift_held = false;
         self.alt_held = false;
@@ -3182,6 +3194,9 @@ impl Scene for GameScene {
                 gfx: gfx_cache,
                 text: text_engine,
             };
+            if let Some(ref mut window) = self.announcement_window {
+                window.render(&mut ctx)?;
+            }
             if let Some(ref mut dialog) = self.cert_dialog {
                 dialog.render(&mut ctx)?;
             }

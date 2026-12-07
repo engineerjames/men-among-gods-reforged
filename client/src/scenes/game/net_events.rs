@@ -13,6 +13,7 @@ use crate::{
     state::AppState,
     ui::{
         forms::cert_dialog::CertDialogAction,
+        hud::announcement_window::AnnouncementWindow,
         widget::UiEvent,
         widget::{HudPanel, Widget, WidgetAction},
     },
@@ -79,6 +80,15 @@ impl GameScene {
                 if let Some(ps) = app_state.player_state.as_mut() {
                     ps.update_from_server_command(cmd);
                 }
+            }
+            ServerCommandData::Announcement {
+                kind,
+                seconds_remaining,
+                message,
+            } => {
+                log::info!("Server announcement ({kind:?}, {seconds_remaining}s): {message}");
+                self.announcement_window =
+                    Some(AnnouncementWindow::new(*kind, *seconds_remaining, message));
             }
             _ => {
                 if let Some(ps) = app_state.player_state.as_mut() {
@@ -803,6 +813,17 @@ impl GameScene {
                 }
             }
             return UiHandleResult::Consumed;
+        }
+
+        // Announcement popup renders on top of the HUD, so it gets input first.
+        if let Some(window) = self.announcement_window.as_mut() {
+            let response = window.handle_event(ui_event);
+            if window.is_closed() {
+                self.announcement_window = None;
+            }
+            if response == crate::ui::widget::EventResponse::Consumed {
+                return UiHandleResult::Consumed;
+            }
         }
 
         // An active compass drag must keep receiving moves/release even over other widgets.
