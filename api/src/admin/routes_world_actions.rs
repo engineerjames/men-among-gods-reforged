@@ -22,6 +22,13 @@ pub(crate) async fn request_world_action(
     State(state): State<ApiState>,
     Json(action): Json<WorldActionKind>,
 ) -> Response {
+    if let Err(reason) = action.validate() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(ErrorResponse::new("invalid_action", reason)),
+        )
+            .into_response();
+    }
     let request_id = generate_request_id();
     let requested_at = SystemTime::now()
         .duration_since(UNIX_EPOCH)

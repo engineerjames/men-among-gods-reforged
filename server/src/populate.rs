@@ -75,6 +75,15 @@ pub fn execute_world_action(
             pop_reset_all(gs);
             "all templates reset".to_owned()
         }
+        WorldActionKind::Shutdown { .. }
+        | WorldActionKind::Restart { .. }
+        | WorldActionKind::CancelShutdown
+        | WorldActionKind::Announce { .. } => {
+            return Err(format!(
+                "{} is handled by the shutdown module",
+                action.name()
+            ));
+        }
     };
 
     Ok(WorldActionOutcome { message })

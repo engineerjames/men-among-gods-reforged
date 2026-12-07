@@ -1,0 +1,73 @@
+# server_announcement.uiscript — UI test for admin shutdown/restart/announce popups.
+#
+# Run it through the driver, which starts the stack and fires the matching
+# `mag-admin server ...` command each time this script logs an
+# `AUTOMATION_STEP <name>` marker:
+#
+#   ./scripts/automation/server_announcement.sh
+#
+# Uses the same MAG_AUTO_* variables as create_account_and_play.uiscript.
+# Screenshots land in <run dir>/screens/; the driver asserts on the logs.
+
+# --- Register, log in, create a character, enter the world -------------------
+wait_scene login 30
+click @login.new_account
+wait_scene new_account
+click @new_account.email
+type ${MAG_AUTO_EMAIL}
+click @new_account.username
+type ${MAG_AUTO_USERNAME}
+click @new_account.password
+type ${MAG_AUTO_PASSWORD}
+click @new_account.confirm_password
+type ${MAG_AUTO_PASSWORD}
+click @new_account.create
+wait_scene login 90
+click @login.username
+type ${MAG_AUTO_USERNAME}
+click @login.password
+type ${MAG_AUTO_PASSWORD}
+click @login.login
+wait_scene char_select 90
+wait 2
+click @char_select.create
+wait_scene char_create
+click @char_create.name
+type ${MAG_AUTO_CHARACTER}
+click @char_create.class_mercenary
+click @char_create.create
+wait_scene char_select 90
+wait 3
+click @char_select.play
+wait_scene game 90
+wait 5
+screenshot ${MAG_AUTO_RUN_DIR}/screens/01-in-game.png
+
+# --- Restart countdown popup, then close it with OK -------------------------
+log AUTOMATION_STEP restart
+wait 8
+screenshot ${MAG_AUTO_RUN_DIR}/screens/02-restart-popup.png
+click @game.announcement_ok
+wait 1
+screenshot ${MAG_AUTO_RUN_DIR}/screens/03-popup-closed.png
+
+# --- Cancel the restart -------------------------------------------------------
+log AUTOMATION_STEP cancel
+wait 8
+screenshot ${MAG_AUTO_RUN_DIR}/screens/04-cancelled-popup.png
+click @game.announcement_ok
+
+# --- Standalone announcement --------------------------------------------------
+log AUTOMATION_STEP announce
+wait 8
+screenshot ${MAG_AUTO_RUN_DIR}/screens/05-announce-popup.png
+click @game.announcement_ok
+
+# --- Real shutdown (15 s countdown) -------------------------------------------
+log AUTOMATION_STEP shutdown
+wait 8
+screenshot ${MAG_AUTO_RUN_DIR}/screens/06-shutdown-popup.png
+wait 20
+screenshot ${MAG_AUTO_RUN_DIR}/screens/07-after-shutdown.png
+log AUTOMATION_STEP done
+quit
