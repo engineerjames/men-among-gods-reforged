@@ -2277,6 +2277,13 @@ impl Default for GameScene {
 // ---------------------------------------------------------------------------
 
 impl Scene for GameScene {
+    fn automation_targets(&self) -> Vec<(&'static str, Bounds)> {
+        self.announcement_window
+            .iter()
+            .map(|w| ("announcement_ok", w.ok_button_bounds()))
+            .collect()
+    }
+
     /// Supported actions: `profile [secs]` starts the render profiler.
     fn automation_action(
         &mut self,

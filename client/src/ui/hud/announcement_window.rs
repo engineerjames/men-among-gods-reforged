@@ -136,6 +136,15 @@ impl AnnouncementWindow {
         self.closed
     }
 
+    /// Bounds of the OK button, exposed as the `announcement_ok` automation target.
+    ///
+    /// # Returns
+    ///
+    /// * The OK button's bounds in logical coordinates.
+    pub fn ok_button_bounds(&self) -> Bounds {
+        *self.ok_button.bounds()
+    }
+
     /// Countdown line such as `Restarting in 4:59`, or `None` without a countdown.
     ///
     /// # Arguments
