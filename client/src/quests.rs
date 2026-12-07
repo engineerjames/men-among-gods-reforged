@@ -376,12 +376,30 @@ pub static QUEST_CHAINS: &[QuestChain] = &[
     QuestChain {
         name: "Bless (Cirrus)",
         min_rank: Rank::StaffSergeant,
-        steps: &fetch_quest(
-            7,
-            ("Talk to Cirrus", 541, 450),
-            ("Find the Ruby Amulet Cirrus wants", 511, 540),
-            ("Return the Ruby Amulet to Cirrus", 541, 450),
-        ),
+        steps: &{
+            let mut steps = fetch_quest(
+                7,
+                ("Talk to Cirrus", 541, 450),
+                ("Find the Ruby Amulet Cirrus wants", 511, 540),
+                ("Return the Ruby Amulet to Cirrus", 541, 450),
+            );
+            // Bits match `server::quest_completion::QUEST_SUBITEMS`.
+            steps[1].subtasks = &[
+                SubTask {
+                    description: "Buy a Lock pick from Gina",
+                    x: 487,
+                    y: 499,
+                    done_when: StepDone::SubItemObtained(7),
+                },
+                SubTask {
+                    description: "Pick the lock guarding the Ruby Amulet",
+                    x: 511,
+                    y: 540,
+                    done_when: StepDone::ItemObtained(7),
+                },
+            ];
+            steps
+        },
     },
     QuestChain {
         name: "Identify (Nasir)",
@@ -440,12 +458,48 @@ pub static QUEST_CHAINS: &[QuestChain] = &[
     QuestChain {
         name: "Sense Magic (Manfred)",
         min_rank: Rank::Sergeant,
-        steps: &fetch_quest(
-            11,
-            ("Talk to Manfred", 543, 429),
-            ("Forge a Silver Small Ruby Ring", 456, 491),
-            ("Return the Silver Small Ruby Ring to Manfred", 543, 429),
-        ),
+        steps: &{
+            let mut steps = fetch_quest(
+                11,
+                ("Talk to Manfred", 543, 429),
+                ("Forge a Silver Small Ruby Ring", 456, 491),
+                ("Return the Silver Small Ruby Ring to Manfred", 543, 429),
+            );
+            // Bits match `server::quest_completion::QUEST_SUBITEMS`.
+            steps[1].subtasks = &[
+                SubTask {
+                    description: "Buy a Pick-Axe from Gina",
+                    x: 487,
+                    y: 499,
+                    done_when: StepDone::SubItemObtained(3),
+                },
+                SubTask {
+                    description: "Mine for a Piece of Silver",
+                    x: 456,
+                    y: 491,
+                    done_when: StepDone::SubItemObtained(4),
+                },
+                SubTask {
+                    description: "Mine for a Small Ruby",
+                    x: 456,
+                    y: 491,
+                    done_when: StepDone::SubItemObtained(5),
+                },
+                SubTask {
+                    description: "Polish the Piece of Silver into a Silver Ring",
+                    x: 0,
+                    y: 0,
+                    done_when: StepDone::SubItemObtained(6),
+                },
+                SubTask {
+                    description: "Combine the Small Ruby with the Silver Ring",
+                    x: 0,
+                    y: 0,
+                    done_when: StepDone::ItemObtained(11),
+                },
+            ];
+            steps
+        },
     },
     QuestChain {
         name: "Rest (Leopold)",

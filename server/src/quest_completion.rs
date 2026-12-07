@@ -64,6 +64,34 @@ pub const QUEST_SUBITEMS: &[QuestSubItem] = &[
         quest_id: 10,
         item_temp: core::constants::IT_BLUE_FLOWER as u16,
     },
+    // Sense Magic (Manfred): pick-axe -> mined silver + small ruby -> silver
+    // ring -> Silver Small Ruby Ring.
+    QuestSubItem {
+        bit: 3,
+        quest_id: 11,
+        item_temp: 458, // Pick-Axe
+    },
+    QuestSubItem {
+        bit: 4,
+        quest_id: 11,
+        item_temp: 361, // Piece of Silver
+    },
+    QuestSubItem {
+        bit: 5,
+        quest_id: 11,
+        item_temp: 339, // Small Ruby
+    },
+    QuestSubItem {
+        bit: 6,
+        quest_id: 11,
+        item_temp: 338, // Silver Ring
+    },
+    // Bless (Cirrus): a lock pick for the door guarding the Ruby Amulet.
+    QuestSubItem {
+        bit: 7,
+        quest_id: 7,
+        item_temp: 93, // Lock pick
+    },
 ];
 
 /// A single hand-authored quest definition.
@@ -262,7 +290,9 @@ fn set_quest_bit(gs: &mut GameState, cn: usize, slot: usize, id: u8) {
     }
 }
 
-/// Records that quest NPC `npc` greeted player `co` with its request.
+/// Records that quest NPC `npc` greeted player `co` with its request, then
+/// counts the items `co` already holds (e.g. a pick-axe bought earlier) as
+/// obtained, since they will never newly enter their slots.
 ///
 /// No-op unless `co` is a player and `npc`'s template is a known quest giver.
 ///
@@ -277,6 +307,16 @@ pub fn record_quest_started(gs: &mut GameState, npc: usize, co: usize) {
     }
     if let Some(quest) = find_by_npc_temp(gs.characters[npc].temp) {
         set_quest_bit(gs, co, QUEST_STARTED_IDX, quest.id);
+        let ch = &gs.characters[co];
+        let held: Vec<u16> = ch
+            .item
+            .iter()
+            .chain(&ch.worn)
+            .chain(std::iter::once(&ch.citem))
+            .filter(|&&it| it != 0 && it & 0x8000_0000 == 0)
+            .filter_map(|&it| gs.items.get(it as usize).map(|item| item.temp))
+            .collect();
+        record_quest_items_obtained(gs, co, &held);
     }
 }
 
@@ -456,6 +496,22 @@ mod tests {
             gs.characters[player].future3[QUEST_STARTED_IDX] = 1 << 10;
             record_quest_items_obtained(gs, player, &[yellow]);
             assert_eq!(gs.characters[player].future3[QUEST_SUBITEM_OBTAINED_IDX], 1);
+        });
+    }
+
+    #[test]
+    fn greeting_counts_items_already_held_toward_the_quest() {
+        with_test_gs(|gs| {
+            let (npc, player) = setup(gs);
+            gs.items[10].temp = AMULET_TEMP;
+            gs.characters[player].worn[core::constants::WN_NECK] = 10;
+            gs.characters[player].citem = 0x8000_0000 | 50; // money, not an item
+
+            record_quest_started(gs, npc, player);
+            assert_eq!(
+                gs.characters[player].future3[QUEST_ITEM_OBTAINED_IDX],
+                1 << JAMIL_QUEST_ID
+            );
         });
     }
 
