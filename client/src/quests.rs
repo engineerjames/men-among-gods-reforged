@@ -470,7 +470,7 @@ pub static QUEST_CHAINS: &[QuestChain] = &[
     },
     QuestChain {
         name: "Clan House (Gorn)",
-        min_rank: Rank::Sergeant,
+        min_rank: Rank::Corporal,
         steps: &[QuestStep {
             description: "Explore the Clan House",
             x: 500,
