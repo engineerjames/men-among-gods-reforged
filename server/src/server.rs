@@ -499,7 +499,9 @@ impl Server {
         gs.set_tick_keydb_client(tick_keydb_worker.client());
         self.tick_keydb_worker = Some(tick_keydb_worker);
 
-        // Log out all active characters (cleanup from previous run)
+        // Log out all active characters left over from the previous run. A clean
+        // shutdown logs everyone out before its final save, so any player still
+        // active here was online when the server died and gets a lag scroll.
         for i in 0..core::constants::MAXCHARS {
             let should_logout = gs.characters[i].used == core::constants::USE_ACTIVE
                 && gs.characters[i].flags & CharacterFlags::Player.bits() != 0;
@@ -513,7 +515,7 @@ impl Server {
                 gs.characters[i].get_name(),
             );
 
-            player::connection::plr_logout(gs, i, 0, LogoutReason::Shutdown);
+            player::connection::plr_logout(gs, i, 0, LogoutReason::Crash);
         }
 
         // Initialize subsystems

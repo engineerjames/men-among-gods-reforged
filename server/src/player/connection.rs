@@ -690,7 +690,7 @@ pub fn plr_logout(gs: &mut GameState, character_id: usize, player_id: usize, rea
             gs.remove_enemy(character_id);
 
             // Handle lag scroll
-            if reason == LogoutReason::Unknown {
+            if matches!(reason, LogoutReason::Unknown | LogoutReason::Crash) {
                 let ch = gs.characters[character_id];
                 let (is_close_to_temple, map_index) = (
                     ch.is_close_to_temple(),
@@ -705,8 +705,9 @@ pub fn plr_logout(gs: &mut GameState, character_id: usize, player_id: usize, rea
 
                 if should_give {
                     log::info!(
-                        "Giving lag scroll to character '{}' after an unexpected disconnect.",
+                        "Giving lag scroll to character '{}' after an unexpected disconnect ({:?}).",
                         gs.characters[character_id].get_name(),
+                        reason,
                     );
 
                     if let Some(item_id) =
@@ -717,7 +718,15 @@ pub fn plr_logout(gs: &mut GameState, character_id: usize, player_id: usize, rea
 
                         gs.items[item_id].data[0] = char_x as u32;
                         gs.items[item_id].data[1] = char_y as u32;
-                        gs.items[item_id].data[2] = gs.globals.ticker as u32;
+                        // A zero timestamp skips the 4-minute staleness check in
+                        // `teleport2`: after a crash the window would start at
+                        // server restart, which players don't control. The scroll
+                        // still ages out 2 minutes after they log back in.
+                        gs.items[item_id].data[2] = if reason == LogoutReason::Crash {
+                            0
+                        } else {
+                            gs.globals.ticker as u32
+                        };
 
                         God::give_character_item(gs, character_id, item_id);
                     } else {
@@ -1203,6 +1212,33 @@ mod tests {
 
             assert!(gs.characters[cn].item.iter().any(|&item| item != 0
                 && gs.items[item as usize].temp == core::constants::IT_LAGSCROLL as u16));
+        });
+    }
+
+    #[test]
+    fn startup_crash_logout_gives_non_expiring_lag_scroll() {
+        with_test_gs(|gs| {
+            let (cn, _nr) = add_test_player(gs);
+            gs.globals.ticker = 1234;
+            gs.item_templates[core::constants::IT_LAGSCROLL as usize].used = USE_ACTIVE;
+            // Stale player slot left over from the crashed run; startup passes player_id 0.
+            setup_existing_character(gs, cn, 7, USE_ACTIVE, "Crashed");
+            gs.characters[cn].flags = CharacterFlags::Player.bits();
+            gs.characters[cn].temple_x = 0;
+            gs.characters[cn].temple_y = 0;
+
+            plr_logout(gs, cn, 0, LogoutReason::Crash);
+
+            assert_eq!(gs.characters[cn].used, USE_NONACTIVE);
+            let scroll = gs.characters[cn]
+                .item
+                .iter()
+                .map(|&item| item as usize)
+                .find(|&item| {
+                    item != 0 && gs.items[item].temp == core::constants::IT_LAGSCROLL as u16
+                })
+                .expect("crash logout should give a lag scroll");
+            assert_eq!(gs.items[scroll].data[2], 0);
         });
     }
 
