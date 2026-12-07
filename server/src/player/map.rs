@@ -346,6 +346,10 @@ pub fn plr_map_set(gs: &mut GameState, cn: usize) {
             gs.do_character_killed(cn, 0, true);
             return;
         }
+
+        if is_player {
+            crate::quest_completion::record_location_visited(gs, cn);
+        }
     }
 
     gs.do_area_notify(

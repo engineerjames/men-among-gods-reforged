@@ -33,6 +33,9 @@ pub enum StepDone {
     /// An ingredient was picked up while its quest was started; the `u8` is
     /// the server's `QuestSubItem::bit`.
     SubItemObtained(u8),
+    /// The player has solved at least this many Labyrinth parts. Labs are
+    /// solved strictly in order (`Character.data[20]` server-side).
+    LabComplete(u8),
 }
 
 impl StepDone {
@@ -49,6 +52,7 @@ impl StepDone {
     fn is_set(self, completion: &CompletionSnapshot) -> bool {
         let (bits, id) = match self {
             StepDone::Tutorial(step) => return completion.tutorial_step >= step,
+            StepDone::LabComplete(lab) => return completion.labyrinth_progress >= lab,
             StepDone::Started(id) => (completion.quest_started_bits, id),
             StepDone::ItemObtained(id) => (completion.quest_item_obtained_bits, id),
             StepDone::Completed(id) => (completion.quest_completion_bits, id),
@@ -109,6 +113,28 @@ impl QuestChain {
             .iter()
             .any(|s| matches!(s.done_when, StepDone::Tutorial(_)))
     }
+
+    /// Returns whether the player can start this chain yet.
+    ///
+    /// Labyrinth parts are solved one at a time, so a lab chain is only
+    /// unlocked once the previous lab is solved.
+    ///
+    /// # Arguments
+    ///
+    /// * `completion` - Latest server completion snapshot.
+    ///
+    /// # Returns
+    ///
+    /// * `false` for a lab chain whose previous lab is unsolved, else `true`.
+    fn is_unlocked(&self, completion: &CompletionSnapshot) -> bool {
+        match self.steps.first().map(|s| s.done_when) {
+            Some(StepDone::LabComplete(lab)) => {
+                completion.labyrinth_progress >= lab.saturating_sub(1)
+            }
+            _ => true,
+        }
+    }
+
     /// Returns the step the player should do next.
     ///
     /// # Arguments
@@ -171,6 +197,29 @@ const fn fetch_quest(
             subtasks: &[],
         },
     ]
+}
+
+/// Builds the single step of a Labyrinth chain.
+///
+/// Every lab is entered through the same Magic Portal, which sends the player
+/// to the next unsolved lab.
+///
+/// # Arguments
+///
+/// * `lab` - Labyrinth part number (1-based).
+/// * `description` - Player-facing objective text.
+///
+/// # Returns
+///
+/// * A step pointing at the Labyrinth portal, completed once `lab` is solved.
+const fn lab_step(lab: u8, description: &'static str) -> [QuestStep; 1] {
+    [QuestStep {
+        description,
+        x: 607,
+        y: 500,
+        done_when: StepDone::LabComplete(lab),
+        subtasks: &[],
+    }]
 }
 
 /// All quest chains, in suggested play order.
@@ -327,12 +376,30 @@ pub static QUEST_CHAINS: &[QuestChain] = &[
     QuestChain {
         name: "Bless (Cirrus)",
         min_rank: Rank::StaffSergeant,
-        steps: &fetch_quest(
-            7,
-            ("Talk to Cirrus", 541, 450),
-            ("Find the Ruby Amulet Cirrus wants", 511, 540),
-            ("Return the Ruby Amulet to Cirrus", 541, 450),
-        ),
+        steps: &{
+            let mut steps = fetch_quest(
+                7,
+                ("Talk to Cirrus", 541, 450),
+                ("Find the Ruby Amulet Cirrus wants", 511, 540),
+                ("Return the Ruby Amulet to Cirrus", 541, 450),
+            );
+            // Bits match `server::quest_completion::QUEST_SUBITEMS`.
+            steps[1].subtasks = &[
+                SubTask {
+                    description: "Buy a Lock pick from Gina",
+                    x: 487,
+                    y: 499,
+                    done_when: StepDone::SubItemObtained(7),
+                },
+                SubTask {
+                    description: "Pick the lock guarding the Ruby Amulet",
+                    x: 511,
+                    y: 540,
+                    done_when: StepDone::ItemObtained(7),
+                },
+            ];
+            steps
+        },
     },
     QuestChain {
         name: "Identify (Nasir)",
@@ -391,12 +458,48 @@ pub static QUEST_CHAINS: &[QuestChain] = &[
     QuestChain {
         name: "Sense Magic (Manfred)",
         min_rank: Rank::Sergeant,
-        steps: &fetch_quest(
-            11,
-            ("Talk to Manfred", 543, 429),
-            ("Forge a Silver Small Ruby Ring", 456, 491),
-            ("Return the Silver Small Ruby Ring to Manfred", 543, 429),
-        ),
+        steps: &{
+            let mut steps = fetch_quest(
+                11,
+                ("Talk to Manfred", 543, 429),
+                ("Forge a Silver Small Ruby Ring", 456, 491),
+                ("Return the Silver Small Ruby Ring to Manfred", 543, 429),
+            );
+            // Bits match `server::quest_completion::QUEST_SUBITEMS`.
+            steps[1].subtasks = &[
+                SubTask {
+                    description: "Buy a Pick-Axe from Gina",
+                    x: 487,
+                    y: 499,
+                    done_when: StepDone::SubItemObtained(3),
+                },
+                SubTask {
+                    description: "Mine for a Piece of Silver",
+                    x: 456,
+                    y: 491,
+                    done_when: StepDone::SubItemObtained(4),
+                },
+                SubTask {
+                    description: "Mine for a Small Ruby",
+                    x: 456,
+                    y: 491,
+                    done_when: StepDone::SubItemObtained(5),
+                },
+                SubTask {
+                    description: "Polish the Piece of Silver into a Silver Ring",
+                    x: 0,
+                    y: 0,
+                    done_when: StepDone::SubItemObtained(6),
+                },
+                SubTask {
+                    description: "Combine the Small Ruby with the Silver Ring",
+                    x: 0,
+                    y: 0,
+                    done_when: StepDone::ItemObtained(11),
+                },
+            ];
+            steps
+        },
     },
     QuestChain {
         name: "Rest (Leopold)",
@@ -407,6 +510,39 @@ pub static QUEST_CHAINS: &[QuestChain] = &[
             ("Find the Ratling Fighter's Eye Leopold wants", 481, 442),
             ("Return the Ratling Fighter's Eye to Leopold", 554, 429),
         ),
+    },
+    QuestChain {
+        name: "Strange Forest (Near)",
+        min_rank: Rank::Sergeant,
+        steps: &[QuestStep {
+            description: "Explore the Strange Forest",
+            x: 485,
+            y: 401,
+            done_when: StepDone::Completed(16),
+            subtasks: &[],
+        }],
+    },
+    QuestChain {
+        name: "Clan House (Gorn)",
+        min_rank: Rank::Corporal,
+        steps: &[QuestStep {
+            description: "Explore the Clan House",
+            x: 500,
+            y: 572,
+            done_when: StepDone::Completed(17),
+            subtasks: &[],
+        }],
+    },
+    QuestChain {
+        name: "Clan House (Kwai)",
+        min_rank: Rank::Sergeant,
+        steps: &[QuestStep {
+            description: "Explore the Clan House",
+            x: 507,
+            y: 423,
+            done_when: StepDone::Completed(18),
+            subtasks: &[],
+        }],
     },
     QuestChain {
         name: "Heal (Gunther)",
@@ -421,6 +557,52 @@ pub static QUEST_CHAINS: &[QuestChain] = &[
             ),
             ("Return the Amulet of Resistance to Gunther", 623, 443),
         ),
+    },
+    // Only the next unsolved lab is suggested (see `QuestChain::is_unlocked`).
+    QuestChain {
+        name: "Labyrinth I",
+        min_rank: Rank::StaffSergeant,
+        steps: &lab_step(1, "Solve Labyrinth I (Grolm Gorge)"),
+    },
+    QuestChain {
+        name: "Labyrinth II",
+        min_rank: Rank::FirstSergeant,
+        steps: &lab_step(2, "Solve Labyrinth II (Lizard Gorge)"),
+    },
+    QuestChain {
+        name: "Labyrinth III",
+        min_rank: Rank::FirstSergeant,
+        steps: &lab_step(3, "Solve Labyrinth III (Spellcaster Gorge)"),
+    },
+    QuestChain {
+        name: "Labyrinth IV",
+        min_rank: Rank::FirstSergeant,
+        steps: &lab_step(4, "Solve Labyrinth IV (Knight Gorge)"),
+    },
+    QuestChain {
+        name: "Labyrinth V",
+        min_rank: Rank::SergeantMajor,
+        steps: &lab_step(5, "Solve Labyrinth V (Undead Gorge)"),
+    },
+    QuestChain {
+        name: "Labyrinth VI",
+        min_rank: Rank::FirstLieutenant,
+        steps: &lab_step(6, "Solve Labyrinth VI (Light & Dark Gorge)"),
+    },
+    QuestChain {
+        name: "Labyrinth VII",
+        min_rank: Rank::Captain,
+        steps: &lab_step(7, "Solve Labyrinth VII (Water Gorge)"),
+    },
+    QuestChain {
+        name: "Labyrinth VIII",
+        min_rank: Rank::Major,
+        steps: &lab_step(8, "Solve Labyrinth VIII (Forest Gorge)"),
+    },
+    QuestChain {
+        name: "Labyrinth IX",
+        min_rank: Rank::Major,
+        steps: &lab_step(9, "Solve Labyrinth IX (Riddle Gorge)"),
     },
 ];
 
@@ -567,7 +749,7 @@ impl QuestLog {
     ///
     /// * Only the tutorial chain while the player is still in the starting
     ///   area; otherwise up to [`MAX_QUEST_LOG_ENTRIES`] current steps of
-    ///   unfinished chains whose `min_rank` is at most one above the
+    ///   unlocked, unfinished chains whose `min_rank` is at most one above the
     ///   player's, sorted by `min_rank` (catalog order within a rank).
     fn build_from(
         chains: &[QuestChain],
@@ -580,6 +762,7 @@ impl QuestLog {
             .iter()
             .filter(|chain| chain.min_rank.index() <= max_rank)
             .filter(|chain| !in_tutorial || chain.is_tutorial())
+            .filter(|chain| chain.is_unlocked(completion))
             .collect();
         // Stable: chains of equal rank keep catalog order.
         eligible.sort_by_key(|chain| chain.min_rank.index());
@@ -837,8 +1020,10 @@ mod tests {
         let quest_chains: Vec<&QuestChain> = QUEST_CHAINS
             .iter()
             .filter(|chain| {
-                chain.steps.last().map(|s| s.done_when)
-                    != Some(StepDone::Tutorial(TUTORIAL_STEP_LEFT))
+                !matches!(
+                    chain.steps.last().map(|s| s.done_when),
+                    Some(StepDone::Tutorial(TUTORIAL_STEP_LEFT) | StepDone::LabComplete(_))
+                )
             })
             .collect();
         let ids: Vec<u8> = quest_chains
@@ -856,6 +1041,32 @@ mod tests {
         assert!(ids.iter().all(|&id| id < 32));
         let unique: std::collections::HashSet<u8> = ids.iter().copied().collect();
         assert_eq!(unique.len(), ids.len(), "chains must not share quest ids");
+    }
+
+    #[test]
+    fn only_the_next_unsolved_lab_is_suggested() {
+        let first_lab = QUEST_CHAINS
+            .iter()
+            .position(|c| c.name == "Labyrinth I")
+            .unwrap();
+        let labs = |progress| -> Vec<&str> {
+            let completion = CompletionSnapshot {
+                labyrinth_progress: progress,
+                tutorial_step: TUTORIAL_STEP_LEFT,
+                ..CompletionSnapshot::default()
+            };
+            QuestLog::build_from(&QUEST_CHAINS[first_lab..], &completion, u32::MAX)
+                .entries
+                .iter()
+                .map(|e| e.chain)
+                .collect()
+        };
+        assert_eq!(labs(0), ["Labyrinth I"]);
+        // Labs 2-4 share a rank; only lab 3 shows after solving lab 2.
+        assert_eq!(labs(2), ["Labyrinth III"]);
+        assert_eq!(labs(8), ["Labyrinth IX"]);
+        assert!(labs(9).is_empty());
+        assert!(labs(u8::MAX).is_empty());
     }
 
     #[test]
