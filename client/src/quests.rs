@@ -462,8 +462,8 @@ pub static QUEST_CHAINS: &[QuestChain] = &[
         min_rank: Rank::Sergeant,
         steps: &[QuestStep {
             description: "Explore the Strange Forest",
-            x: 0, // TODO: Get coordinate for the first pole
-            y: 0,
+            x: 485,
+            y: 401,
             done_when: StepDone::Completed(16),
             subtasks: &[],
         }],
@@ -473,8 +473,8 @@ pub static QUEST_CHAINS: &[QuestChain] = &[
         min_rank: Rank::Sergeant,
         steps: &[QuestStep {
             description: "Explore the Clan House",
-            x: 0, // TODO: Get coordinate for the first pole
-            y: 0,
+            x: 500,
+            y: 572,
             done_when: StepDone::Completed(17),
             subtasks: &[],
         }],
@@ -484,8 +484,8 @@ pub static QUEST_CHAINS: &[QuestChain] = &[
         min_rank: Rank::Sergeant,
         steps: &[QuestStep {
             description: "Explore the Clan House",
-            x: 0, // TODO: Get coordinate for the first pole
-            y: 0,
+            x: 507,
+            y: 423,
             done_when: StepDone::Completed(18),
             subtasks: &[],
         }],
