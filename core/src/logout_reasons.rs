@@ -35,6 +35,9 @@ pub enum LogoutReason {
     Usurp = 13,
     /// Player was kicked by an administrator. `LO_KICKED = 14`
     Kicked = 14,
+    /// Character was still online when the previous server run died; logged
+    /// out during startup cleanup. Internal-only; never sent over the wire.
+    Crash = 15,
 }
 
 impl From<u8> for LogoutReason {
@@ -84,6 +87,7 @@ pub fn get_exit_reason(reason: LogoutReason) -> &'static str {
         LogoutReason::Exit => "[EXIT] Client exit",
         LogoutReason::Usurp => "[USURP] Logged in elsewhere",
         LogoutReason::Kicked => "[KICKED] Kicked from server",
+        LogoutReason::Crash => "[CRASH] Server stopped unexpectedly",
         _ => "[UNKNOWN] Unrecognized reason code",
     }
 }
