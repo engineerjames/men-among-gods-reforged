@@ -220,10 +220,10 @@ mod tests {
     fn items() -> Vec<Item> {
         let mut items = vec![Item::default(); 4];
         items[1].used = USE_ACTIVE;
-        crate::write_c_string(&mut items[1].name, "Iron Sword");
+        mag_core::string_operations::write_ascii_into_fixed(&mut items[1].name, "Iron Sword");
         items[2].used = USE_NONACTIVE;
-        crate::write_c_string(&mut items[2].name, "Shield");
-        crate::write_c_string(&mut items[3].name, "Old Sword");
+        mag_core::string_operations::write_ascii_into_fixed(&mut items[2].name, "Shield");
+        mag_core::string_operations::write_ascii_into_fixed(&mut items[3].name, "Old Sword");
         items
     }
 
