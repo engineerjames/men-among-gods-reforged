@@ -1,17 +1,6 @@
-pub const SK_HAND: usize = 0;
-pub const SK_KARATE: usize = 1;
-pub const SK_SWORD: usize = 3;
-pub const SK_AXE: usize = 4;
-pub const SK_DAGGER: usize = 2;
-pub const SK_STAFF: usize = 5;
-pub const SK_TWOHAND: usize = 6; // two handed weapon
-/// Canonical combat skill used for all weapon and unarmed fighting.
+// Slots 0-6 held the retired per-weapon combat skills and are now unused.
+/// Combat skill used for all weapon and unarmed fighting.
 pub const SK_WEAPON: usize = 36;
-
-/// Legacy combat skill slots now unified under [`SK_WEAPON`].
-pub const LEGACY_WEAPON_SKILLS: [usize; 7] = [
-    SK_HAND, SK_KARATE, SK_DAGGER, SK_SWORD, SK_AXE, SK_STAFF, SK_TWOHAND,
-];
 pub const SK_LOCK: usize = 7;
 pub const SK_STEALTH: usize = 8;
 pub const SK_PERCEPT: usize = 9;
@@ -149,39 +138,6 @@ const AT_DESC: [&str; 5] = [
 /// Maximum number of skill slots.
 pub const MAX_SKILLS: usize = 75;
 
-/// Returns whether `skill` is one of the retired per-weapon combat slots.
-///
-/// # Arguments
-///
-/// * `skill` - Skill index to inspect.
-///
-/// # Returns
-///
-/// * `true` if the skill feeds the unified [`SK_WEAPON`] slot.
-pub const fn is_legacy_weapon_skill(skill: usize) -> bool {
-    matches!(
-        skill,
-        SK_HAND | SK_KARATE | SK_DAGGER | SK_SWORD | SK_AXE | SK_STAFF | SK_TWOHAND
-    )
-}
-
-/// Maps retired combat-weapon skill slots onto the canonical [`SK_WEAPON`] slot.
-///
-/// # Arguments
-///
-/// * `skill` - Skill index to canonicalize.
-///
-/// # Returns
-///
-/// * [`SK_WEAPON`] for retired combat weapon skills, otherwise `skill` unchanged.
-pub const fn canonicalize_weapon_skill(skill: usize) -> usize {
-    if is_legacy_weapon_skill(skill) {
-        SK_WEAPON
-    } else {
-        skill
-    }
-}
-
 /// Returns whether `skill` is cast at an enemy rather than at the caster or an ally.
 ///
 /// Used to pick a sensible default target when the player triggers a skill
@@ -272,13 +228,6 @@ impl From<SkillCategory> for char {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[repr(usize)]
 pub enum Skill {
-    Hand = SK_HAND,
-    Karate = SK_KARATE,
-    Dagger = SK_DAGGER,
-    Sword = SK_SWORD,
-    Axe = SK_AXE,
-    Staff = SK_STAFF,
-    TwoHanded = SK_TWOHAND,
     LockPicking = SK_LOCK,
     Stealth = SK_STEALTH,
     Perception = SK_PERCEPT,
@@ -397,69 +346,13 @@ impl Default for SkillTab {
 
 /// Static lookup table of all 50 skill definitions.
 pub static SKILLTAB: [SkillTab; MAX_SKILLS] = [
-    SkillTab::new(
-        0,
-        SkillCategory::Combat,
-        "Hand to Hand",
-        "Fighting without weapons.",
-        0,
-        3,
-        4,
-    ),
-    SkillTab::new(
-        1,
-        SkillCategory::Combat,
-        "Karate",
-        "Fighting without weapons and doing damage.",
-        0,
-        3,
-        4,
-    ),
-    SkillTab::new(
-        2,
-        SkillCategory::Combat,
-        "Dagger",
-        "Fighting with daggers or similiar weapons.",
-        0,
-        3,
-        2,
-    ),
-    SkillTab::new(
-        3,
-        SkillCategory::Combat,
-        "Sword",
-        "Fighting with swords or similiar weapons.",
-        0,
-        3,
-        4,
-    ),
-    SkillTab::new(
-        4,
-        SkillCategory::Combat,
-        "Axe",
-        "Fighting with axes or similiar weapons.",
-        0,
-        4,
-        4,
-    ),
-    SkillTab::new(
-        5,
-        SkillCategory::Combat,
-        "Staff",
-        "Fighting with staffs or similiar weapons.",
-        3,
-        4,
-        4,
-    ),
-    SkillTab::new(
-        6,
-        SkillCategory::Combat,
-        "Two-Handed",
-        "Fighting with two-handed weapons.",
-        3,
-        4,
-        4,
-    ),
+    SkillTab::new(0, SkillCategory::Unknown, "", "", 0, 0, 0),
+    SkillTab::new(1, SkillCategory::Unknown, "", "", 0, 0, 0),
+    SkillTab::new(2, SkillCategory::Unknown, "", "", 0, 0, 0),
+    SkillTab::new(3, SkillCategory::Unknown, "", "", 0, 0, 0),
+    SkillTab::new(4, SkillCategory::Unknown, "", "", 0, 0, 0),
+    SkillTab::new(5, SkillCategory::Unknown, "", "", 0, 0, 0),
+    SkillTab::new(6, SkillCategory::Unknown, "", "", 0, 0, 0),
     SkillTab::new(
         7,
         SkillCategory::General,
@@ -1074,13 +967,13 @@ pub fn attribute_desc(n: usize) -> &'static str {
 
 // Static skill table (taken from server/original_source/SkillTab.cpp)
 const SKILL_NAMES: [&str; MAX_SKILLS] = [
-    "Hand to Hand",
-    "Karate",
-    "Dagger",
-    "Sword",
-    "Axe",
-    "Staff",
-    "Two-Handed",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
     "Lock-Picking",
     "Stealth",
     "Perception",
@@ -1184,14 +1077,12 @@ pub fn skill_lookup(name: &str) -> i32 {
         }
     }
 
-    // Determine the number of meaningful skills (stop at first empty name)
-    let max = SKILL_NAMES
-        .iter()
-        .position(|s| s.is_empty())
-        .unwrap_or(SKILL_NAMES.len());
-
     // Try tolerant alpha matching: succeed when input matches prefix of skill name
-    for (j, &skill) in SKILL_NAMES.iter().enumerate().take(max) {
+    for (j, &skill) in SKILL_NAMES
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| !s.is_empty())
+    {
         let mut name_iter = name.chars().map(|c| c.to_ascii_lowercase());
         let mut skill_iter = skill.chars().map(|c| c.to_ascii_lowercase());
         let mut matched = true;
@@ -1271,17 +1162,11 @@ mod tests {
 
     #[test]
     fn test_get_skill_attribs_valid_indices() {
-        // Test first skill (Hand to Hand)
-        assert_eq!(get_skill_attribs(0), [0, 3, 4]);
+        // Retired weapon slot
+        assert_eq!(get_skill_attribs(0), [0, 0, 0]);
 
-        // Test Karate
-        assert_eq!(get_skill_attribs(1), [0, 3, 4]);
-
-        // Test Dagger
-        assert_eq!(get_skill_attribs(2), [0, 3, 2]);
-
-        // Test Sword
-        assert_eq!(get_skill_attribs(3), [0, 3, 4]);
+        // Weapon Skill
+        assert_eq!(get_skill_attribs(SK_WEAPON), [0, 3, 4]);
 
         // Test Lock-Picking
         assert_eq!(get_skill_attribs(7), [2, 1, 3]);
@@ -1305,13 +1190,9 @@ mod tests {
     #[test]
     fn test_get_skill_name_valid_indices() {
         // Test first few skills
-        assert_eq!(get_skill_name(0), "Hand to Hand");
-        assert_eq!(get_skill_name(1), "Karate");
-        assert_eq!(get_skill_name(2), "Dagger");
-        assert_eq!(get_skill_name(3), "Sword");
-        assert_eq!(get_skill_name(4), "Axe");
-        assert_eq!(get_skill_name(5), "Staff");
-        assert_eq!(get_skill_name(6), "Two-Handed");
+        for retired in 0..=6 {
+            assert_eq!(get_skill_name(retired), "");
+        }
 
         // Test some magic skills
         assert_eq!(get_skill_name(11), "Magic Shield");
@@ -1374,13 +1255,6 @@ mod tests {
     #[test]
     fn test_skill_categories() {
         // Test Combat skills (category 'C')
-        assert_eq!(SKILLTAB[0].cat, SkillCategory::Combat); // Hand to Hand
-        assert_eq!(SKILLTAB[1].cat, SkillCategory::Combat); // Karate
-        assert_eq!(SKILLTAB[2].cat, SkillCategory::Combat); // Dagger
-        assert_eq!(SKILLTAB[3].cat, SkillCategory::Combat); // Sword
-        assert_eq!(SKILLTAB[4].cat, SkillCategory::Combat); // Axe
-        assert_eq!(SKILLTAB[5].cat, SkillCategory::Combat); // Staff
-        assert_eq!(SKILLTAB[6].cat, SkillCategory::Combat); // Two-Handed
         assert_eq!(SKILLTAB[SK_WEAPON].cat, SkillCategory::Combat); // Weapon Skill
 
         // Test General skills (category 'G')
@@ -1447,8 +1321,8 @@ mod tests {
     #[test]
     fn test_skill_descriptions() {
         // Test that all active skills have non-empty descriptions
-        for (i, skill) in SKILLTAB.iter().take(SK_WEAPON + 1).enumerate() {
-            // Active skills including the unified Weapon Skill slot.
+        for (i, skill) in SKILLTAB.iter().enumerate().take(SK_WEAPON + 1).skip(7) {
+            // Active skills after the retired weapon slots, up to Weapon Skill.
             assert!(
                 !skill.desc.is_empty(),
                 "Skill {} '{}' should have a description",
@@ -1458,7 +1332,6 @@ mod tests {
         }
 
         // Test some specific descriptions
-        assert!(SKILLTAB[0].desc.contains("Fighting without weapons"));
         assert!(SKILLTAB[7].desc.contains("Opening doors without keys"));
         assert!(SKILLTAB[11].desc.contains("Create a magic shield"));
         assert!(SKILLTAB[26].desc.contains("Heal injuries"));
@@ -1485,11 +1358,8 @@ mod tests {
         // Test some known skill attribute combinations
 
         // Combat skills typically use Strength (0), Agility (3), Stamina (4)
-        let hand_to_hand = get_skill_attribs(0);
-        assert_eq!(hand_to_hand, [0, 3, 4]);
-
-        let sword = get_skill_attribs(3);
-        assert_eq!(sword, [0, 3, 4]);
+        let weapon = get_skill_attribs(SK_WEAPON);
+        assert_eq!(weapon, [0, 3, 4]);
 
         // Magic skills typically use Strength (0), Intuition (2), Willpower (1)
         let magic_shield = get_skill_attribs(11);
@@ -1530,9 +1400,8 @@ mod tests {
 
     #[test]
     fn test_skill_lookup_by_name() {
-        assert_eq!(skill_lookup("Sword"), 3);
-        assert_eq!(skill_lookup("sw"), 3);
-        assert_eq!(skill_lookup("Hand"), 0);
+        assert_eq!(skill_lookup("Sword"), -1);
+        assert_eq!(skill_lookup("sw"), SK_SWIM as i32);
         assert_eq!(skill_lookup("Heal"), 26);
         assert_eq!(skill_lookup("Weapon"), SK_WEAPON as i32);
     }
@@ -1590,7 +1459,7 @@ mod tests {
 
     #[test]
     fn test_get_skill_desc_valid() {
-        assert!(get_skill_desc(0).contains("Fighting without weapons"));
+        assert!(get_skill_desc(SK_WEAPON).contains("close combat"));
         assert!(get_skill_desc(26).contains("Heal"));
     }
 
@@ -1602,7 +1471,7 @@ mod tests {
 
     #[test]
     fn test_get_skill_sortkey_valid() {
-        assert_eq!(get_skill_sortkey(0), 'C');
+        assert_eq!(get_skill_sortkey(0), 'Z');
         assert_eq!(get_skill_sortkey(7), 'G');
         assert_eq!(get_skill_sortkey(10), 'M');
         assert_eq!(get_skill_sortkey(11), 'R');
@@ -1610,18 +1479,6 @@ mod tests {
         assert_eq!(get_skill_sortkey(SK_WEAPON), 'C');
         assert_eq!(get_skill_sortkey(SK_RAINS_OF_RENEWAL), 'R');
         assert_eq!(get_skill_sortkey(49), 'Z');
-    }
-
-    #[test]
-    fn legacy_weapon_skills_map_to_weapon_skill() {
-        for legacy in LEGACY_WEAPON_SKILLS {
-            assert!(is_legacy_weapon_skill(legacy));
-            assert_eq!(canonicalize_weapon_skill(legacy), SK_WEAPON);
-        }
-
-        assert!(!is_legacy_weapon_skill(SK_WEAPON));
-        assert_eq!(canonicalize_weapon_skill(SK_WEAPON), SK_WEAPON);
-        assert_eq!(canonicalize_weapon_skill(SK_BLAST), SK_BLAST);
     }
 
     #[test]

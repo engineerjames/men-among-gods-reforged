@@ -21,7 +21,7 @@ use core::skills::{self, attribute_name};
 ///
 /// * Panics if any legacy id or index parameter used by `use_scroll` is outside the corresponding game-state collection.
 pub fn use_scroll(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
-    let skill_nr = skills::canonicalize_weapon_skill(gs.items[item_idx].data[0] as usize);
+    let skill_nr = gs.items[item_idx].data[0] as usize;
     let teaches_only = gs.items[item_idx].data[1] != 0;
 
     if skill_nr >= MAXSKILL {
@@ -452,7 +452,7 @@ mod tests {
     use crate::points;
     use crate::test_helpers::{add_test_player, with_test_gs};
     use core::constants::{MAXSKILL, USE_ACTIVE, USE_EMPTY};
-    use core::skills::{SK_REPAIR, SK_SWORD, SK_WEAPON};
+    use core::skills::{SK_REPAIR, SK_WEAPON};
 
     /// Creates a used scroll item in the first inventory slot.
     fn add_inventory_scroll(gs: &mut GameState, cn: usize, item_idx: usize) {
@@ -462,12 +462,12 @@ mod tests {
     }
 
     #[test]
-    fn use_scroll_learns_unknown_canonical_weapon_skill() {
+    fn use_scroll_learns_unknown_skill() {
         with_test_gs(|gs| {
             let (cn, _nr) = add_test_player(gs);
             let item_idx = 1;
             add_inventory_scroll(gs, cn, item_idx);
-            gs.items[item_idx].data[0] = SK_SWORD as u32;
+            gs.items[item_idx].data[0] = SK_WEAPON as u32;
             gs.characters[cn].skill[SK_WEAPON][2] = 10;
 
             assert!(use_scroll(gs, cn, item_idx));

@@ -799,7 +799,10 @@ mod tests {
     fn caps_resolve_attribs_and_skills() {
         assert_eq!(parse_cap("stren=65", false), Some((4, 65)));
         assert_eq!(parse_cap("AGIL=65", false), Some((3, 65)));
-        assert_eq!(parse_cap("hand=90", true), Some((0, 90)));
+        assert_eq!(
+            parse_cap("stealth=90", true),
+            Some((mag_core::skills::SK_STEALTH, 90))
+        );
         assert_eq!(
             parse_cap("weapon=90", true),
             Some((mag_core::skills::SK_WEAPON, 90))

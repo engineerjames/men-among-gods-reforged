@@ -97,8 +97,6 @@ impl GameState {
     /// # Arguments
     /// * `cn` - Character id to recompute
     pub(crate) fn really_update_char(&mut self, cn: usize) {
-        helpers::sync_weapon_skill(&mut self.characters[cn].skill);
-
         // Clear regeneration prevention flags and sprite override
         self.characters[cn].flags &= !(CharacterFlags::NoHpReg.bits()
             | CharacterFlags::NoEndReg.bits()
@@ -205,7 +203,9 @@ impl GameState {
                 };
 
                 let modifier_idx = if item.active != 0 { 1 } else { 0 };
-                helpers::add_canonical_skill_bonuses(&mut skill_bonus, &item.skill, modifier_idx);
+                for (bonus, s) in skill_bonus.iter_mut().zip(item.skill.iter()) {
+                    *bonus += i32::from(s[modifier_idx]);
+                }
             }
 
             // Add physical bonuses (always apply)
@@ -260,7 +260,9 @@ impl GameState {
                 end_bonus += i32::from(spell.end[1]);
                 mana_bonus += i32::from(spell.mana[1]);
 
-                helpers::add_canonical_skill_bonuses(&mut skill_bonus, &spell.skill, 1);
+                for (bonus, s) in skill_bonus.iter_mut().zip(spell.skill.iter()) {
+                    *bonus += i32::from(s[1]);
+                }
 
                 armor += i32::from(spell.armor[1]);
                 weapon += i32::from(spell.weapon[1]);
@@ -1294,9 +1296,7 @@ impl GameState {
     /// # Returns
     /// * `true` when the skill was increased, `false` otherwise
     pub(crate) fn do_raise_skill(&mut self, cn: usize, skill: i32) -> bool {
-        helpers::sync_weapon_skill(&mut self.characters[cn].skill);
-
-        let skill_idx = skills::canonicalize_weapon_skill(skill as usize);
+        let skill_idx = skill as usize;
         if skill_idx >= skills::MAX_SKILLS {
             return false;
         }
@@ -2303,78 +2303,6 @@ mod tests {
         });
     }
 
-    fn set_legacy_weapon_bonuses(skill: &mut [[i16; 3]; skills::MAX_SKILLS], modifier_idx: usize) {
-        skill[skills::SK_HAND][modifier_idx] = 10;
-        skill[skills::SK_DAGGER][modifier_idx] = 10;
-        skill[skills::SK_TWOHAND][modifier_idx] = 10;
-    }
-
-    #[test]
-    fn active_spell_legacy_weapon_bonuses_collapse_per_source() {
-        with_test_gs(|gs| {
-            let (cn, _nr) = add_test_player(gs);
-            seed_weapon_skill_baseline(gs, cn);
-            gs.really_update_char(cn);
-            let baseline = weapon_skill_total(gs, cn);
-
-            let spell_idx = 10;
-            gs.items[spell_idx] = core::types::Item::default();
-            gs.items[spell_idx].used = USE_ACTIVE;
-            set_legacy_weapon_bonuses(&mut gs.items[spell_idx].skill, 1);
-            gs.characters[cn].spell[0] = spell_idx as u32;
-
-            gs.really_update_char(cn);
-
-            assert_eq!(weapon_skill_total(gs, cn) - baseline, 10);
-        });
-    }
-
-    #[test]
-    fn worn_item_legacy_weapon_bonuses_collapse_per_source() {
-        with_test_gs(|gs| {
-            let (cn, _nr) = add_test_player(gs);
-            seed_weapon_skill_baseline(gs, cn);
-            gs.really_update_char(cn);
-            let baseline = weapon_skill_total(gs, cn);
-
-            let item_idx = 10;
-            gs.items[item_idx] = core::types::Item::default();
-            gs.items[item_idx].used = USE_ACTIVE;
-            set_legacy_weapon_bonuses(&mut gs.items[item_idx].skill, 0);
-            gs.characters[cn].worn[0] = item_idx as u32;
-
-            gs.really_update_char(cn);
-
-            assert_eq!(weapon_skill_total(gs, cn) - baseline, 10);
-        });
-    }
-
-    #[test]
-    fn separate_weapon_bonus_sources_still_stack() {
-        with_test_gs(|gs| {
-            let (cn, _nr) = add_test_player(gs);
-            seed_weapon_skill_baseline(gs, cn);
-            gs.really_update_char(cn);
-            let baseline = weapon_skill_total(gs, cn);
-
-            let first_spell_idx = 10;
-            gs.items[first_spell_idx] = core::types::Item::default();
-            gs.items[first_spell_idx].used = USE_ACTIVE;
-            set_legacy_weapon_bonuses(&mut gs.items[first_spell_idx].skill, 1);
-            gs.characters[cn].spell[0] = first_spell_idx as u32;
-
-            let second_spell_idx = 11;
-            gs.items[second_spell_idx] = core::types::Item::default();
-            gs.items[second_spell_idx].used = USE_ACTIVE;
-            gs.items[second_spell_idx].skill[skills::SK_WEAPON][1] = 10;
-            gs.characters[cn].spell[1] = second_spell_idx as u32;
-
-            gs.really_update_char(cn);
-
-            assert_eq!(weapon_skill_total(gs, cn) - baseline, 20);
-        });
-    }
-
     #[test]
     fn recompute_updates_harakim_talent_skill_slots() {
         with_test_gs(|gs| {
@@ -2438,9 +2366,6 @@ mod tests {
             let spell_idx = gs.characters[cn].spell[0] as usize;
             assert_ne!(spell_idx, 0);
             assert_eq!(gs.items[spell_idx].skill[skills::SK_WEAPON][1], 0);
-            for legacy_skill in skills::LEGACY_WEAPON_SKILLS {
-                assert_eq!(gs.items[spell_idx].skill[legacy_skill][1], 0);
-            }
 
             let blessed_total = weapon_skill_total(gs, cn);
             let blessed_attribute_contribution = weapon_skill_attribute_contribution(gs, cn);
