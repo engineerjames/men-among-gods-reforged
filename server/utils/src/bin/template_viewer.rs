@@ -19,7 +19,12 @@ fn main() -> Result<(), eframe::Error> {
         "Template Viewer",
         options,
         Box::new(|_cc| {
-            let data_source = server_utils::data_source_from_args();
+            let data_source = match server_utils::data_source_from_args() {
+                server_utils::DataSource::NotLoaded => server_utils::default_snapshot_path()
+                    .map(server_utils::DataSource::SnapshotFile)
+                    .unwrap_or_default(),
+                source => source,
+            };
             Ok(Box::new(TemplateViewerApp::new(data_source)))
         }),
     )

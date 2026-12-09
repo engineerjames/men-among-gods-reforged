@@ -95,6 +95,17 @@ pub fn default_graphics_zip_path() -> Option<PathBuf> {
     candidates.into_iter().find(|candidate| candidate.is_file())
 }
 
+/// Return the checked-in world seed snapshot path when it exists in the workspace.
+///
+/// # Returns
+///
+/// * `Some(PathBuf)` when `server/assets/world_seed.wsnap` exists.
+/// * `None` otherwise (e.g. a binary copied away from the source tree).
+pub fn default_snapshot_path() -> Option<PathBuf> {
+    Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../assets/world_seed.wsnap"))
+        .filter(|path| path.is_file())
+}
+
 /// Return the graphics archive path supplied on the command line, if any.
 ///
 /// Supports `--graphics-zip <path>` and `--gfx-zip <path>`.
