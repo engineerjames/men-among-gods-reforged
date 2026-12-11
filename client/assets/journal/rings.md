@@ -1,12 +1,12 @@
 **Rings**
 
-Rubies grant Willpower, emeralds grant Strength, and sapphires grant every attribute (Braveness, Willpower, Intuition, Agility, and Strength).
+Silver rings give their bonus whenever they are worn; activating one adds light while the ring slowly wears out.
 
-Silver rings do nothing until activated, then glow and give their bonus while they slowly wear out. Golden rings give their bonus whenever they are worn; Huge golden rings can also be activated for a larger bonus (plus light).
+Golden rings give their bonus whenever they are worn. Golden rubies grant both Willpower and Intuition, golden emeralds grant both Strength and Agility, and golden sapphires can be enhanced with a soulstone. Huge golden rings can also be activated for a larger bonus (plus light).
 
 **Silver Rings**
 
-| Ring | Bonus (Activated) | Light | Min. Rank |
+| Ring | Bonus | Light (Activated) | Min. Rank |
 | --- | --- | ---: | --- |
 | Silver Small Ruby Ring | +3 Willpower | 10 | Corporal |
 | Silver Medium Ruby Ring | +6 Willpower | 20 | Master Sergeant |
@@ -22,14 +22,14 @@ Silver rings do nothing until activated, then glow and give their bonus while th
 
 | Ring | Bonus (Worn) | Bonus (Activated) | Light | Min. Rank |
 | --- | --- | --- | ---: | --- |
-| Golden Small Ruby Ring | +3 Willpower | - | - | Corporal |
-| Golden Medium Ruby Ring | +6 Willpower | - | - | Master Sergeant |
-| Golden Big Ruby Ring | +9 Willpower | - | - | Sergeant Major |
-| Golden Huge Ruby Ring | +12 Willpower | +24 Willpower | 30 | Sergeant Major |
-| Golden Small Emerald Ring | +3 Strength | - | - | Corporal |
-| Golden Medium Emerald Ring | +6 Strength | - | - | Master Sergeant |
-| Golden Big Emerald Ring | +9 Strength | - | - | Sergeant Major |
-| Golden Huge Emerald Ring | +12 Strength | +24 Strength | 30 | None |
+| Golden Small Ruby Ring | +3 Willpower, +3 Intuition | - | - | Corporal |
+| Golden Medium Ruby Ring | +6 Willpower, +6 Intuition | - | - | Master Sergeant |
+| Golden Big Ruby Ring | +9 Willpower, +9 Intuition | - | - | Sergeant Major |
+| Golden Huge Ruby Ring | +12 Willpower, +12 Intuition | +24 Willpower, +24 Intuition | 30 | Sergeant Major |
+| Golden Small Emerald Ring | +3 Strength, +3 Agility | - | - | Corporal |
+| Golden Medium Emerald Ring | +6 Strength, +6 Agility | - | - | Master Sergeant |
+| Golden Big Emerald Ring | +9 Strength, +9 Agility | - | - | Sergeant Major |
+| Golden Huge Emerald Ring | +12 Strength, +12 Agility | +24 Strength, +24 Agility | 30 | Sergeant Major |
 | Golden Small Sapphire Ring | +1 All Attributes | - | - | Corporal |
 | Golden Medium Sapphire Ring | +2 All Attributes | - | - | Master Sergeant |
 | Golden Big Sapphire Ring | +4 All Attributes | - | - | Sergeant Major |
