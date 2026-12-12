@@ -73,8 +73,9 @@ const FONT: usize = 1;
 /// Width of each of the three Create / More Info / Back buttons.
 const ACTION_BTN_W: u32 = (INPUT_W - 2 * BTN_GAP as u32) / 3;
 
-/// Width of the More Info panel shown to the right of the form.
-const INFO_PANEL_W: u32 = 300;
+/// Width of the More Info panel: fills the space right of the centered form,
+/// leaving an equal gap on both sides.
+const INFO_PANEL_W: u32 = (TARGET_WIDTH_INT - PANEL_W) / 2 - 2 * INFO_PANEL_GAP as u32;
 
 /// Horizontal gap between the form and the More Info panel.
 const INFO_PANEL_GAP: i32 = 10;
@@ -519,18 +520,10 @@ impl CharacterCreationForm {
         targets
     }
 
-    /// Shows or hides the More Info panel, re-centering the form (plus the
-    /// panel, when shown) horizontally. Opening the panel scrolls it to the top.
+    /// Shows or hides the More Info panel. Opening it scrolls it to the top.
     fn toggle_info(&mut self) {
         self.info_visible = !self.info_visible;
         self.info_scroll = 0;
-        let group_w = if self.info_visible {
-            PANEL_W as i32 + INFO_PANEL_GAP + INFO_PANEL_W as i32
-        } else {
-            PANEL_W as i32
-        };
-        // Children are re-laid out from `bounds` on the next render.
-        self.bounds.x = (TARGET_WIDTH_INT as i32 - group_w) / 2;
     }
 
     /// Bounds of the More Info panel (only meaningful while it is visible).
@@ -1327,10 +1320,10 @@ mod tests {
         form.handle_event(&click);
         assert!(form.info_visible);
         assert!(form.take_actions().is_empty());
-        // Form + info panel are centered as a group, so the form shifts left
-        // and the panel stays on screen.
-        assert!(form.bounds.x < centered_x);
+        // The form stays put; the panel fits on screen to its right.
+        assert_eq!(form.bounds.x, centered_x);
         let info = form.info_bounds();
+        assert!(info.x >= form.bounds.x + form.bounds.width as i32);
         assert!(info.x + info.width as i32 <= TARGET_WIDTH_INT as i32);
 
         let text_box = form.info_text_box();

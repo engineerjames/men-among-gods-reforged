@@ -4,9 +4,9 @@
 # Registers a fresh account, logs in, opens character creation, toggles the
 # More Info panel open, scrolls its text box, switches class (text should change and
 # scroll back to the top), toggles it closed, and quits.
-# Inspect the screenshots: the panel should sit to the right of the form (the
-# pair re-centered on screen), the text should scroll inside its box with the
-# scrollbar knob moving, and closing should re-center the form.
+# Inspect the screenshots: the panel should sit to the right of the form while
+# the form stays centered (it must not move), the text should scroll inside its
+# box with the scrollbar knob moving, and closing should leave the form as-is.
 #
 # Run (screens land in perf-runs/client-*/screens):
 #   ./scripts/perf_client.sh --script scripts/automation/char_create_more_info.uiscript --no-sample
