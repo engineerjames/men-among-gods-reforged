@@ -315,6 +315,8 @@ pub fn apply_template_skills(
 /// * The packed talent bits are cleared and the spent talent points refunded
 ///   via [`core::talent_trees::reset_talent_points`].
 /// * Runtime proc bookkeeping (`talent_primary_hit_counts`) is cleared.
+/// * Every active spell is stripped (see [`GameState::remove_spells`]) so no
+///   buff/debuff computed from the old talent build survives the reset.
 ///
 /// # Arguments
 ///
@@ -341,7 +343,8 @@ pub fn reset_talents(gs: &mut GameState, cn: usize) {
         *count = 0;
     }
 
-    gs.do_update_char(cn);
+    // Also sets the character's update flags.
+    gs.remove_spells(cn);
 }
 
 /// Erase every trace of talent progression from a character.
@@ -1921,6 +1924,22 @@ mod tests {
             reset_talents(gs, cn);
 
             assert_eq!(gs.talent_primary_hit_counts[cn], 0);
+        });
+    }
+
+    #[test]
+    fn reset_talents_strips_active_spells() {
+        with_test_gs(|gs| {
+            let cn = 1;
+            give_class_and_points(gs, cn, KIN_TEMPLAR, 1);
+            let spell_item = 5;
+            gs.items[spell_item].used = core::constants::USE_ACTIVE;
+            gs.characters[cn].spell[3] = spell_item as u32;
+
+            reset_talents(gs, cn);
+
+            assert!(gs.characters[cn].spell.iter().all(|&s| s == 0));
+            assert_eq!(gs.items[spell_item].used, core::constants::USE_EMPTY);
         });
     }
 
