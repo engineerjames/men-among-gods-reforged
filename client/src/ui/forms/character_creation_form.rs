@@ -1,8 +1,9 @@
 //! Composite character-creation form widget.
 //!
 //! Contains text inputs for name and description, radio groups for class
-//! (race) and sex selection, plus Create, Random Name, and Back buttons.
-//! The owning scene reads pending [`CharacterCreationFormAction`]s via
+//! (race) and sex selection, plus Create, More Info, Random Name, and Back
+//! buttons. More Info toggles a scrollable text panel to the right of the
+//! form. The owning scene reads pending [`CharacterCreationFormAction`]s via
 //! [`CharacterCreationForm::take_actions`].
 
 use std::time::Duration;
@@ -69,6 +70,86 @@ const BTN_GAP: i32 = 6;
 /// Bitmap font index.
 const FONT: usize = 1;
 
+/// Width of each of the three Create / More Info / Back buttons.
+const ACTION_BTN_W: u32 = (INPUT_W - 2 * BTN_GAP as u32) / 3;
+
+/// Width of the More Info panel shown to the right of the form.
+const INFO_PANEL_W: u32 = 300;
+
+/// Horizontal gap between the form and the More Info panel.
+const INFO_PANEL_GAP: i32 = 10;
+
+/// Inset of the More Info text box from the info panel edges.
+const INFO_PAD: i32 = 12;
+
+/// Offset from the info panel top to its text box (leaves room for the title).
+const INFO_BOX_TOP: i32 = 30;
+
+/// Width of the More Info scrollbar track.
+const INFO_SCROLLBAR_W: u32 = 4;
+
+/// Pixels scrolled per mouse-wheel notch in the More Info text box.
+const INFO_SCROLL_STEP_PX: i32 = 3 * font_cache::BITMAP_GLYPH_H as i32;
+
+/// Placeholder body shared by the per-class More Info texts until real
+/// descriptions are written. Paragraphs are separated by blank lines.
+// TODO: replace with real class / ability descriptions, then delete this macro.
+macro_rules! more_info_placeholder {
+    () => {
+        "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut \
+labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco \
+laboris nisi ut aliquip ex ea commodo consequat. Duis aute irure dolor in reprehenderit in \
+voluptate velit esse cillum dolore eu fugiat nulla pariatur.
+
+Excepteur sint occaecat cupidatat non proident, sunt in culpa qui officia deserunt mollit anim \
+id est laborum. Sed ut perspiciatis unde omnis iste natus error sit voluptatem accusantium \
+doloremque laudantium, totam rem aperiam, eaque ipsa quae ab illo inventore veritatis et quasi \
+architecto beatae vitae dicta sunt explicabo.
+
+Nemo enim ipsam voluptatem quia voluptas sit aspernatur aut odit aut fugit, sed quia \
+consequuntur magni dolores eos qui ratione voluptatem sequi nesciunt. Neque porro quisquam est, \
+qui dolorem ipsum quia dolor sit amet, consectetur, adipisci velit, sed quia non numquam eius \
+modi tempora incidunt ut labore et dolore magnam aliquam quaerat voluptatem.
+
+Ut enim ad minima veniam, quis nostrum exercitationem ullam corporis suscipit laboriosam, nisi \
+ut aliquid ex ea commodi consequatur. Quis autem vel eum iure reprehenderit qui in ea voluptate \
+velit esse quam nihil molestiae consequatur, vel illum qui dolorem eum fugiat quo voluptas \
+nulla pariatur.
+
+At vero eos et accusamus et iusto odio dignissimos ducimus qui blanditiis praesentium \
+voluptatum deleniti atque corrupti quos dolores et quas molestias excepturi sint occaecati \
+cupiditate non provident, similique sunt in culpa qui officia deserunt mollitia animi, id est \
+laborum et dolorum fuga.
+
+Et harum quidem rerum facilis est et expedita distinctio. Nam libero tempore, cum soluta nobis \
+est eligendi optio cumque nihil impedit quo minus id quod maxime placeat facere possimus, omnis \
+voluptas assumenda est, omnis dolor repellendus.
+
+Temporibus autem quibusdam et aut officiis debitis aut rerum necessitatibus saepe eveniet ut et \
+voluptates repudiandae sint et molestiae non recusandae. Itaque earum rerum hic tenetur a \
+sapiente delectus, ut aut reiciendis voluptatibus maiores alias consequatur aut perferendis \
+doloribus asperiores repellat."
+    };
+}
+
+/// More Info panel text shown when Harakim is selected.
+const MORE_INFO_HARAKIM: &str = concat!(
+    "Harakim - TBD: detailed ability descriptions will go here.\n\n",
+    more_info_placeholder!()
+);
+
+/// More Info panel text shown when Templar is selected.
+const MORE_INFO_TEMPLAR: &str = concat!(
+    "Templar - TBD: detailed ability descriptions will go here.\n\n",
+    more_info_placeholder!()
+);
+
+/// More Info panel text shown when Mercenary is selected.
+const MORE_INFO_MERCENARY: &str = concat!(
+    "Mercenary - TBD: detailed ability descriptions will go here.\n\n",
+    more_info_placeholder!()
+);
+
 /// Flavor text shown when Harakim is selected.
 const CLASS_DESC_HARAKIM: &str = "Harakims draw their magical prowess from nature. They can use the elements to create \
 brutal attacks or draw spirits from the very earth, creating armored spirits to tirelessly \
@@ -89,6 +170,51 @@ vengeance or bloodlust, but deceit and understanding of a quick blade into soft 
 they grow in experience, they can choose to become more skilled with blades, assassination \
 and stealth or choose to forgo elemental magic, and embrace dark arts to spread disease and \
 decay.";
+
+// ---------------------------------------------------------------------------
+// Layout helpers
+// ---------------------------------------------------------------------------
+
+/// Returns the x position of the `index`-th Create / More Info / Back button.
+///
+/// # Arguments
+///
+/// * `panel_x` - Left edge of the form panel.
+/// * `index` - Button index, left to right (0 = Create, 1 = More Info, 2 = Back).
+///
+/// # Returns
+///
+/// * Left edge of the button in logical pixels.
+fn action_button_x(panel_x: i32, index: i32) -> i32 {
+    let total_w = 3 * ACTION_BTN_W as i32 + 2 * BTN_GAP;
+    panel_x + (PANEL_W as i32 - total_w) / 2 + index * (ACTION_BTN_W as i32 + BTN_GAP)
+}
+
+/// Word-wraps `text` to `max_width`, keeping blank lines between paragraphs.
+///
+/// # Arguments
+///
+/// * `text` - Newline-separated text; empty lines become blank lines.
+/// * `max_width` - Maximum pixel width of a line.
+///
+/// # Returns
+///
+/// * The wrapped lines, top to bottom.
+fn wrap_paragraphs(text: &str, max_width: u32) -> Vec<String> {
+    text.split('\n')
+        .flat_map(|para| {
+            if para.is_empty() {
+                vec![String::new()]
+            } else {
+                font_cache::wrap_lines_bitmap(para, max_width)
+            }
+        })
+        .collect()
+}
+
+/// Width available for wrapped text inside the More Info text box.
+const INFO_TEXT_W: u32 =
+    INFO_PANEL_W - 2 * INFO_PAD as u32 - 2 * FLAVOR_BOX_PAD as u32 - INFO_SCROLLBAR_W;
 
 // ---------------------------------------------------------------------------
 // Actions
@@ -137,10 +263,16 @@ pub struct CharacterCreationForm {
     sex_group: RadioGroup<Sex>,
     /// Create character button.
     create_button: RectButton,
+    /// Toggles the More Info panel.
+    more_info_button: RectButton,
     /// Random name button.
     random_name_button: RectButton,
     /// Back button.
     back_button: RectButton,
+    /// Whether the More Info panel is shown to the right of the form.
+    info_visible: bool,
+    /// Vertical scroll offset of the More Info text, in pixels (0 = top).
+    info_scroll: i32,
     /// Index of the currently focused text field (0 = name, 1 = description).
     focused_field: usize,
     /// Pending actions for the scene to drain.
@@ -151,7 +283,7 @@ pub struct CharacterCreationForm {
     error_text: Option<String>,
     /// Controller focus index, if any.
     /// 0=name, 1=description, 2..4=class columns, 5..6=body type options,
-    /// 7=random_name, 8=create, 9=back.
+    /// 7=random_name, 8=create, 9=more_info, 10=back.
     controller_focused: Option<usize>,
 }
 
@@ -244,20 +376,18 @@ impl CharacterCreationForm {
         );
         cursor_y += 20 + FIELD_GAP + 4;
 
-        // --- Create / Back buttons ---
-        let total_btn_w = 2 * 150 + BTN_GAP as u32;
-        let btn_start_x = panel_x + (PANEL_W as i32 - total_btn_w as i32) / 2;
-
-        let create_button = RectButton::new(Bounds::new(btn_start_x, cursor_y, 150, BTN_H), btn_bg)
+        // --- Create / More Info / Back buttons ---
+        let action_button = |i: i32, label: &str| {
+            RectButton::new(
+                Bounds::new(action_button_x(panel_x, i), cursor_y, ACTION_BTN_W, BTN_H),
+                btn_bg,
+            )
             .with_border(btn_border)
-            .with_label("Create", FONT);
-
-        let back_button = RectButton::new(
-            Bounds::new(btn_start_x + 150 + BTN_GAP, cursor_y, 150, BTN_H),
-            btn_bg,
-        )
-        .with_border(btn_border)
-        .with_label("Back", FONT);
+            .with_label(label, FONT)
+        };
+        let create_button = action_button(0, "Create");
+        let more_info_button = action_button(1, "More Info");
+        let back_button = action_button(2, "Back");
 
         let mut form = Self {
             bounds,
@@ -267,8 +397,11 @@ impl CharacterCreationForm {
             class_col_bounds,
             sex_group,
             create_button,
+            more_info_button,
             random_name_button,
             back_button,
+            info_visible: false,
+            info_scroll: 0,
             focused_field: 0,
             actions: Vec::new(),
             show_busy: false,
@@ -369,7 +502,7 @@ impl CharacterCreationForm {
     ///
     /// * `(name, bounds)` pairs for every interactive element of the form.
     pub fn automation_targets(&self) -> Vec<(&'static str, Bounds)> {
-        vec![
+        let mut targets = vec![
             ("name", *self.name_input.bounds()),
             ("description", *self.description_input.bounds()),
             ("random_name", *self.random_name_button.bounds()),
@@ -377,8 +510,94 @@ impl CharacterCreationForm {
             ("class_templar", self.class_col_bounds[1]),
             ("class_mercenary", self.class_col_bounds[2]),
             ("create", *self.create_button.bounds()),
+            ("more_info", *self.more_info_button.bounds()),
             ("back", *self.back_button.bounds()),
-        ]
+        ];
+        if self.info_visible {
+            targets.push(("info_text", self.info_text_box()));
+        }
+        targets
+    }
+
+    /// Shows or hides the More Info panel, re-centering the form (plus the
+    /// panel, when shown) horizontally. Opening the panel scrolls it to the top.
+    fn toggle_info(&mut self) {
+        self.info_visible = !self.info_visible;
+        self.info_scroll = 0;
+        let group_w = if self.info_visible {
+            PANEL_W as i32 + INFO_PANEL_GAP + INFO_PANEL_W as i32
+        } else {
+            PANEL_W as i32
+        };
+        // Children are re-laid out from `bounds` on the next render.
+        self.bounds.x = (TARGET_WIDTH_INT as i32 - group_w) / 2;
+    }
+
+    /// Bounds of the More Info panel (only meaningful while it is visible).
+    ///
+    /// # Returns
+    ///
+    /// * The panel rectangle directly to the right of the form.
+    fn info_bounds(&self) -> Bounds {
+        Bounds::new(
+            self.bounds.x + self.bounds.width as i32 + INFO_PANEL_GAP,
+            self.bounds.y,
+            INFO_PANEL_W,
+            self.bounds.height,
+        )
+    }
+
+    /// Bounds of the scrollable text box inside the More Info panel.
+    ///
+    /// # Returns
+    ///
+    /// * The text box rectangle, inset from [`Self::info_bounds`].
+    fn info_text_box(&self) -> Bounds {
+        let panel = self.info_bounds();
+        Bounds::new(
+            panel.x + INFO_PAD,
+            panel.y + INFO_BOX_TOP,
+            panel.width - 2 * INFO_PAD as u32,
+            panel.height - INFO_BOX_TOP as u32 - INFO_PAD as u32,
+        )
+    }
+
+    /// Selects `class`, scrolling the More Info text back to the top when the
+    /// class actually changes.
+    ///
+    /// # Arguments
+    ///
+    /// * `class` - The newly selected class.
+    fn select_class(&mut self, class: Class) {
+        if class != self.selected_class {
+            self.selected_class = class;
+            self.info_scroll = 0;
+        }
+    }
+
+    /// Wrapped More Info text for the currently selected class.
+    ///
+    /// # Returns
+    ///
+    /// * The class-specific More Info lines, wrapped to the text box width.
+    fn more_info_lines(&self) -> Vec<String> {
+        let text = match self.selected_class {
+            Class::Harakim => MORE_INFO_HARAKIM,
+            Class::Templar => MORE_INFO_TEMPLAR,
+            _ => MORE_INFO_MERCENARY,
+        };
+        wrap_paragraphs(text, INFO_TEXT_W)
+    }
+
+    /// Maximum scroll offset of the More Info text, in pixels.
+    ///
+    /// # Returns
+    ///
+    /// * How far the selected class's text overflows its box (0 when it fits).
+    fn info_max_scroll(&self) -> i32 {
+        let content_h = self.more_info_lines().len() as i32 * font_cache::BITMAP_GLYPH_H as i32;
+        let view_h = self.info_text_box().height as i32 - 2 * FLAVOR_BOX_PAD;
+        (content_h - view_h).max(0)
     }
 
     /// Pushes a Create action with the current field values.
@@ -422,8 +641,8 @@ impl CharacterCreationForm {
 
     /// Total number of controller-focusable elements.
     /// 0=name, 1=description, 2..4=class options, 5..6=sex options,
-    /// 7=random_name, 8=create, 9=back.
-    const FOCUSABLE_COUNT: usize = 10;
+    /// 7=random_name, 8=create, 9=more_info, 10=back.
+    const FOCUSABLE_COUNT: usize = 11;
 
     /// Applies controller focus highlights to the appropriate child widgets.
     fn apply_controller_focus(&mut self) {
@@ -444,7 +663,8 @@ impl CharacterCreationForm {
         // Buttons.
         self.random_name_button.set_hovered(focused == Some(7));
         self.create_button.set_hovered(focused == Some(8));
-        self.back_button.set_hovered(focused == Some(9));
+        self.more_info_button.set_hovered(focused == Some(9));
+        self.back_button.set_hovered(focused == Some(10));
     }
 
     /// Injects a character into the currently focused text field.
@@ -526,12 +746,13 @@ impl Widget for CharacterCreationForm {
                     Some(i) if (2..5).contains(&i) => {
                         const CLASS_ORDER: [Class; 3] =
                             [Class::Harakim, Class::Templar, Class::Mercenary];
-                        self.selected_class = CLASS_ORDER[i - 2];
+                        self.select_class(CLASS_ORDER[i - 2]);
                     }
                     Some(i) if (5..7).contains(&i) => self.sex_group.select_by_index(i - 5),
                     Some(7) => self.actions.push(CharacterCreationFormAction::RandomName),
                     Some(8) => self.push_create_action(),
-                    Some(9) => self.actions.push(CharacterCreationFormAction::Back),
+                    Some(9) => self.toggle_info(),
+                    Some(10) => self.actions.push(CharacterCreationFormAction::Back),
                     _ => {}
                 }
                 return EventResponse::Consumed;
@@ -541,6 +762,25 @@ impl Widget for CharacterCreationForm {
                 self.apply_controller_focus();
             }
             _ => {}
+        }
+
+        // More Info panel: wheel scrolls its text; clicks inside are swallowed.
+        if self.info_visible {
+            match event {
+                UiEvent::MouseWheel { x, y, delta }
+                    if self.info_text_box().contains_point(*x, *y) =>
+                {
+                    self.info_scroll = (self.info_scroll - delta * INFO_SCROLL_STEP_PX)
+                        .clamp(0, self.info_max_scroll());
+                    return EventResponse::Consumed;
+                }
+                UiEvent::MouseClick { x, y, .. } | UiEvent::MouseDown { x, y, .. }
+                    if self.info_bounds().contains_point(*x, *y) =>
+                {
+                    return EventResponse::Consumed;
+                }
+                _ => {}
+            }
         }
 
         // Tab / Enter key handling.
@@ -587,11 +827,13 @@ impl Widget for CharacterCreationForm {
         } = event
         {
             const CLASS_ORDER: [Class; 3] = [Class::Harakim, Class::Templar, Class::Mercenary];
-            for (i, col_bounds) in self.class_col_bounds.iter().enumerate() {
-                if col_bounds.contains_point(*x, *y) {
-                    self.selected_class = CLASS_ORDER[i];
-                    return EventResponse::Consumed;
-                }
+            if let Some(i) = self
+                .class_col_bounds
+                .iter()
+                .position(|b| b.contains_point(*x, *y))
+            {
+                self.select_class(CLASS_ORDER[i]);
+                return EventResponse::Consumed;
             }
         }
 
@@ -603,6 +845,10 @@ impl Widget for CharacterCreationForm {
         // Forward to buttons.
         if self.create_button.handle_event(event) == EventResponse::Consumed {
             self.push_create_action();
+            return EventResponse::Consumed;
+        }
+        if self.more_info_button.handle_event(event) == EventResponse::Consumed {
+            self.toggle_info();
             return EventResponse::Consumed;
         }
         if self.random_name_button.handle_event(event) == EventResponse::Consumed {
@@ -786,13 +1032,15 @@ impl Widget for CharacterCreationForm {
         self.sex_group.render(ctx)?;
         cursor_y += 20 + FIELD_GAP + 4;
 
-        // Create / Back buttons.
-        let total_btn_w: i32 = 2 * 150 + BTN_GAP;
-        let btn_x = self.bounds.x + (self.bounds.width as i32 - total_btn_w) / 2;
-        self.create_button.set_position(btn_x, cursor_y);
+        // Create / More Info / Back buttons.
+        self.create_button
+            .set_position(action_button_x(self.bounds.x, 0), cursor_y);
+        self.more_info_button
+            .set_position(action_button_x(self.bounds.x, 1), cursor_y);
         self.back_button
-            .set_position(btn_x + 150 + BTN_GAP, cursor_y);
+            .set_position(action_button_x(self.bounds.x, 2), cursor_y);
         self.create_button.render(ctx)?;
+        self.more_info_button.render(ctx)?;
         self.back_button.render(ctx)?;
         cursor_y += BTN_H as i32 + 8;
 
@@ -858,6 +1106,104 @@ impl Widget for CharacterCreationForm {
                 INPUT_W,
                 font_cache::TextStyle::tinted(Color::RGB(255, 80, 80)),
             )?;
+        }
+
+        if self.info_visible {
+            self.render_info_panel(ctx)?;
+        }
+
+        Ok(())
+    }
+}
+
+impl CharacterCreationForm {
+    /// Draws the More Info panel and its clipped, scrolled text box.
+    ///
+    /// # Arguments
+    ///
+    /// * `ctx` - Render context to draw into.
+    ///
+    /// # Returns
+    ///
+    /// * `Err` with the SDL error message if drawing fails.
+    fn render_info_panel(&mut self, ctx: &mut RenderContext<'_, '_>) -> Result<(), String> {
+        let panel = self.info_bounds();
+        let panel_rect = sdl2::rect::Rect::new(panel.x, panel.y, panel.width, panel.height);
+        ctx.canvas.set_blend_mode(BlendMode::Blend);
+        ctx.canvas.set_draw_color(Color::RGBA(15, 15, 30, 210));
+        ctx.canvas.fill_rect(panel_rect)?;
+        ctx.canvas.set_draw_color(Color::RGBA(100, 100, 160, 200));
+        ctx.canvas.draw_rect(panel_rect)?;
+
+        font_cache::draw_text(
+            ctx.canvas,
+            ctx.gfx,
+            FONT,
+            "More Info",
+            panel.x + panel.width as i32 / 2,
+            panel.y + 10,
+            font_cache::TextStyle::centered(),
+        )?;
+
+        let text_box = self.info_text_box();
+        let box_rect =
+            sdl2::rect::Rect::new(text_box.x, text_box.y, text_box.width, text_box.height);
+        ctx.canvas.set_draw_color(Color::RGBA(10, 10, 25, 200));
+        ctx.canvas.fill_rect(box_rect)?;
+        ctx.canvas.set_draw_color(Color::RGBA(80, 80, 120, 180));
+        ctx.canvas.draw_rect(box_rect)?;
+
+        let view = sdl2::rect::Rect::new(
+            text_box.x + 1,
+            text_box.y + FLAVOR_BOX_PAD,
+            text_box.width - 2,
+            text_box.height - 2 * FLAVOR_BOX_PAD as u32,
+        );
+        let max_scroll = self.info_max_scroll();
+        self.info_scroll = self.info_scroll.clamp(0, max_scroll);
+
+        let previous_clip = ctx.canvas.clip_rect();
+        ctx.canvas.set_clip_rect(view);
+        let line_h = font_cache::BITMAP_GLYPH_H as i32;
+        let style = font_cache::TextStyle::tinted(Color::RGBA(200, 200, 230, 255));
+        for (i, line) in self.more_info_lines().iter().enumerate() {
+            let y = view.y() + i as i32 * line_h - self.info_scroll;
+            if y + line_h < view.y() || y > view.bottom() {
+                continue;
+            }
+            font_cache::draw_text(
+                ctx.canvas,
+                ctx.gfx,
+                FONT,
+                line,
+                text_box.x + FLAVOR_BOX_PAD,
+                y,
+                style,
+            )?;
+        }
+        ctx.canvas.set_clip_rect(previous_clip);
+
+        // Scrollbar knob, sized by the visible fraction of the text.
+        if max_scroll > 0 {
+            let track_h = view.height() as i32;
+            let content_h = track_h + max_scroll;
+            let knob_h = (track_h * track_h / content_h).max(12);
+            let knob_y = view.y() + (track_h - knob_h) * self.info_scroll / max_scroll;
+            let track_x = text_box.x + text_box.width as i32 - INFO_SCROLLBAR_W as i32 - 3;
+            ctx.canvas.set_draw_color(Color::RGBA(40, 40, 70, 200));
+            ctx.canvas.fill_rect(sdl2::rect::Rect::new(
+                track_x,
+                view.y(),
+                INFO_SCROLLBAR_W,
+                track_h as u32,
+            ))?;
+            ctx.canvas.set_draw_color(Color::RGBA(140, 140, 200, 220));
+            ctx.canvas.fill_rect(sdl2::rect::Rect::new(
+                track_x,
+                knob_y,
+                INFO_SCROLLBAR_W,
+                knob_h as u32,
+            ))?;
         }
 
         Ok(())
@@ -965,5 +1311,57 @@ mod tests {
         form.set_busy(false);
         form.handle_event(&enter);
         assert_eq!(form.take_actions().len(), 1);
+    }
+
+    #[test]
+    fn more_info_toggles_panel_and_wheel_scroll_is_clamped() {
+        let mut form = make_form();
+        let centered_x = form.bounds.x;
+        let btn = *form.more_info_button.bounds();
+        let click = UiEvent::MouseClick {
+            x: btn.x + 1,
+            y: btn.y + 1,
+            button: MouseButton::Left,
+            modifiers: KeyModifiers::default(),
+        };
+        form.handle_event(&click);
+        assert!(form.info_visible);
+        assert!(form.take_actions().is_empty());
+        // Form + info panel are centered as a group, so the form shifts left
+        // and the panel stays on screen.
+        assert!(form.bounds.x < centered_x);
+        let info = form.info_bounds();
+        assert!(info.x + info.width as i32 <= TARGET_WIDTH_INT as i32);
+
+        let text_box = form.info_text_box();
+        let wheel = |delta| UiEvent::MouseWheel {
+            x: text_box.x + 5,
+            y: text_box.y + 5,
+            delta,
+        };
+        let max = form.info_max_scroll();
+        assert!(max > 0, "placeholder text should overflow the box");
+        form.handle_event(&wheel(1));
+        assert_eq!(form.info_scroll, 0);
+        form.handle_event(&wheel(-1));
+        assert_eq!(form.info_scroll, INFO_SCROLL_STEP_PX.min(max));
+        for _ in 0..1000 {
+            form.handle_event(&wheel(-1));
+        }
+        assert_eq!(form.info_scroll, max);
+
+        // Each class has its own text; switching class scrolls back to the top.
+        let mercenary_lines = form.more_info_lines();
+        form.select_class(Class::Harakim);
+        assert_eq!(form.info_scroll, 0);
+        assert_ne!(form.more_info_lines(), mercenary_lines);
+        form.select_class(Class::Templar);
+        assert_ne!(form.more_info_lines(), mercenary_lines);
+
+        // Controller slot 9 is More Info; confirming it closes the panel.
+        form.controller_focused = Some(9);
+        form.handle_event(&UiEvent::NavConfirm);
+        assert!(!form.info_visible);
+        assert_eq!(form.bounds.x, centered_x);
     }
 }

@@ -1,0 +1,63 @@
+# char_create_more_info.uiscript — UI test for the character creation
+# "More Info" panel.
+#
+# Registers a fresh account, logs in, opens character creation, toggles the
+# More Info panel open, scrolls its text box, switches class (text should change and
+# scroll back to the top), toggles it closed, and quits.
+# Inspect the screenshots: the panel should sit to the right of the form (the
+# pair re-centered on screen), the text should scroll inside its box with the
+# scrollbar knob moving, and closing should re-center the form.
+#
+# Run (screens land in perf-runs/client-*/screens):
+#   ./scripts/perf_client.sh --script scripts/automation/char_create_more_info.uiscript --no-sample
+# Add --skip-stack --skip-server if KeyDB/API and a game server are already up.
+#
+# Variables (provided by perf_client.sh): MAG_AUTO_USERNAME, MAG_AUTO_PASSWORD,
+# MAG_AUTO_EMAIL, MAG_AUTO_RUN_DIR.
+
+wait_scene login 30
+wait 1
+
+# --- Register + log in --------------------------------------------------------
+click @login.new_account
+wait_scene new_account
+click @new_account.email
+type ${MAG_AUTO_EMAIL}
+click @new_account.username
+type ${MAG_AUTO_USERNAME}
+click @new_account.password
+type ${MAG_AUTO_PASSWORD}
+click @new_account.confirm_password
+type ${MAG_AUTO_PASSWORD}
+click @new_account.create
+wait_scene login 90
+click @login.username
+type ${MAG_AUTO_USERNAME}
+click @login.password
+type ${MAG_AUTO_PASSWORD}
+click @login.login
+wait_scene char_select 90
+wait 2
+
+# --- More Info panel ----------------------------------------------------------
+click @char_select.create
+wait_scene char_create
+wait 0.5
+screenshot ${MAG_AUTO_RUN_DIR}/screens/01-char-create.png
+click @char_create.more_info
+wait 0.5
+screenshot ${MAG_AUTO_RUN_DIR}/screens/02-more-info-open.png
+wheel -5 @char_create.info_text
+wait 0.5
+screenshot ${MAG_AUTO_RUN_DIR}/screens/03-more-info-scrolled.png
+wheel -100 @char_create.info_text
+wait 0.5
+screenshot ${MAG_AUTO_RUN_DIR}/screens/04-more-info-bottom.png
+# Switching class swaps in that class's text, scrolled back to the top.
+click @char_create.class_harakim
+wait 0.5
+screenshot ${MAG_AUTO_RUN_DIR}/screens/05-more-info-harakim.png
+click @char_create.more_info
+wait 0.5
+screenshot ${MAG_AUTO_RUN_DIR}/screens/06-more-info-closed.png
+quit
