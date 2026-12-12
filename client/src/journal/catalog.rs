@@ -104,6 +104,11 @@ pub static JOURNAL_CATALOG: &[JournalCategory] = &[
         subcategories: &[],
     },
     JournalCategory {
+        label: "Rings",
+        content_file: Some("rings.md"),
+        subcategories: &[],
+    },
+    JournalCategory {
         label: "Talents",
         content_file: Some("talents.md"),
         subcategories: &[],

@@ -1,0 +1,5 @@
+# template-search --ops file; run via reduce_lab8_grolms.sh.
+# Lab 8 grolms (templates 885-893): weapon bonus 32 -> 16.
+- chars: true
+  ids: 885-893
+  set-weapon-bonus: 16

@@ -10,8 +10,8 @@ pub mod admin_client;
 
 pub use admin_client::AdminClient;
 pub use viewer_support::{
-    DataSource, data_source_from_args, default_graphics_zip_path, graphics_zip_from_args,
-    load_world_snapshot, save_world_snapshot,
+    DataSource, data_source_from_args, default_graphics_zip_path, default_snapshot_path,
+    graphics_zip_from_args, load_world_snapshot, save_world_snapshot,
 };
 
 static LOAD_DOTENV_ONCE: Once = Once::new();

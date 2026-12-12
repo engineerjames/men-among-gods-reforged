@@ -30,6 +30,48 @@ const KINDRED_FLAGS: [(u32, &str); 12] = [
 /// Column headers for the six-value stat rows (attributes, vitals, skills).
 const STAT_COLUMNS: [&str; 6] = ["[0]", "[1]", "[2]", "[3]", "[4]", "[5]"];
 
+/// `Character.dir` names, indexed by the `DX_*` value (0 = unset).
+const DIRECTIONS: [&str; 9] = [
+    "None",
+    "Right",
+    "Left",
+    "Up",
+    "Down",
+    "Left-Up",
+    "Left-Down",
+    "Right-Up",
+    "Right-Down",
+];
+
+/// NPC meaning of each used `Character.text[]` slot; `text[9]` is unused.
+const NPC_TEXT_SLOTS: [&str; 9] = [
+    "On kill:",
+    "On engaging enemy:",
+    "Greeting / quest offer:",
+    "On death:",
+    "Calling for help:",
+    "Answering a shout:",
+    "Stop keyword:",
+    "Stop keyword reply:",
+    "Territory warning:",
+];
+
+/// Known claims on `Character.future3[]`; all are player state.
+const FUTURE3_SLOTS: [&str; 12] = [
+    "Pentagram solves",
+    "Quests completed (bits)",
+    "Action speed (cached)",
+    "Seyan rune",
+    "Rune swap tick",
+    "Zoetje step",
+    "Zoetje next tick",
+    "Quests started (bits)",
+    "Quest items (bits)",
+    "Quest sub-items (bits)",
+    "Unused",
+    "Unused",
+];
+
 impl TemplateViewerApp {
     /// Edit `table[idx]` (character templates or instances), marking the slot dirty on change.
     ///
@@ -94,12 +136,14 @@ impl TemplateViewerApp {
                 3,
                 true,
             );
+            // Players reuse the same slots for unrelated state, so NPC docs would mislead.
+            let is_player = character.flags & CharacterFlags::Player.bits() != 0;
+            ui_character_dialogue(ui, character, is_player);
             ui_character_stats(ui, character, id);
             ui_character_tables(ui, character);
             self.ui_character_equipment(ui, character);
+            ui_character_future3(ui, character);
 
-            // Players reuse the same slots for unrelated state, so NPC docs would mislead.
-            let is_player = character.flags & CharacterFlags::Player.bits() != 0;
             let defs = if is_player {
                 Vec::new()
             } else {
@@ -157,6 +201,21 @@ impl TemplateViewerApp {
 
                 drag_row(ui, "Sound:", &mut character.sound);
 
+                ui.label("Facing:");
+                let dir = &mut character.dir;
+                egui::ComboBox::from_id_salt(format!("character_dir_{id}"))
+                    .selected_text(
+                        DIRECTIONS
+                            .get(usize::from(*dir))
+                            .map_or_else(|| format!("Unknown ({dir})"), |name| (*name).to_owned()),
+                    )
+                    .show_ui(ui, |ui| {
+                        for (value, name) in (0u8..).zip(DIRECTIONS) {
+                            ui.selectable_value(dir, value, name);
+                        }
+                    });
+                ui.end_row();
+
                 ui.label("Flags:");
                 ui.end_row();
             });
@@ -212,6 +271,68 @@ impl TemplateViewerApp {
                 }
             });
     }
+}
+
+/// Editable `text[0..=8]` dialogue lines, labelled by NPC meaning.
+///
+/// # Arguments
+///
+/// * `ui` - Target UI.
+/// * `character` - Character being edited.
+/// * `is_player` - Players reuse the slots (e.g. AFK message, GM mark), so show raw indices.
+fn ui_character_dialogue(ui: &mut egui::Ui, character: &mut Character, is_player: bool) {
+    ui.separator();
+    crate::centered_heading(ui, "Dialogue");
+    if !is_player {
+        ui.weak(
+            "%s is replaced by the other character's name. The greeting is said once per player \
+             on first sight and marks this NPC's quest as started (#stunspec / #cursespec use \
+             built-in teacher lines). Death chance = data[48], help code = data[52], stop \
+             keyword is matched case-insensitively.",
+        );
+    }
+    egui::Grid::new("character_dialogue")
+        .num_columns(2)
+        .spacing([40.0, 4.0])
+        .striped(true)
+        .show(ui, |ui| {
+            for (i, (label, buf)) in NPC_TEXT_SLOTS.iter().zip(&mut character.text).enumerate() {
+                let label = if is_player {
+                    format!("text[{i}]:")
+                } else {
+                    (*label).to_owned()
+                };
+                c_string_row(ui, &label, buf, true);
+            }
+        });
+}
+
+/// Raw `future3` slots labelled with their known player-state meanings.
+///
+/// # Arguments
+///
+/// * `ui` - Target UI.
+/// * `character` - Character being edited.
+fn ui_character_future3(ui: &mut egui::Ui, character: &mut Character) {
+    ui.separator();
+    crate::centered_heading(ui, "Reserved (future3)");
+    ui.weak(
+        "Player progress slots. Non-zero values on NPC templates are legacy leftovers and are \
+         copied to spawned NPCs.",
+    );
+    egui::Grid::new("character_future3")
+        .num_columns(4)
+        .spacing([20.0, 4.0])
+        .striped(true)
+        .show(ui, |ui| {
+            for (i, (name, value)) in FUTURE3_SLOTS.iter().zip(&mut character.future3).enumerate() {
+                ui.label(format!("[{i}] {name}:"));
+                drag(ui, value);
+                if i % 2 == 1 {
+                    ui.end_row();
+                }
+            }
+        });
 }
 
 /// Alignment, positions, gold/points, combat values, and speed.
@@ -407,7 +528,9 @@ fn refresh_points_tot(before: &Character, after: &mut Character) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Character, KINDRED_FLAGS, refresh_points_tot};
+    use super::{
+        Character, KINDRED_FLAGS, refresh_points_tot, ui_character_dialogue, ui_character_future3,
+    };
 
     #[test]
     fn kindred_flags_are_distinct_single_bits() {
@@ -455,5 +578,24 @@ mod tests {
         after.points_tot = 600_000;
         refresh_points_tot(&before, &mut after);
         assert_eq!(after.points_tot, 600_000);
+    }
+
+    #[test]
+    fn dialogue_and_future3_render_without_input_is_noop() {
+        let mut ch = legacy_template();
+        mag_core::string_operations::write_ascii_into_fixed(&mut ch.text[2], "Greetings, %s.");
+        ch.text[2][100] = 0xFF; // Legacy bytes past the NUL must survive a render.
+        ch.future3[3] = 0x7E00_0000;
+        let before = ch;
+
+        let ctx = eframe::egui::Context::default();
+        let _ = ctx.run(eframe::egui::RawInput::default(), |ctx| {
+            eframe::egui::CentralPanel::default().show(ctx, |ui| {
+                ui_character_dialogue(ui, &mut ch, false);
+                ui_character_future3(ui, &mut ch);
+            });
+        });
+
+        assert_eq!(ch, before);
     }
 }

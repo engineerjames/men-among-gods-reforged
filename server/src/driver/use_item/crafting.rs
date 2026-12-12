@@ -773,8 +773,19 @@ pub fn use_soulstone(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
             };
             true
         }
-        // Equipment items that can be enhanced
-        27..=44 | 51..=80 | 94..=99 | 116 | 125 | 158 | 501..=503 | 523..=524 | 813 | 981..=986 => {
+        // Equipment items that can be enhanced (368..=370 | 492: golden sapphire rings)
+        27..=44
+        | 51..=80
+        | 94..=99
+        | 116
+        | 125
+        | 158
+        | 368..=370
+        | 492
+        | 501..=503
+        | 523..=524
+        | 813
+        | 981..=986 => {
             soul_trans_equipment(gs, cn, item_idx, in2);
             true
         }

@@ -23,7 +23,7 @@ The file is a YAML list. Each entry is a map of the normal CLI flags, without th
 - All operations are parsed first; a bad flag aborts the whole batch (exit 2) before anything runs.
 - `snapshot`, `write`, `output` and `ops` are batch-level: pass them on the command line, not in an entry.
 - Values containing commas that YAML might misread (e.g. `area`) are safest quoted: `area: "15,611,126,703"`.
-- Edit rules are unchanged: `--chars` edits need `ids` or `name`; `set-wv` edits items and needs `ids` without `chars`.
+- Edit rules are unchanged: `--chars` edits need `ids` or `name`; `set-wv`, `set-min-rank`, `copy-active-attribs` and `copy-attrib` edit items and need `ids` without `chars`.
 
 ## Examples
 
@@ -62,5 +62,6 @@ Pure searches work too (output is printed per operation, no save):
 - {name: potion, flag: IF_MAGIC}
 ```
 
-See [scripts/reduce_pent_difficulty.yaml](scripts/reduce_pent_difficulty.yaml) and
-[scripts/reduce_lab_golems.yaml](scripts/reduce_lab_golems.yaml) for real batches.
+See [scripts/reduce_pent_difficulty.yaml](scripts/reduce_pent_difficulty.yaml),
+[scripts/reduce_lab_golems.yaml](scripts/reduce_lab_golems.yaml) and
+[scripts/buff_rings.yaml](scripts/buff_rings.yaml) for real batches.

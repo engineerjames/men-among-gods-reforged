@@ -454,7 +454,6 @@ pub fn use_crystal_sub(gs: &mut GameState, _cn: usize, item_idx: usize) -> i32 {
             }
 
             // choose weapon based on skills/attribs (partial port of original logic)
-            helpers::sync_weapon_skill(&mut gs.characters[cc].skill);
             if i32::from(gs.characters[cc].skill[skills::SK_WEAPON][0]) >= 60
                 && i32::from(gs.characters[cc].attrib[core::constants::AT_AGIL as usize][0]) >= 50
                 && i32::from(gs.characters[cc].attrib[core::constants::AT_STREN as usize][0]) >= 75

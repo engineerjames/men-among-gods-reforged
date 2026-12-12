@@ -115,7 +115,7 @@ impl TemplateViewerApp {
 
         let mut copy = template;
         let name = duplicate_name(template.get_name(), copy.name.len());
-        crate::write_c_string(&mut copy.name, &name);
+        mag_core::string_operations::write_ascii_into_fixed(&mut copy.name, &name);
         copy.temp = u16::try_from(target).map_err(|_| format!("Slot {target} exceeds u16"))?;
 
         self.item_templates[target] = copy;
@@ -153,7 +153,7 @@ impl TemplateViewerApp {
 
         let mut copy = template;
         let name = duplicate_name(template.get_name(), copy.name.len());
-        crate::write_c_string(&mut copy.name, &name);
+        mag_core::string_operations::write_ascii_into_fixed(&mut copy.name, &name);
         copy.temp = u16::try_from(target).map_err(|_| format!("Slot {target} exceeds u16"))?;
 
         self.character_templates[target] = copy;
@@ -258,10 +258,16 @@ mod tests {
         };
         app.item_templates[1].used = USE_ACTIVE;
         app.item_templates[2].used = USE_ACTIVE;
-        crate::write_c_string(&mut app.item_templates[2].name, "Sword");
+        mag_core::string_operations::write_ascii_into_fixed(
+            &mut app.item_templates[2].name,
+            "Sword",
+        );
         app.item_templates[2].value = 123;
         app.character_templates[1].used = USE_ACTIVE;
-        crate::write_c_string(&mut app.character_templates[1].name, "Guard");
+        mag_core::string_operations::write_ascii_into_fixed(
+            &mut app.character_templates[1].name,
+            "Guard",
+        );
         app
     }
 
@@ -304,7 +310,7 @@ mod tests {
         assert_eq!(app.item_filter, "sword");
 
         let long = "y".repeat(39);
-        crate::write_c_string(&mut app.item_templates[1].name, &long);
+        mag_core::string_operations::write_ascii_into_fixed(&mut app.item_templates[1].name, &long);
         app.item_filter = long;
         app.duplicate_template(TemplateKind::Item, 1);
         assert!(app.item_filter.is_empty());
