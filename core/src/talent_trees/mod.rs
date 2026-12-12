@@ -12,7 +12,7 @@
 //! * `future1[1..24]` — one byte per talent layer; each of the 8 bits
 //!   in a byte represents a single node in that layer.
 
-use crate::skills::{self, Attribute, MAX_SKILLS, Skill, SkillIndex};
+use crate::skills::{Attribute, MAX_SKILLS, Skill, SkillIndex};
 
 use crate::traits::Class;
 
@@ -962,7 +962,7 @@ fn accumulate_stat_bonus(
                 "SkillsFlat: skills and amounts must have equal length",
             );
             for (skill, amount) in skills.iter().zip(amounts.iter()) {
-                let skill_idx = skills::canonicalize_weapon_skill(*skill as usize);
+                let skill_idx = *skill as usize;
                 bonuses.skill[skill_idx] += i32::from(*amount);
             }
         }
@@ -973,7 +973,7 @@ fn accumulate_stat_bonus(
                 "SkillsPercent: skills and percents must have equal length",
             );
             for (skill, percent) in skills.iter().zip(percents.iter()) {
-                let skill_idx = skills::canonicalize_weapon_skill(*skill as usize);
+                let skill_idx = *skill as usize;
                 let base = skill_rows[skill_idx][SkillIndex::BaseValue as usize];
                 bonuses.skill[skill_idx] += percent_bonus(base, *percent);
             }

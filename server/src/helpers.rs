@@ -5,7 +5,6 @@ use core::{
         DX_RIGHTUP, DX_UP, GROUP_RANGE, MAXCHARS, SERVER_MAPX, SERVER_MAPY, TICKS, USE_ACTIVE,
         USE_EMPTY,
     },
-    skills::{self, SkillIndex},
     string_operations::c_string_to_str,
     types::{Character, FontColor},
 };
@@ -124,123 +123,6 @@ pub fn write_c_string(buf: &mut [u8], s: &str) {
     let bytes = s.as_bytes();
     let n = bytes.len().min(buf.len().saturating_sub(1));
     buf[..n].copy_from_slice(&bytes[..n]);
-}
-
-/// Synchronizes the canonical Weapon Skill slot from legacy combat weapon skills.
-///
-/// This keeps the fixed 50-slot character schema intact while letting gameplay
-/// logic read a single canonical combat skill.
-///
-/// # Arguments
-///
-/// * `skill` - Mutable character skill array to normalize.
-pub(crate) fn sync_weapon_skill(
-    skill: &mut [[u16; SkillIndex::MaxIndex as usize]; skills::MAX_SKILLS],
-) {
-    let base_idx = SkillIndex::BaseValue as usize;
-    let preset_idx = SkillIndex::PresetModifier as usize;
-    let max_idx = SkillIndex::MaxValue as usize;
-    let diff_idx = SkillIndex::RaiseDifficulty as usize;
-
-    let mut base = skill[skills::SK_WEAPON][base_idx];
-    let mut preset = skill[skills::SK_WEAPON][preset_idx];
-    let mut max_value = skill[skills::SK_WEAPON][max_idx];
-    let mut difficulty = skill[skills::SK_WEAPON][diff_idx];
-
-    for legacy in skills::LEGACY_WEAPON_SKILLS {
-        base = base.max(skill[legacy][base_idx]);
-        preset = preset.max(skill[legacy][preset_idx]);
-        max_value = max_value.max(skill[legacy][max_idx]);
-
-        let legacy_difficulty = skill[legacy][diff_idx];
-        if legacy_difficulty != 0 && (difficulty == 0 || legacy_difficulty < difficulty) {
-            difficulty = legacy_difficulty;
-        }
-    }
-
-    if max_value < base {
-        max_value = base;
-    }
-
-    skill[skills::SK_WEAPON][base_idx] = base;
-    skill[skills::SK_WEAPON][preset_idx] = preset;
-    skill[skills::SK_WEAPON][max_idx] = max_value;
-    skill[skills::SK_WEAPON][diff_idx] = difficulty;
-}
-
-/// Returns the highest weapon-skill requirement encoded on an item.
-///
-/// # Arguments
-///
-/// * `skill` - Item skill modifier/requirement array.
-///
-/// # Returns
-///
-/// * The maximum requirement from `Weapon Skill` or any retired weapon slot.
-pub(crate) fn item_weapon_requirement(skill: &[[i16; 3]; skills::MAX_SKILLS]) -> i16 {
-    let mut requirement = skill[skills::SK_WEAPON][2];
-
-    for legacy in skills::LEGACY_WEAPON_SKILLS {
-        requirement = requirement.max(skill[legacy][2]);
-    }
-
-    requirement
-}
-
-/// Adds one item's skill modifiers into canonical skill bonus totals.
-///
-/// Retired weapon skill slots are collapsed into a single [`skills::SK_WEAPON`]
-/// contribution for the source item, while non-weapon skills continue to add
-/// independently.
-///
-/// # Arguments
-///
-/// * `skill_bonus` - Destination dynamic skill bonus accumulator.
-/// * `skill` - Source item skill modifier array.
-/// * `modifier_idx` - Item modifier column to read.
-///
-/// # Panics
-///
-/// * Panics when `modifier_idx` is outside the source skill modifier columns.
-pub(crate) fn add_canonical_skill_bonuses(
-    skill_bonus: &mut [i32; skills::MAX_SKILLS],
-    skill: &[[i16; 3]; skills::MAX_SKILLS],
-    modifier_idx: usize,
-) {
-    for skill_idx in 0..skills::MAX_SKILLS {
-        if skill_idx == skills::SK_WEAPON || skills::is_legacy_weapon_skill(skill_idx) {
-            continue;
-        }
-
-        skill_bonus[skill_idx] += i32::from(skill[skill_idx][modifier_idx]);
-    }
-
-    skill_bonus[skills::SK_WEAPON] += collapsed_weapon_skill_bonus(skill, modifier_idx);
-}
-
-// TODO: Clean this up by updating the item templates once changes have settled.
-/// Returns the single effective weapon bonus encoded on one item source.
-fn collapsed_weapon_skill_bonus(
-    skill: &[[i16; 3]; skills::MAX_SKILLS],
-    modifier_idx: usize,
-) -> i32 {
-    let mut strongest_bonus = 0i32;
-    let mut strongest_penalty = 0i32;
-
-    for skill_idx in std::iter::once(skills::SK_WEAPON).chain(skills::LEGACY_WEAPON_SKILLS) {
-        let value = i32::from(skill[skill_idx][modifier_idx]);
-        if value > 0 {
-            strongest_bonus = strongest_bonus.max(value);
-        } else if value < 0 {
-            strongest_penalty = strongest_penalty.min(value);
-        }
-    }
-
-    if strongest_bonus > 0 {
-        strongest_bonus
-    } else {
-        strongest_penalty
-    }
 }
 
 /// Returns the AoE square radius for a skill base value.
@@ -1119,7 +1001,6 @@ pub fn get_distance(gs: &GameState, cn: usize, co: usize) -> f32 {
 #[cfg(test)]
 mod tests {
     use TICKS;
-    use core::skills::{self, SkillIndex};
 
     use super::*;
 
@@ -1229,80 +1110,6 @@ mod tests {
         assert_eq!(get_class_name(-100), "err... nothing");
         assert_eq!(get_class_name(77), "umm... whatzit");
         assert_eq!(get_class_name(1000), "umm... whatzit");
-    }
-
-    #[test]
-    fn sync_weapon_skill_promotes_legacy_maximums() {
-        let mut skill = [[0u16; SkillIndex::MaxIndex as usize]; skills::MAX_SKILLS];
-        skill[skills::SK_SWORD][SkillIndex::BaseValue as usize] = 5;
-        skill[skills::SK_SWORD][SkillIndex::MaxValue as usize] = 20;
-        skill[skills::SK_SWORD][SkillIndex::RaiseDifficulty as usize] = 4;
-        skill[skills::SK_STAFF][SkillIndex::BaseValue as usize] = 7;
-        skill[skills::SK_STAFF][SkillIndex::MaxValue as usize] = 18;
-        skill[skills::SK_STAFF][SkillIndex::RaiseDifficulty as usize] = 2;
-
-        sync_weapon_skill(&mut skill);
-
-        assert_eq!(skill[skills::SK_WEAPON][SkillIndex::BaseValue as usize], 7);
-        assert_eq!(skill[skills::SK_WEAPON][SkillIndex::MaxValue as usize], 20);
-        assert_eq!(
-            skill[skills::SK_WEAPON][SkillIndex::RaiseDifficulty as usize],
-            2
-        );
-    }
-
-    #[test]
-    fn item_weapon_requirement_uses_highest_legacy_requirement() {
-        let mut skill = [[0i16; 3]; skills::MAX_SKILLS];
-        skill[skills::SK_WEAPON][2] = 3;
-        skill[skills::SK_DAGGER][2] = 5;
-        skill[skills::SK_STAFF][2] = 7;
-
-        assert_eq!(item_weapon_requirement(&skill), 7);
-    }
-
-    #[test]
-    fn add_canonical_skill_bonuses_collapses_legacy_weapon_slots() {
-        let mut skill_bonus = [0i32; skills::MAX_SKILLS];
-        let mut skill = [[0i16; 3]; skills::MAX_SKILLS];
-        skill[skills::SK_WEAPON][0] = 8;
-        skill[skills::SK_HAND][0] = 10;
-        skill[skills::SK_DAGGER][0] = 10;
-        skill[skills::SK_TWOHAND][0] = 10;
-
-        add_canonical_skill_bonuses(&mut skill_bonus, &skill, 0);
-
-        assert_eq!(skill_bonus[skills::SK_WEAPON], 10);
-        assert_eq!(skill_bonus[skills::SK_HAND], 0);
-        assert_eq!(skill_bonus[skills::SK_DAGGER], 0);
-        assert_eq!(skill_bonus[skills::SK_TWOHAND], 0);
-    }
-
-    #[test]
-    fn add_canonical_skill_bonuses_preserves_non_weapon_bonuses() {
-        let mut skill_bonus = [0i32; skills::MAX_SKILLS];
-        let mut skill = [[0i16; 3]; skills::MAX_SKILLS];
-        skill[skills::SK_STEALTH][0] = 4;
-        skill[skills::SK_REPAIR][0] = 6;
-
-        add_canonical_skill_bonuses(&mut skill_bonus, &skill, 0);
-
-        assert_eq!(skill_bonus[skills::SK_STEALTH], 4);
-        assert_eq!(skill_bonus[skills::SK_REPAIR], 6);
-        assert_eq!(skill_bonus[skills::SK_WEAPON], 0);
-    }
-
-    #[test]
-    fn add_canonical_skill_bonuses_collapses_weapon_penalties() {
-        let mut skill_bonus = [0i32; skills::MAX_SKILLS];
-        let mut skill = [[0i16; 3]; skills::MAX_SKILLS];
-        skill[skills::SK_HAND][1] = -5;
-        skill[skills::SK_DAGGER][1] = -10;
-        skill[skills::SK_TWOHAND][1] = -7;
-
-        add_canonical_skill_bonuses(&mut skill_bonus, &skill, 1);
-
-        assert_eq!(skill_bonus[skills::SK_WEAPON], -10);
     }
 
     #[test]

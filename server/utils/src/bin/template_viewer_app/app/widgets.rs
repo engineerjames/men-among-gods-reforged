@@ -2,7 +2,7 @@
 
 use eframe::egui;
 use egui::emath::Numeric;
-use mag_core::string_operations::c_string_to_str;
+use mag_core::string_operations::{c_string_to_str, write_ascii_into_fixed};
 
 /// Row labels for the five base attributes, in `attrib` index order.
 pub(super) const ATTRIBUTE_NAMES: [&str; 5] =
@@ -54,18 +54,27 @@ pub(super) fn drag_cells<T: Numeric>(ui: &mut egui::Ui, values: &mut [T]) {
 /// * `ui` - Target grid UI.
 /// * `label` - Row label.
 /// * `buf` - Fixed-size C string buffer; only rewritten when the text changes.
+///   Edits are capped at `buf.len() - 1` bytes (room for the NUL) and stored as
+///   printable ASCII, so they can never overrun the buffer.
 /// * `multiline` - Use a 3-row multi-line editor instead of a single line.
 pub(super) fn c_string_row(ui: &mut egui::Ui, label: &str, buf: &mut [u8], multiline: bool) {
     ui.label(label);
+    let cap = buf.len().saturating_sub(1);
     let mut text = c_string_to_str(buf).to_owned();
-    let editor = if multiline {
-        egui::TextEdit::multiline(&mut text).desired_rows(3)
-    } else {
-        egui::TextEdit::singleline(&mut text)
-    };
-    if ui.add(editor.desired_width(240.0)).changed() {
-        crate::write_c_string(buf, &text);
-    }
+    ui.horizontal(|ui| {
+        let editor = if multiline {
+            egui::TextEdit::multiline(&mut text).desired_rows(3)
+        } else {
+            egui::TextEdit::singleline(&mut text)
+        };
+        if ui
+            .add(editor.char_limit(cap).desired_width(240.0))
+            .changed()
+        {
+            write_ascii_into_fixed(buf, &text);
+        }
+        ui.weak(format!("{}/{cap}", c_string_to_str(buf).len()));
+    });
     ui.end_row();
 }
 
@@ -116,7 +125,7 @@ pub(super) fn flag_grid<'a>(
 
 #[cfg(test)]
 mod tests {
-    use super::{c_string_row, flag_grid};
+    use super::{c_string_row, flag_grid, write_ascii_into_fixed};
     use eframe::egui;
 
     /// Run `f` inside a headless egui frame.
@@ -136,7 +145,7 @@ mod tests {
     fn widgets_leave_values_untouched_without_input() {
         let mut bits = 0b1010_u64;
         let mut name = [0u8; 8];
-        crate::write_c_string(&mut name, "abc");
+        write_ascii_into_fixed(&mut name, "abc");
         name[6] = 0xFF; // Garbage past the terminator must survive a no-op render.
 
         with_ui(|ui| {
