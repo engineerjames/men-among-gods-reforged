@@ -21,6 +21,8 @@ path = "src/bin/world_snapshot.rs"
 
 [dependencies]
 core = { path = "../core" }
+serde.workspace = true
+serde_yaml = "0.9"
 flate2.workspace = true
 zstd = "0.13"
 chrono = "0.4"

@@ -938,7 +938,13 @@ fn plr_change_stats(ctx: &mut PlayerUpdateCtx) {
                 } else {
                     it.sprite[0]
                 };
-                let placement = it.placement as i16;
+                let mut placement = it.placement;
+                // Advertise talent-granted off-hand weapons as shield-capable
+                // so the client doesn't grey out the off-hand slot.
+                if crate::state::player_actions::off_hand_accepts(ch, it) {
+                    placement |= core::constants::PL_SHIELD;
+                }
+                let placement = placement as i16;
                 buf[1] = (sprite & 0xff) as u8;
                 buf[2] = ((sprite >> 8) & 0xff) as u8;
                 buf[3] = (placement & 0xff) as u8;
@@ -1650,7 +1656,6 @@ mod tests {
             let (cn, nr) = add_test_player(gs);
             attach_test_socket(gs, nr);
             gs.players[nr].cpl.name = gs.characters[cn].name;
-            gs.character_templates[25].data[49] = 105; // Jamil wants the amulet.
             let obtained = crate::quest_completion::QUEST_ITEM_OBTAINED_IDX;
 
             // Gold in hand is not an item.

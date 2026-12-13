@@ -432,7 +432,8 @@ fn attach_ice_stun_marker(gs: &mut GameState, caster: usize, co: usize, power: i
         item.name = name_bytes;
         item.flags |= ItemFlags::IF_SPELL.bits();
         item.sprite[1] = 91;
-        item.duration = (power + TICKS).max(TICKS) as u32;
+        // Matches `spell_stun`: legacy-tick power plus one real second.
+        item.duration = (core::constants::scale_legacy_ticks(power) + TICKS).max(TICKS) as u32;
         item.active = item.duration;
         item.temp = SK_ICE_STUN as u16;
         item.power = power.max(1) as u32;

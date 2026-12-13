@@ -12,6 +12,7 @@
 //! * `future1[1..24]` — one byte per talent layer; each of the 8 bits
 //!   in a byte represents a single node in that layer.
 
+use crate::constants::ItemFlags;
 use crate::skills::{Attribute, MAX_SKILLS, Skill, SkillIndex};
 
 use crate::traits::Class;
@@ -36,10 +37,10 @@ pub const TALENT_LAYER_COUNT: usize = TALENT_LAYER_END - TALENT_LAYER_START;
 
 /// A reference to a node by its packed `(layer, mask)` slot.
 ///
-/// Used in the `prereqs` slice on [`TalentNodeMeta`] to identify the
-/// prerequisite layer for a node. Talent progression allows one pick per
-/// layer, so any learned talent in the highest prerequisite layer satisfies
-/// the gate for the next layer.
+/// Used in the `prereqs` slice on [`TalentNode`] to identify the nodes that
+/// gate a node. Talent progression allows one pick per layer, and a node is
+/// only reachable from one of its listed prerequisites, which locks a player
+/// into the vertical path they chose.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TalentRef {
     /// Layer index in `future1`, in `TALENT_LAYER_START..TALENT_LAYER_END`.
@@ -317,6 +318,11 @@ pub enum TalentEffect {
         /// Percent bonus applied to the attack/action speed derivation.
         percent: i32,
     },
+    /// Allow one-handed weapons of the given types in the off-hand (shield) slot.
+    OffHandWeapons {
+        /// Weapon-type flags (e.g. [`ItemFlags::IF_WP_DAGGER`]) accepted off-hand.
+        weapons: ItemFlags,
+    },
 }
 
 /// Passive effect that can trigger from a character's landed primary attack.
@@ -364,6 +370,29 @@ pub struct TalentNode {
     pub prereqs: &'static [TalentRef],
     /// Runtime effect applied by this node.
     pub effect: TalentEffect,
+}
+
+impl TalentNode {
+    /// Copies this node into another slot with its own prerequisites.
+    ///
+    /// Used to give each vertical path its own copy of a shared talent so the
+    /// paths stay strictly linear.
+    ///
+    /// # Arguments
+    ///
+    /// * `slot` - Slot of the copy.
+    /// * `prereqs` - Prerequisites of the copy.
+    ///
+    /// # Returns
+    ///
+    /// * The node with `slot` and `prereqs` replaced.
+    pub const fn at(self, slot: TalentRef, prereqs: &'static [TalentRef]) -> Self {
+        Self {
+            slot,
+            prereqs,
+            ..self
+        }
+    }
 }
 
 /// Accumulated talent stat bonuses for one character recompute.
@@ -559,11 +588,12 @@ pub fn is_talent_layer_spent(talents: &[u8; 25], talent_layer: usize) -> bool {
     (TALENT_LAYER_START..TALENT_LAYER_END).contains(&talent_layer) && talents[talent_layer] != 0
 }
 
-/// Check whether a node's prerequisite layer is satisfied.
+/// Check whether a node's prerequisite edge is satisfied.
 ///
-/// The talent tree grants one pick per layer. A node with no prereqs is a
-/// root. A non-root node is available once any talent has been learned in the
-/// highest prerequisite layer listed on the node.
+/// A node with no prereqs is a root. A non-root node is available only once
+/// one of the specific nodes listed in its `prereqs` has been learned, so a
+/// player who picks one vertical path is locked into it and cannot hop to a
+/// sibling path's next node.
 ///
 /// # Arguments
 ///
@@ -572,14 +602,14 @@ pub fn is_talent_layer_spent(talents: &[u8; 25], talent_layer: usize) -> bool {
 ///
 /// # Returns
 ///
-/// * `true` if the node is a root or its prerequisite layer contains a learned
-///   talent.
+/// * `true` if the node is a root or any listed prerequisite is learned.
 /// * `false` otherwise.
 pub fn talent_prereqs_met(talents: &[u8; 25], node: &TalentNode) -> bool {
-    let Some(required_layer) = node.prereqs.iter().map(|p| p.layer as usize).max() else {
-        return true;
-    };
-    is_talent_layer_spent(talents, required_layer)
+    node.prereqs.is_empty()
+        || node
+            .prereqs
+            .iter()
+            .any(|p| is_talent_slot_spent(talents, *p))
 }
 
 /// Spend a single talent point on one node in a specific slot.
@@ -787,7 +817,53 @@ fn primary_hit_proc_from_effect(effect: TalentEffect) -> Option<TalentPrimaryHit
         | TalentEffect::SpellPenetrationPercent { .. }
         | TalentEffect::CriticalStrike { .. }
         | TalentEffect::MovementSpeedPercent { .. }
-        | TalentEffect::AttackSpeedPercent { .. } => None,
+        | TalentEffect::AttackSpeedPercent { .. }
+        | TalentEffect::OffHandWeapons { .. } => None,
+    }
+}
+
+/// Returns the weapon types a character's learned talents allow off-hand.
+///
+/// # Arguments
+///
+/// * `class` - Character class used to resolve the talent tree.
+/// * `talents` - Packed talent-tree state from the character record.
+///
+/// # Returns
+///
+/// * Union of every learned [`TalentEffect::OffHandWeapons`] weapon flag;
+///   empty when no learned talent grants off-hand weapons.
+pub fn talent_off_hand_weapons(class: Class, talents: &[u8; 25]) -> ItemFlags {
+    let Some(tree) = tree_for(class) else {
+        return ItemFlags::empty();
+    };
+
+    tree.nodes
+        .iter()
+        .filter(|node| is_talent_slot_spent(talents, node.slot))
+        .fold(ItemFlags::empty(), |acc, node| {
+            acc | off_hand_weapons_from_effect(node.effect)
+        })
+}
+
+/// Finds off-hand weapon flags in an effect, including nested composites.
+///
+/// # Arguments
+///
+/// * `effect` - Effect to inspect.
+///
+/// # Returns
+///
+/// * The weapon flags the effect allows off-hand, or empty.
+fn off_hand_weapons_from_effect(effect: TalentEffect) -> ItemFlags {
+    match effect {
+        TalentEffect::OffHandWeapons { weapons } => weapons,
+        TalentEffect::Composite { effects } => {
+            effects.iter().fold(ItemFlags::empty(), |acc, effect| {
+                acc | off_hand_weapons_from_effect(*effect)
+            })
+        }
+        _ => ItemFlags::empty(),
     }
 }
 
@@ -936,7 +1012,8 @@ fn accumulate_skill_ownership(effect: TalentEffect, ownership: &mut TalentSkillO
         | TalentEffect::SpellPenetrationPercent { .. }
         | TalentEffect::CriticalStrike { .. }
         | TalentEffect::MovementSpeedPercent { .. }
-        | TalentEffect::AttackSpeedPercent { .. } => {}
+        | TalentEffect::AttackSpeedPercent { .. }
+        | TalentEffect::OffHandWeapons { .. } => {}
     }
 }
 
@@ -1042,7 +1119,8 @@ fn accumulate_stat_bonus(
         TalentEffect::Passive
         | TalentEffect::GrantSkill { .. }
         | TalentEffect::ReplaceSkill { .. }
-        | TalentEffect::PrimaryHitProc { .. } => {}
+        | TalentEffect::PrimaryHitProc { .. }
+        | TalentEffect::OffHandWeapons { .. } => {}
     }
 }
 
@@ -1142,16 +1220,52 @@ mod tests {
     }
 
     #[test]
-    fn no_duplicate_node_names() {
+    fn no_duplicate_node_names_within_a_column() {
         for tree in all_trees() {
             let mut seen = HashSet::new();
             for node in tree.nodes {
                 assert!(
-                    seen.insert(node.name),
-                    "tree {:?} has duplicate node name '{}'",
+                    seen.insert((node.name, node.slot.mask)),
+                    "tree {:?} has duplicate node name '{}' in one column",
                     tree.class,
                     node.name,
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn templar_harakim_mercenary_trees_are_two_strictly_linear_paths() {
+        for tree in [
+            &harakim::HARAKIM_TREE,
+            &mercenary::MERCENARY_TREE,
+            &templar::TEMPLAR_TREE,
+        ] {
+            let max_layer = tree.nodes.iter().map(|n| n.slot.layer).max().unwrap();
+            assert_eq!(tree.nodes.len(), 2 * max_layer as usize, "{:?}", tree.class);
+            for layer in 1..=max_layer {
+                for mask in [0b01, 0b10] {
+                    let node = tree
+                        .nodes
+                        .iter()
+                        .find(|n| n.slot == TalentRef { layer, mask })
+                        .unwrap_or_else(|| {
+                            panic!("{:?} missing layer {layer} mask {mask:#b}", tree.class)
+                        });
+                    let expected: &[TalentRef] = if layer == 1 {
+                        &[]
+                    } else {
+                        &[TalentRef {
+                            layer: layer - 1,
+                            mask,
+                        }]
+                    };
+                    assert_eq!(
+                        node.prereqs, expected,
+                        "{:?} '{}' must only follow its own column",
+                        tree.class, node.name
+                    );
+                }
             }
         }
     }
@@ -1358,6 +1472,24 @@ mod tests {
     }
 
     #[test]
+    fn talent_prereqs_met_locks_player_into_chosen_path() {
+        let tree = tree_for(Class::Mercenary).unwrap();
+        let mut t = [0u8; 25];
+        t[1] = named_node(tree, "Gunpowder Flash").slot.mask;
+        t[2] = named_node(tree, "Dodge Boost I").slot.mask;
+        assert!(talent_prereqs_met(&t, named_node(tree, "Dodge Boost II")));
+        assert!(!talent_prereqs_met(&t, named_node(tree, "Spell Boost II")));
+
+        let mut left = [0u8; 25];
+        left[1] = named_node(tree, "Parasite").slot.mask;
+        assert!(talent_prereqs_met(&left, named_node(tree, "Spell Boost I")));
+        assert!(!talent_prereqs_met(
+            &left,
+            named_node(tree, "Dodge Boost I")
+        ));
+    }
+
+    #[test]
     fn tree_for_returns_registered_base_class_trees() {
         assert!(tree_for(Class::Mercenary).is_some());
         assert!(tree_for(Class::Templar).is_some());
@@ -1537,7 +1669,8 @@ mod tests {
             | TalentEffect::SpellPenetrationPercent { .. }
             | TalentEffect::CriticalStrike { .. }
             | TalentEffect::MovementSpeedPercent { .. }
-            | TalentEffect::AttackSpeedPercent { .. } => {}
+            | TalentEffect::AttackSpeedPercent { .. }
+            | TalentEffect::OffHandWeapons { .. } => {}
         }
     }
 
@@ -1803,7 +1936,7 @@ mod tests {
     fn templar_tree_matches_rank_milestone_design() {
         let tree = tree_for(Class::Templar).unwrap();
 
-        assert_eq!(tree.nodes.len(), 16);
+        assert_eq!(tree.nodes.len(), 24);
         assert_grants_skill(named_node(tree, "Renewal"), Skill::RainsOfRenewal);
         assert_grants_skill(named_node(tree, "Gash"), Skill::Gash);
         assert_attribute_percent(named_node(tree, "Strength Boost I"), Attribute::Strength, 5);
@@ -1847,7 +1980,7 @@ mod tests {
     fn harakim_tree_matches_rank_milestone_design() {
         let tree = tree_for(Class::Harakim).unwrap();
 
-        assert_eq!(tree.nodes.len(), 16);
+        assert_eq!(tree.nodes.len(), 24);
         assert_replaces_skill(
             named_node(tree, "Lava Blast"),
             Skill::Blast,
@@ -1929,12 +2062,13 @@ mod tests {
     }
 
     #[test]
-    fn mercenary_tree_grants_critical_strikes_instead_of_blade_dance() {
+    fn mercenary_tree_grants_blade_dance_and_critical_strikes() {
         let tree = tree_for(Class::Mercenary).unwrap();
 
+        assert_grants_skill(named_node(tree, "Blade Dance"), Skill::BladeDance);
         assert!(
-            tree.nodes.iter().all(|node| node.name != "Blade Dance"),
-            "Blade Dance should no longer be a mercenary talent"
+            tree.nodes.iter().all(|node| node.name != "Disarm"),
+            "Disarm moved to the Seyan'Du tree"
         );
         assert_critical_strike(named_node(tree, "Critical Strikes"), 5, 250);
         assert_replaces_skill(

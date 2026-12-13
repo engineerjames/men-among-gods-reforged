@@ -1,3 +1,4 @@
+pub use mag_core::quests::CompletionSnapshot;
 use mag_core::{
     circular_buffer::CircularBuffer,
     constants::{MAX_SPEEDTAB_INDEX, TICKS},
@@ -68,35 +69,6 @@ pub struct PlayerState {
 struct LookNameEntry {
     id: u16,
     name: String,
-}
-
-/// Latest server snapshot of Journal completion-tracking state.
-///
-/// Mirrors the fields of `ServerCommandData::SetCompletionData` verbatim; see
-/// `core::server_commands::ServerCommandType::SetCompletionData` for the wire
-/// layout and field semantics.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct CompletionSnapshot {
-    /// Highest labyrinth stage solved (`Character.data[20]` server-side).
-    pub labyrinth_progress: u8,
-    /// Number of times this character has personally solved the pentagram quest.
-    pub pentagram_solves: u32,
-    /// First-kill bits for monster classes 0-127, one bit per class id.
-    pub first_kill_bits: [u32; 4],
-    /// Explorer-point ("poles") visited bits.
-    pub explorer_point_bits: [u32; 4],
-    /// Hand-authored quest-completion bitset (bit index = `QuestDef::id`).
-    pub quest_completion_bits: u32,
-    /// Quests whose NPC has given the player the quest request.
-    pub quest_started_bits: u32,
-    /// Quests whose required item the player has picked up (sticky).
-    pub quest_item_obtained_bits: u32,
-    /// Zoetje tutorial step, or `TUTORIAL_STEP_LEFT` once the starting area
-    /// has been left.
-    pub tutorial_step: u8,
-    /// Quest ingredients picked up while their quest was started (bit index
-    /// = server `QuestSubItem::bit`).
-    pub quest_subitem_bits: u32,
 }
 
 impl Default for PlayerState {

@@ -1,5 +1,6 @@
 use core::constants::{
-    CharacterFlags, ItemFlags, MAX_SPEEDTAB_SPEED_INDEX, MAXCHARS, MIN_SPEEDTAB_INDEX,
+    CharacterFlags, ItemFlags, MAX_SPEEDTAB_SPEED_INDEX, MAXCHARS, MIN_SPEEDTAB_INDEX, PL_WEAPON,
+    WN_LHAND,
 };
 use core::ranks;
 use core::talent_trees::{
@@ -142,6 +143,7 @@ impl GameState {
         let mut skill_bonus = [0i32; skills::MAX_SKILLS];
         let mut armor = 0i32;
         let mut weapon = 0i32;
+        let mut off_hand_weapon = 0i32;
         let mut gethit = 0i32;
         let mut light = 0i32;
         let mut sublight = 0i32;
@@ -209,12 +211,16 @@ impl GameState {
             }
 
             // Add physical bonuses (always apply)
+            let item_weapon = i32::from(item.weapon[usize::from(item.active != 0)]);
+            if n == WN_LHAND && item.placement & PL_WEAPON != 0 {
+                // A talent-granted off-hand weapon stacks with the main hand.
+                off_hand_weapon = item_weapon.max(0);
+            } else if item_weapon > weapon {
+                weapon = item_weapon;
+            }
             if item.active != 0 {
                 armor += i32::from(item.armor[1]);
                 gethit += i32::from(item.gethit_dam[1]);
-                if i32::from(item.weapon[1]) > weapon {
-                    weapon = i32::from(item.weapon[1]);
-                }
                 if i32::from(item.light[1]) > light {
                     light = i32::from(item.light[1]);
                 } else if item.light[1] < 0 {
@@ -223,9 +229,6 @@ impl GameState {
             } else {
                 armor += i32::from(item.armor[0]);
                 gethit += i32::from(item.gethit_dam[0]);
-                if i32::from(item.weapon[0]) > weapon {
-                    weapon = i32::from(item.weapon[0]);
-                }
                 if i32::from(item.light[0]) > light {
                     light = i32::from(item.light[0]);
                 } else if item.light[0] < 0 {
@@ -236,7 +239,7 @@ impl GameState {
 
         // Add permanent bonuses
         armor += i32::from(self.characters[cn].armor_bonus);
-        weapon += i32::from(self.characters[cn].weapon_bonus);
+        weapon += off_hand_weapon + i32::from(self.characters[cn].weapon_bonus);
         gethit += i32::from(self.characters[cn].gethit_bonus);
         light += i32::from(self.characters[cn].light_bonus);
 
@@ -918,13 +921,12 @@ impl GameState {
                 // Magic Shield spell - update armor based on remaining duration
                 if item_temp == skills::SK_MSHIELD as u16 {
                     let old_armor = self.items[spell_item as usize].armor[1];
-                    let new_armor = active / 1024 + 1;
-                    let new_power = active / 256;
+                    let (new_armor, new_power) = driver::skill::mshield_strength(active);
 
-                    self.items[spell_item as usize].armor[1] = new_armor as i8;
+                    self.items[spell_item as usize].armor[1] = new_armor;
                     self.items[spell_item as usize].power = new_power;
 
-                    if old_armor != new_armor as i8 {
+                    if old_armor != new_armor {
                         self.characters[cn].set_do_update_flags();
                     }
                 }
@@ -1103,7 +1105,7 @@ impl GameState {
             let is_immortal = self.characters[cn].flags & CharacterFlags::Immortal.bits() != 0;
 
             if is_player && !is_immortal {
-                self.characters[cn].a_hp -= 250 + gothp;
+                self.characters[cn].a_hp -= scale(250) + gothp;
 
                 let is_dead = self.characters[cn].a_hp < 500;
                 if is_dead {
@@ -1597,8 +1599,11 @@ impl GameState {
 
             if item_temp == skills::SK_MSHIELD as u16 {
                 let active = item_active as i32;
-                let mut tmp = active / 1024 + 1;
-                tmp = (dam + tmp - i32::from(co_armor)) * 5;
+                let (shield_armor, _) = driver::skill::mshield_strength(item_active);
+                // Each point of damage drains 5 legacy (18 TPS) ticks of shield.
+                let tmp = core::constants::scale_legacy_ticks(
+                    (dam + i32::from(shield_armor) - i32::from(co_armor)) * 5,
+                );
 
                 if tmp > 0 {
                     if tmp >= active {
@@ -1622,8 +1627,8 @@ impl GameState {
                 } else {
                     if in_idx < self.items.len() {
                         self.items[in_idx].active = new_active as u32;
-                        self.items[in_idx].armor[1] = (self.items[in_idx].active / 1024 + 1) as i8;
-                        self.items[in_idx].power = self.items[in_idx].active / 256;
+                        (self.items[in_idx].armor[1], self.items[in_idx].power) =
+                            driver::skill::mshield_strength(new_active as u32);
                     }
                     self.do_update_char(co);
                 }
@@ -2098,6 +2103,36 @@ mod tests {
         gs.items[item_idx].temp = skills::SK_REVENANT_CONDUIT2 as u16;
         gs.items[item_idx].power = boost_percent;
         gs.characters[owner].spell[0] = item_idx as u32;
+    }
+
+    #[test]
+    fn off_hand_weapon_adds_weapon_value_and_modifiers() {
+        use core::constants::{PL_SHIELD, PL_WEAPON, WN_LHAND, WN_RHAND};
+
+        with_test_gs(|gs| {
+            let (cn, _nr) = add_test_player(gs);
+            seed_weapon_skill_baseline(gs, cn);
+            for (idx, slot, placement, value) in
+                [(20, WN_RHAND, PL_WEAPON, 10), (21, WN_LHAND, PL_WEAPON, 6)]
+            {
+                gs.items[idx].used = USE_ACTIVE;
+                gs.items[idx].placement = placement;
+                gs.items[idx].weapon[0] = value;
+                gs.characters[cn].worn[slot] = idx as u32;
+            }
+            gs.really_update_char(cn);
+            assert_eq!(gs.characters[cn].weapon, 16, "off-hand weapon stacks");
+
+            let skill_before = weapon_skill_total(gs, cn);
+            gs.items[21].skill[skills::SK_WEAPON][0] = 4;
+            gs.really_update_char(cn);
+            assert_eq!(weapon_skill_total(gs, cn), skill_before + 4);
+
+            // A shield keeps the legacy max-of-slots weapon behaviour.
+            gs.items[21].placement = PL_SHIELD;
+            gs.really_update_char(cn);
+            assert_eq!(gs.characters[cn].weapon, 10);
+        });
     }
 
     #[test]

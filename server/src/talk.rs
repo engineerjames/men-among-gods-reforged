@@ -1,7 +1,6 @@
 use core::constants::{CT_COMPANION, NT_GOTMISS, SERVER_MAPX, SERVER_MAPY, TICKS};
 use core::ranks::Rank;
 use core::string_operations::c_string_to_str;
-use core::traits;
 
 use crate::game_state::GameState;
 use core::types::Character;
@@ -3580,28 +3579,19 @@ pub fn answer_shop(gs: &mut GameState, cn: usize, co: usize) {
 
 /// Port of `answer_greeting(int cn, int co)` from `talk.cpp`
 ///
-/// Makes the NPC greet the player using its configured greeting text.
+/// Dispatch quest greetings first, falling back to ordinary NPC template text.
 /// - Replaces `%s` with the player's name
-/// - Handles special cases (e.g., Purple One cultist greeting allies)
 ///
 /// # Arguments
 /// * `cn` - NPC character
 /// * `co` - Player character being greeted
 pub fn answer_greeting(gs: &mut GameState, cn: usize, co: usize) {
-    let ch_cn = gs.characters[cn];
-    let ch_co = gs.characters[co];
-    let greeting_text = c_string_to_str(&ch_cn.text[2]);
-
-    if !greeting_text.is_empty() && !greeting_text.starts_with('#') {
-        // Special case for Purple One cultist (temp 180)
-        if ch_cn.temp == 180 && (ch_co.kindred & (traits::KIN_PURPLE as i32)) != 0 {
-            gs.do_sayx(cn, &format!("Greetings, {}!", ch_co.get_name()));
-            return;
-        }
-
-        let formatted = greeting_text.replace("%s", ch_co.get_name());
-        gs.do_sayx(cn, &formatted);
-        crate::quest_completion::record_quest_started(gs, cn, co);
+    if crate::dialogue::interact(gs, cn, co, crate::dialogue::Event::Greeting) {
+        return;
+    }
+    if !c_string_to_str(&gs.characters[cn].text[2]).starts_with('#') {
+        let name = gs.characters[co].get_name().to_owned();
+        crate::driver::npc_saytext_n(gs, cn, 2, Some(&name));
     }
 }
 

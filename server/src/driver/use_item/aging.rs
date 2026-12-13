@@ -1,7 +1,8 @@
 use crate::game_state::GameState;
 use crate::helpers::{self};
 use core::constants::{
-    CharacterFlags, ItemFlags, SERVER_MAPX, SERVER_MAPY, TICKS, USE_EMPTY, WN_LHAND, WN_RHAND,
+    CharacterFlags, ItemFlags, LEGACY_TICKS, SERVER_MAPX, SERVER_MAPY, TICKS, USE_EMPTY, WN_LHAND,
+    WN_RHAND,
 };
 use core::string_operations::c_string_to_str;
 use core::types::FontColor;
@@ -443,6 +444,12 @@ pub fn char_item_expire(gs: &mut GameState, cn: usize) {
         return;
     }
 
+    // `max_age` values are legacy 18 TPS tick counts, so carried items only age
+    // on LEGACY_TICKS out of every TICKS server ticks to keep their real lifetime.
+    if gs.globals.ticker.rem_euclid(TICKS) * LEGACY_TICKS % TICKS >= LEGACY_TICKS {
+        return;
+    }
+
     let mut must_update = false;
 
     let current_ice_cloak_clock = gs.ice_cloak_clock;
@@ -751,6 +758,26 @@ mod tests {
             assert_eq!(gs.ice_cloak_clock, 0);
             assert_eq!(gs.items[item_idx].current_age[0], 0);
             assert_eq!(gs.characters[cn].item[0], item_idx as u32);
+        });
+    }
+
+    #[test]
+    fn char_item_expire_ages_items_at_legacy_rate() {
+        with_test_gs(|gs| {
+            let (cn, _nr) = add_test_player(gs);
+            let item_idx = 1;
+            gs.items[item_idx] = core::types::Item::default();
+            gs.items[item_idx].used = USE_ACTIVE;
+            gs.items[item_idx].flags = ItemFlags::IF_ALWAYSEXP1.bits();
+            gs.items[item_idx].max_age[0] = 1_000_000;
+            gs.characters[cn].item[0] = item_idx as u32;
+
+            for ticker in 0..TICKS {
+                gs.globals.ticker = ticker;
+                char_item_expire(gs, cn);
+            }
+
+            assert_eq!(gs.items[item_idx].current_age[0], LEGACY_TICKS as u32);
         });
     }
 

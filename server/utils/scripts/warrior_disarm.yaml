@@ -1,0 +1,6 @@
+# template-search --ops file; run via warrior_disarm.sh.
+# Warrior templates natively know Disarm, so Mercenaries learn it when they arch
+# (minor_racechange stamps native template skills). Row is BASE/MAX/DIFFICULTY.
+- chars: true
+  ids: 547,552   # Warrior-Mercenary Template M / F
+  set-skill: [disarm=1/105/3]
