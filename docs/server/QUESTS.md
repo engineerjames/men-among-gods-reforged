@@ -79,18 +79,22 @@ Zoetje's practice kill callback. A gate controls speech, not item eligibility.
 Journal speakers define `introduction`, `reminder`, `ready_to_complete`,
 `completion`, `completed` and `wrong_item`. Dual trainers also define
 `seyan_first_lesson`, played instead of `completion` when a Seyan'Du learns
-the first of the two skills; it should invite them back for the second. The sequence named `reminder` is for a return visit or
+the first of the two skills; it should invite them back for the second.
+They also define `alternate_completion`, played instead of `completion` when
+teaching the alternate skill (Immunity, Surround Hit) to a Templar or a
+returning Seyan'Du. The sequence named `reminder` is for a return visit or
 explicit greeting, distinct from a waiting line's timed reminder. Untracked
 speakers need only `introduction`. Use `{player}` and `{npc}`; trainers also
 have `{skill}`. Zoetje uses `{name}` and `{weapon}` with her own class mapping.
 
 Each player/speaker pair advances independently. Sight greetings, sight
-hand-ins and deliberate looks need the player within 3.5 tiles
+hand-ins and deliberate looks need the player within 2.5 tiles
 (`TALK_RANGE`); a spoken greeting is heard up to 6 tiles away on each axis.
-A conversation lasts until the player leaves that 6-tile hearing square or
-logs out, so it finishes even when started from afar, and walking along the
-3.5-tile edge does not restart it. Leaving drops the transient conversation,
-not journal progress; the next approach starts a new encounter.
+A conversation lasts until the player leaves the 4-tile `HEARING_RADIUS`
+square or logs out, so walking along the 2.5-tile edge does not restart it.
+A greeting spoken from 5–6 tiles away is cut off after its first line.
+Leaving drops the transient conversation, not journal progress; the next
+approach starts a new encounter.
 Quest speech is private. Long lines split at natural boundaries or at most
 200 characters per message after substitution. Use separate lines for pacing.
 
@@ -114,6 +118,7 @@ The file is a list. Each `-` item binds one speaker:
 | `completed` | `quest` only | Greeting after the quest is finished. |
 | `wrong_item` | `quest` only | Player offers the wrong item. |
 | `seyan_first_lesson` | dual trainers only | Seyan'Du's first lesson from a Stun/Curse trainer (Ingrid, Gordon); required there, rejected elsewhere. |
+| `alternate_completion` | dual trainers only | `completion` when the trainer teaches Immunity or Surround Hit instead; required there, rejected elsewhere. |
 
 `npc` entries may also use the `quest`-only events, but need only
 `introduction`. Each speaker may appear once, and every journal quest with a
@@ -158,8 +163,6 @@ trainers share their generic responses this way:
 - quest: 2 # Sirjan
   ready_to_complete: &ready
     - text: "That's just what I need, {player}. Hand it over and we can start your lesson."
-  completion: &lesson
-    - text: "Thank you, {player}. That's just what I needed. Now I'll teach you {skill}."
   completed: &trained
     - text: "Welcome back, {player}. I've already taught you all I know about {skill}."
   wrong_item: &wrong
@@ -167,7 +170,6 @@ trainers share their generic responses this way:
 
 - quest: 3 # Inga
   ready_to_complete: *ready
-  completion: *lesson
   completed: *trained
   wrong_item: *wrong
 ```
@@ -175,10 +177,12 @@ trainers share their generic responses this way:
 | Anchor | Defined on | Reused for |
 | --- | --- | --- |
 | `&ready` | Sirjan `ready_to_complete` | Every later trainer's `ready_to_complete` |
-| `&lesson` | Sirjan `completion` | Every later trainer's `completion` |
 | `&trained` | Sirjan `completed` | Every later trainer's `completed` |
 | `&wrong` | Sirjan `wrong_item` | Every later trainer's `wrong_item` |
 | `&tower` | NPC 1067 `introduction` | Tower greeters 1068–1071 |
+
+Each trainer writes its own `introduction` and `completion`; only the generic
+responses above are shared.
 
 - An alias copies the **whole list**, including delays, gates and reminders.
 - Placeholders are resolved per speaker, so a shared `{skill}` names each

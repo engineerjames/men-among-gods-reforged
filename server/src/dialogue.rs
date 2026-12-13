@@ -10,13 +10,13 @@ use serde::Deserialize;
 use std::{collections::HashMap, sync::LazyLock};
 
 /// Euclidean tiles within which sight greetings, sight hand-ins and deliberate looks apply.
-pub(crate) const TALK_RANGE: f32 = 2.5;
+pub(crate) const TALK_RANGE: f32 = 3.5;
 
 /// Chebyshev radius in which NPCs hear speech (the first 169 `do_sayx` spiral cells).
 ///
 /// Conversations last while the listener stays inside it, so a greeting heard from
 /// afar plays to the end, and walking along the talk-range edge does not re-greet.
-const HEARING_RADIUS: i16 = 4;
+const HEARING_RADIUS: i16 = 6;
 
 /// Reports whether `listener` is still close enough to hear `speaker`.
 ///
@@ -178,6 +178,9 @@ struct Script {
     /// A Seyan'Du's first lesson from a dual trainer; it should announce the second.
     #[serde(default)]
     seyan_first_lesson: Vec<Line>,
+    /// Dual trainer's `completion` when teaching the alternate skill (Immunity, Surround Hit).
+    #[serde(default)]
+    alternate_completion: Vec<Line>,
 }
 
 type Scripts = HashMap<u16, Script>;
@@ -226,9 +229,11 @@ fn parse(source: &str) -> Result<Scripts, String> {
             &["player", "npc", "skill"]
         };
         let dual_trainer = matches!(skill, skills::SK_STUN | skills::SK_CURSE);
-        if dual_trainer == script.seyan_first_lesson.is_empty() {
+        if dual_trainer == script.seyan_first_lesson.is_empty()
+            || dual_trainer == script.alternate_completion.is_empty()
+        {
             return Err(format!(
-                "NPC {npc}: seyan_first_lesson required only for dual trainers"
+                "NPC {npc}: seyan_first_lesson and alternate_completion required only for dual trainers"
             ));
         }
         for (event, lines) in [
@@ -239,8 +244,12 @@ fn parse(source: &str) -> Result<Scripts, String> {
             ("completed", &script.completed),
             ("wrong_item", &script.wrong_item),
             ("seyan_first_lesson", &script.seyan_first_lesson),
+            ("alternate_completion", &script.alternate_completion),
         ] {
-            if script.quest.is_some() && event != "seyan_first_lesson" && lines.is_empty() {
+            if script.quest.is_some()
+                && !matches!(event, "seyan_first_lesson" | "alternate_completion")
+                && lines.is_empty()
+            {
                 return Err(format!("NPC {npc}: missing or empty {event}"));
             }
             for line in lines {
@@ -480,6 +489,11 @@ pub(crate) fn interact(gs: &mut GameState, npc: usize, player: usize, event: Eve
         {
             &script.seyan_first_lesson[..]
         }
+        Event::Accepted(skills::SK_IMMUN | skills::SK_SURROUND)
+            if !script.alternate_completion.is_empty() =>
+        {
+            &script.alternate_completion[..]
+        }
         Event::Accepted(_) => &script.completion[..],
         Event::WrongItem => &script.wrong_item,
         Event::Sight | Event::Greeting => {
@@ -582,7 +596,10 @@ mod tests {
             ("quest: 1 ", "quest: 0 "),
             ("reminder:", "remidner:"),
             ("{player}", "{playername}"),
-            ("delay_seconds: 5", "delay_seconds: 0"),
+            (
+                "reminder:\n    - text:",
+                "reminder:\n    - delay_seconds: 0\n      text:",
+            ),
         ] {
             assert!(parse(&source.replacen(from, to, 1)).is_err(), "{to}");
         }
@@ -608,13 +625,13 @@ mod tests {
     }
 
     #[test]
-    fn jamil_paces_each_player_independently_and_remembers_the_offer() {
+    fn inga_paces_each_player_independently_and_remembers_the_offer() {
         with_test_gs(|gs| {
             let (player, nr) = add_test_player(gs);
             attach_test_socket(gs, nr);
             gs.characters[2].used = USE_ACTIVE;
-            gs.characters[2].temp = 25;
-            write_ascii_into_fixed(&mut gs.characters[2].name, "Jamil");
+            gs.characters[2].temp = 50;
+            write_ascii_into_fixed(&mut gs.characters[2].name, "Inga");
             gs.characters[3] = gs.characters[player];
             gs.characters[3].player = 0;
             for id in 1..=3 {
@@ -625,30 +642,30 @@ mod tests {
             }
             crate::talk::answer_greeting(gs, 2, player);
             let first = logged_text(gs, nr);
-            assert!(first.contains("Greetings, Tester!"));
-            assert!(first.contains("thing I have left of him."));
-            assert!(!first.contains("Thieves House"));
+            assert!(first.contains("big as a man's fist"));
+            assert!(first.contains("safety in an instant."));
+            assert!(!first.contains("catacombs"));
             gs.players[nr].tptr = 0;
-            gs.globals.ticker += 5 * TICKS - 1;
+            gs.globals.ticker += 6 * TICKS - 1;
             crate::driver::npc_see(gs, 2, player);
             crate::driver::npc_see(gs, 2, 3);
             tick(gs);
             assert!(logged_text(gs, nr).is_empty());
             gs.globals.ticker += 1;
             tick(gs);
-            assert!(logged_text(gs, nr).contains("Thieves House"));
+            assert!(logged_text(gs, nr).contains("catacombs"));
             assert_eq!(gs.conversations[&(3, 2)].next, 1);
             gs.characters[player].x += HEARING_RADIUS + 2;
             tick(gs);
             assert!(!gs.conversations.contains_key(&(player, 2)));
             gs.characters[player].x -= HEARING_RADIUS + 2;
-            gs.characters[player].future3[quest_completion::QUEST_ITEM_OBTAINED_IDX] |= 2;
+            gs.characters[player].future3[quest_completion::QUEST_ITEM_OBTAINED_IDX] |= 1 << 3;
             interact(gs, 2, player, Event::Sight);
-            assert!(logged_text(gs, nr).contains("Have you found my amulet yet"));
-            gs.items[20].temp = 105;
+            assert!(logged_text(gs, nr).contains("still waiting for that ruby"));
+            gs.items[20].temp = core::constants::IT_RUBY as u16;
             gs.characters[player].citem = 20;
             crate::talk::answer_greeting(gs, 2, player);
-            assert!(logged_text(gs, nr).contains("I'd know that amulet"));
+            assert!(logged_text(gs, nr).contains("That's just what I need"));
         });
     }
 
@@ -658,23 +675,43 @@ mod tests {
             let (player, nr) = add_test_player(gs);
             attach_test_socket(gs, nr);
             gs.characters[2].used = USE_ACTIVE;
-            gs.characters[2].temp = 25;
+            gs.characters[2].temp = 50; // Inga
             (gs.characters[2].x, gs.characters[2].y) = (400, 400);
             (gs.characters[player].x, gs.characters[player].y) = (400 + HEARING_RADIUS - 1, 400);
 
             crate::talk::answer_greeting(gs, 2, player);
             gs.players[nr].tptr = 0;
-            gs.globals.ticker += 5 * TICKS;
+            gs.globals.ticker += 6 * TICKS;
             tick(gs);
-            assert!(logged_text(gs, nr).contains("Search the Thieves House"));
+            assert!(logged_text(gs, nr).contains("catacombs"));
 
             gs.players[nr].tptr = 0;
-            for x in [403, 405, 403] {
+            // Cross the talk-range edge without leaving the hearing square.
+            let (inside, outside) = (400 + TALK_RANGE as i16, 400 + HEARING_RADIUS);
+            for x in [inside, outside, inside] {
                 gs.characters[player].x = x;
                 tick(gs);
                 interact(gs, 2, player, Event::Sight);
             }
             assert!(logged_text(gs, nr).is_empty());
+        });
+    }
+
+    #[test]
+    fn dual_trainer_completion_depends_on_the_taught_skill() {
+        with_test_gs(|gs| {
+            let (player, nr) = add_test_player(gs);
+            attach_test_socket(gs, nr);
+            gs.characters[2].used = USE_ACTIVE;
+            gs.characters[2].temp = 90; // Ingrid
+            for (skill, expected) in [
+                (skills::SK_STUN, "complete revitalization"),
+                (skills::SK_IMMUN, "grants immunity at a cost"),
+            ] {
+                gs.players[nr].tptr = 0;
+                interact(gs, 2, player, Event::Accepted(skill));
+                assert!(logged_text(gs, nr).contains(expected), "{expected}");
+            }
         });
     }
 
