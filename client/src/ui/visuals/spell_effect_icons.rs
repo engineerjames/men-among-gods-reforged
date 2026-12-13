@@ -475,9 +475,18 @@ impl SpellEffectIcons {
             let Some(meta) = spell_meta(nr, sprite) else {
                 continue;
             };
-            let fill = (f32::from(active[i]) / 16.0).clamp(0.0, 1.0);
-            self.update_duration_tracker(i, sprite, fill, now);
-            active_slots.push(i);
+            // Auras are re-applied every pulse, so their countdown is noise:
+            // show them as simply on (full icon) until they drop off.
+            let is_aura = skills::is_aura(nr as usize);
+            let fill = if is_aura {
+                1.0
+            } else {
+                (f32::from(active[i]) / 16.0).clamp(0.0, 1.0)
+            };
+            if !is_aura {
+                self.update_duration_tracker(i, sprite, fill, now);
+                active_slots.push(i);
+            }
             let entry = SpellSlotEntry {
                 slot_index: i,
                 fill,
@@ -839,6 +848,16 @@ mod tests {
         let (spell, active, spell_type) = make_spell_state(0, 1, 8, skills::SK_PROTECT as i16);
         icons.sync(&spell, &active, &spell_type, &[0; 20]);
         assert!((icons.positives[0].fill - 0.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn auras_render_full_without_countdown() {
+        let mut icons = SpellEffectIcons::new(100, 700, 400, 500);
+        let (spell, active, spell_type) =
+            make_spell_state(0, 1, 5, skills::SK_AURA_WAR_BANNER as i16);
+        icons.sync(&spell, &active, &spell_type, &[0; 20]);
+        assert_eq!(icons.positives[0].fill, 1.0);
+        assert!(icons.duration_trackers.is_empty());
     }
 
     #[test]

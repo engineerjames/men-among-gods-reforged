@@ -173,6 +173,22 @@ pub const fn is_hostile_skill(skill: usize) -> bool {
     )
 }
 
+/// Returns whether `skill` is a toggled aura that the server re-applies every pulse.
+///
+/// Aura spell items share their skill number as the item temp, so this also
+/// identifies active aura effects on a character.
+///
+/// # Arguments
+///
+/// * `skill` - Skill index (or spell item temp) to inspect.
+///
+/// # Returns
+///
+/// * `true` for pulsed auras, `false` otherwise.
+pub const fn is_aura(skill: usize) -> bool {
+    matches!(skill, SK_AURA_CURSE | SK_AURA_WAR_BANNER)
+}
+
 #[repr(usize)]
 pub enum SkillIndex {
     /// The base value of the skill, before any modifiers.
