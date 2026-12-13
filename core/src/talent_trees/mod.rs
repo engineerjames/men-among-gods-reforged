@@ -2043,7 +2043,7 @@ mod tests {
         assert_grants_skill(named_node(tree, "War Banner"), Skill::AuraWarBanner);
         assert_movement_speed_percent(named_node(tree, "Windstep"), 15);
         assert_grants_skill(named_node(tree, "Soul Reflection"), Skill::SoulReflection);
-        assert_grants_skill(named_node(tree, "Blade Dance"), Skill::BladeDance);
+        assert_grants_skill(named_node(tree, "Disarm"), Skill::Disarm);
         assert_attribute_percent_multi(
             named_node(tree, "Warrior's Discipline"),
             &[Attribute::Strength, Attribute::Agility],
@@ -2062,12 +2062,13 @@ mod tests {
     }
 
     #[test]
-    fn mercenary_tree_grants_critical_strikes_instead_of_blade_dance() {
+    fn mercenary_tree_grants_blade_dance_and_critical_strikes() {
         let tree = tree_for(Class::Mercenary).unwrap();
 
+        assert_grants_skill(named_node(tree, "Blade Dance"), Skill::BladeDance);
         assert!(
-            tree.nodes.iter().all(|node| node.name != "Blade Dance"),
-            "Blade Dance should no longer be a mercenary talent"
+            tree.nodes.iter().all(|node| node.name != "Disarm"),
+            "Disarm moved to the Seyan'Du tree"
         );
         assert_critical_strike(named_node(tree, "Critical Strikes"), 5, 250);
         assert_replaces_skill(

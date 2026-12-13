@@ -144,6 +144,11 @@ struct Cli {
     #[arg(long = "cap-skill")]
     cap_skill: Vec<String>,
 
+    /// Edit: set a skill row to `NAME=BASE/MAX/DIFFICULTY` (e.g. `disarm=1/105/3`; repeatable).
+    /// Name is a skill name/prefix or index. Grants the skill natively to the template.
+    #[arg(long = "set-skill")]
+    set_skill: Vec<String>,
+
     /// Edit: set the base weapon value (`weapon[0]`) on the item templates picked by `--ids`.
     #[arg(long, value_parser = clap::value_parser!(i8).range(0..))]
     set_wv: Option<i8>,
@@ -323,13 +328,45 @@ fn parse_cap(raw: &str, is_skill: bool) -> Option<(usize, u16)> {
     let (name, value) = raw.split_once('=')?;
     let cap = value.trim().parse::<u16>().ok()?;
     let idx = if is_skill {
-        usize::try_from(mag_core::skills::skill_lookup(name))
-            .ok()
-            .filter(|&i| i < mag_core::skills::MAX_SKILLS)?
+        parse_skill(name)?
     } else {
         parse_attrib(name)?
     };
     Some((idx, cap))
+}
+
+/// Resolve a skill name/prefix or index to its skill slot.
+///
+/// # Arguments
+///
+/// * `name` - Skill name, prefix, or numeric index.
+///
+/// # Returns
+///
+/// * `Some(index)` into `skill`, or `None` for an unknown skill.
+fn parse_skill(name: &str) -> Option<usize> {
+    usize::try_from(mag_core::skills::skill_lookup(name))
+        .ok()
+        .filter(|&i| i < mag_core::skills::MAX_SKILLS)
+}
+
+/// Parse a `NAME=BASE/MAX/DIFFICULTY` skill row.
+///
+/// # Arguments
+///
+/// * `raw` - The user-supplied token, e.g. `disarm=1/105/3`.
+///
+/// # Returns
+///
+/// * `Some((index, [base, max, difficulty]))` when every part parses.
+fn parse_skill_row(raw: &str) -> Option<(usize, [u16; 3])> {
+    let (name, value) = raw.split_once('=')?;
+    let mut parts = value.split('/').map(|v| v.trim().parse::<u16>().ok());
+    let row = [parts.next()??, parts.next()??, parts.next()??];
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((parse_skill(name)?, row))
 }
 
 /// Resolve an attribute short name to its index.
@@ -519,7 +556,8 @@ fn run(cli: &Cli, snapshot: &mut WorldSnapshot) -> Option<usize> {
         || cli.set_weapon_bonus.is_some()
         || cli.set_rank.is_some()
         || !cli.cap_attrib.is_empty()
-        || !cli.cap_skill.is_empty();
+        || !cli.cap_skill.is_empty()
+        || !cli.set_skill.is_empty();
     // Refuse to edit every template by accident.
     if editing && (!cli.chars || (cli.ids.is_empty() && needle.is_none())) {
         eprintln!("edits require --chars and a selector (--ids or --name)");
@@ -584,6 +622,16 @@ fn run(cli: &Cli, snapshot: &mut WorldSnapshot) -> Option<usize> {
     };
     let attrib_caps = parse_caps(&cli.cap_attrib, false);
     let skill_caps = parse_caps(&cli.cap_skill, true);
+    let skill_rows: Vec<(usize, [u16; 3])> = cli
+        .set_skill
+        .iter()
+        .map(|raw| {
+            parse_skill_row(raw).unwrap_or_else(|| {
+                eprintln!("bad --set-skill (expected NAME=BASE/MAX/DIFFICULTY): {raw}");
+                std::process::exit(2);
+            })
+        })
+        .collect();
 
     if cli.quest_items {
         let mut wanted: Vec<(usize, String)> = Vec::new();
@@ -725,6 +773,16 @@ fn run(cli: &Cli, snapshot: &mut WorldSnapshot) -> Option<usize> {
                 if ch.skill[idx][0] > cap {
                     changes.push(format!("skill[{idx}] {} -> {cap}", ch.skill[idx][0]));
                     ch.skill[idx][0] = cap;
+                }
+            }
+            for &(idx, [base, max, diff]) in &skill_rows {
+                let row = &mut ch.skill[idx];
+                if (row[0], row[2], row[3]) != (base, max, diff) {
+                    changes.push(format!(
+                        "skill[{idx}] {}/{}/{} -> {base}/{max}/{diff}",
+                        row[0], row[2], row[3]
+                    ));
+                    (row[0], row[2], row[3]) = (base, max, diff);
                 }
             }
             if !changes.is_empty() {
@@ -898,6 +956,12 @@ mod tests {
             Some((mag_core::skills::SK_WEAPON, 90))
         );
         assert_eq!(parse_cap("bogus=1", false), None);
+        assert_eq!(
+            parse_skill_row("disarm=1/105/3"),
+            Some((mag_core::skills::SK_DISARM, [1, 105, 3]))
+        );
+        assert_eq!(parse_skill_row("disarm=1/105"), None);
+        assert_eq!(parse_skill_row("disarm=1/105/3/4"), None);
         assert_eq!(parse_cap("stren", false), None);
     }
 

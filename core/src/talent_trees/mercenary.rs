@@ -56,7 +56,7 @@ const DAMAGE_BOOST_1: TalentRef = TalentRef {
 };
 
 // Layer 5
-const DISARM: TalentRef = TalentRef {
+const BLADE_DANCE: TalentRef = TalentRef {
     layer: 5,
     mask: 0b0000_0010,
 };
@@ -259,13 +259,13 @@ pub static MERCENARY_TREE: TalentTree = TalentTree {
             },
         },
         TalentNode {
-            slot: DISARM,
-            name: "Disarm",
-            description: "Chance on hit to disarm your opponent.",
+            slot: BLADE_DANCE,
+            name: "Blade Dance",
+            description: "Surround Hit secondary strikes deal amplified damage.",
             cost: 1,
             prereqs: &[ATTACK_SPEED_BOOST_1],
             effect: TalentEffect::GrantSkill {
-                skill: Skill::Disarm,
+                skill: Skill::BladeDance,
                 profile: TalentSkillProfile::DEFAULT_MERC,
             },
         },
@@ -285,7 +285,7 @@ pub static MERCENARY_TREE: TalentTree = TalentTree {
             name: "Attack Speed Boost II",
             description: "Further increase your attack speed by 5%.",
             cost: 1,
-            prereqs: &[DISARM],
+            prereqs: &[BLADE_DANCE],
             effect: TalentEffect::AttackSpeedPercent { percent: 15 },
         },
         TalentNode {
