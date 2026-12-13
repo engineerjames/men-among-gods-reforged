@@ -133,7 +133,8 @@ fn dispatch_immediate_effect(
         | TalentEffect::SpellPenetrationPercent { .. }
         | TalentEffect::CriticalStrike { .. }
         | TalentEffect::MovementSpeedPercent { .. }
-        | TalentEffect::AttackSpeedPercent { .. } => Ok(()),
+        | TalentEffect::AttackSpeedPercent { .. }
+        | TalentEffect::OffHandWeapons { .. } => Ok(()),
     }
 }
 
@@ -251,8 +252,11 @@ pub fn apply_template_skills(
         if ownership.is_granted(n) {
             let profile = ownership.profile_for(n).unwrap_or_default();
 
-            if character.skill[n][base_idx] < profile.base {
-                character.skill[n][base_idx] = profile.base;
+            // A template that natively knows the skill (e.g. Warrior's
+            // Surround Hit) may start it higher than the talent does.
+            let floor = profile.base.max(template_row[base_idx]);
+            if character.skill[n][base_idx] < floor {
+                character.skill[n][base_idx] = floor;
             }
             if template_row[preset_idx] != 0 {
                 character.skill[n][preset_idx] = template_row[preset_idx];
@@ -315,6 +319,8 @@ pub fn apply_template_skills(
 /// * The packed talent bits are cleared and the spent talent points refunded
 ///   via [`core::talent_trees::reset_talent_points`].
 /// * Runtime proc bookkeeping (`talent_primary_hit_counts`) is cleared.
+/// * A weapon worn off-hand only via a talent (see
+///   [`TalentEffect::OffHandWeapons`]) is moved back to the inventory.
 /// * Every active spell is stripped (see [`GameState::remove_spells`]) so no
 ///   buff/debuff computed from the old talent build survives the reset.
 ///
@@ -338,6 +344,24 @@ pub fn reset_talents(gs: &mut GameState, cn: usize) {
     }
 
     reset_talent_points(&mut gs.characters[cn].future1);
+
+    // A weapon held off-hand only via a talent must come off with the talent.
+    let off_hand = gs.characters[cn].worn[core::constants::WN_LHAND] as usize;
+    if off_hand != 0
+        && !crate::state::player_actions::off_hand_accepts(&gs.characters[cn], &gs.items[off_hand])
+    {
+        let ch = &mut gs.characters[cn];
+        // TODO: with a full inventory and a busy cursor the weapon stays
+        // equipped until moved by hand; it just can't be re-equipped off-hand.
+        let free = ch.item.iter().position(|&it| it == 0);
+        if let Some(slot) = free {
+            ch.item[slot] = off_hand as u32;
+            ch.worn[core::constants::WN_LHAND] = 0;
+        } else if ch.citem == 0 {
+            ch.citem = off_hand as u32;
+            ch.worn[core::constants::WN_LHAND] = 0;
+        }
+    }
 
     if let Some(count) = gs.talent_primary_hit_counts.get_mut(cn) {
         *count = 0;
@@ -428,7 +452,8 @@ fn dispatch_undo_effect(cn: usize, gs: &mut GameState, effect: TalentEffect) {
         | TalentEffect::SpellPenetrationPercent { .. }
         | TalentEffect::CriticalStrike { .. }
         | TalentEffect::MovementSpeedPercent { .. }
-        | TalentEffect::AttackSpeedPercent { .. } => {}
+        | TalentEffect::AttackSpeedPercent { .. }
+        | TalentEffect::OffHandWeapons { .. } => {}
     }
 }
 
@@ -589,13 +614,18 @@ fn restore_replaced_skill(cn: usize, game_state: &mut GameState, to: Skill, from
 
 /// Remove a talent-granted skill and refund the experience spent raising it.
 ///
-/// Talent-granted skills occupy reserved skill slots that are not present in
-/// any character template, so a reset removes them entirely. The experience
+/// Most talent-granted skills occupy reserved skill slots that are not present
+/// in any character template, so a reset removes them entirely. The experience
 /// the player spent raising the skill above its granted base
 /// (`profile.base`) is summed using the same per-level cost as
 /// [`GameState::do_raise_skill`] and returned to the spendable point pool.
 /// `points_tot` is left untouched, matching the raise path which only debits
 /// `points`.
+///
+/// When the character's current template natively knows the skill (for
+/// example a Warrior's Surround Hit), the row is kept with its trained base
+/// and handed back to the template's max value and raise difficulty instead,
+/// so a reset never strips a class skill or refunds free native levels.
 ///
 /// # Arguments
 ///
@@ -607,6 +637,7 @@ fn restore_replaced_skill(cn: usize, game_state: &mut GameState, to: Skill, from
 fn ungrant_skill(cn: usize, game_state: &mut GameState, skill: Skill, profile: TalentSkillProfile) {
     let idx = skill as usize;
     let base_idx = SkillIndex::BaseValue as usize;
+    let max_idx = SkillIndex::MaxValue as usize;
     let diff_idx = SkillIndex::RaiseDifficulty as usize;
 
     let base = i32::from(game_state.characters[cn].skill[idx][base_idx]);
@@ -615,6 +646,33 @@ fn ungrant_skill(cn: usize, game_state: &mut GameState, skill: Skill, profile: T
     }
 
     let diff = i32::from(game_state.characters[cn].skill[idx][diff_idx]);
+
+    let native_row = game_state
+        .character_templates
+        .get(game_state.characters[cn].temp as usize)
+        .map(|template| template.skill[idx])
+        .filter(|row| row[base_idx] != 0);
+    if let Some(row) = native_row {
+        let ch = &mut game_state.characters[cn];
+        let max = i32::from(row[max_idx]);
+        if base > max {
+            // Refund the levels above the native cap, like a template re-stamp.
+            ch.points = ch
+                .points
+                .saturating_add(crate::populate::skillcost(base, diff, max));
+            ch.skill[idx][base_idx] = row[max_idx];
+        }
+        ch.skill[idx][base_idx] = ch.skill[idx][base_idx].max(row[base_idx]);
+        ch.skill[idx][max_idx] = row[max_idx];
+        ch.skill[idx][diff_idx] = row[diff_idx];
+        ch.set_do_update_flags();
+        log::info!(
+            "Returned talent-granted skill {:?} to native template row for character {}",
+            skill,
+            c_string_to_str(&ch.name)
+        );
+        return;
+    }
 
     // Refund the experience spent raising the skill from its granted base
     // value up to its current base, matching `do_raise_skill`'s per-level
@@ -2255,6 +2313,79 @@ mod tests {
             assert!(
                 gs.do_raise_skill(cn, SK_AURA_WAR_BANNER as i32),
                 "War Banner should accept skill-point raises"
+            );
+        });
+    }
+
+    // ---- mercenary starting-talent perks ---------------------------------
+
+    #[test]
+    fn gunpowder_flash_allows_off_hand_dagger_until_reset() {
+        use core::constants::{ItemFlags, PL_WEAPON, WN_LHAND};
+
+        with_test_gs(|gs| {
+            let (cn, _nr) = add_test_player(gs);
+            give_class_and_points(gs, cn, KIN_MERCENARY, 1);
+            let dagger = 50;
+            gs.items[dagger] = core::types::Item::default();
+            gs.items[dagger].used = USE_ACTIVE;
+            gs.items[dagger].placement = PL_WEAPON;
+            gs.items[dagger].flags = (ItemFlags::IF_TAKE | ItemFlags::IF_WP_DAGGER).bits();
+
+            gs.characters[cn].citem = dagger as u32;
+            assert_eq!(gs.do_swap_item(cn, WN_LHAND), -1, "no talent, no off-hand");
+
+            learn_talent(gs, cn, mercenary_slot("Gunpowder Flash")).unwrap();
+            assert_eq!(gs.do_swap_item(cn, WN_LHAND), WN_LHAND as i32);
+            assert_eq!(gs.characters[cn].worn[WN_LHAND], dagger as u32);
+
+            reset_talents(gs, cn);
+            assert_eq!(gs.characters[cn].worn[WN_LHAND], 0);
+            assert!(gs.characters[cn].item.contains(&(dagger as u32)));
+        });
+    }
+
+    #[test]
+    fn gunpowder_flash_surround_hit_survives_arching_to_warrior_and_reset() {
+        use core::traits::KIN_WARRIOR;
+        const WARRIOR_TEMPLATE: usize = 547;
+        let surround = Skill::SurroundHit as usize;
+        let (base, max, diff) = (
+            SkillIndex::BaseValue as usize,
+            SkillIndex::MaxValue as usize,
+            SkillIndex::RaiseDifficulty as usize,
+        );
+
+        with_test_gs(move |gs| {
+            install_template(gs, WARRIOR_TEMPLATE, KIN_WARRIOR);
+            let row = &mut gs.character_templates[WARRIOR_TEMPLATE].skill[surround];
+            (row[base], row[max], row[diff]) = (3, 105, 5);
+
+            let (trained, _) = add_test_player(gs);
+            let untrained = 2;
+            gs.characters[untrained] = gs.characters[trained];
+            for cn in [trained, untrained] {
+                give_class_and_points(gs, cn, KIN_MERCENARY, 1);
+                learn_talent(gs, cn, mercenary_slot("Gunpowder Flash")).unwrap();
+            }
+            gs.characters[trained].skill[surround][base] = 30;
+
+            for cn in [trained, untrained] {
+                God::minor_racechange(gs, cn, WARRIOR_TEMPLATE as i32);
+            }
+            assert_eq!(gs.characters[trained].skill[surround][base], 30);
+            assert_eq!(
+                gs.characters[untrained].skill[surround][base], 3,
+                "arching lifts the talent row to the Warrior's native base"
+            );
+
+            let points_before = gs.characters[trained].points;
+            reset_talents(gs, trained);
+            let row = gs.characters[trained].skill[surround];
+            assert_eq!((row[base], row[max], row[diff]), (30, 105, 5));
+            assert_eq!(
+                gs.characters[trained].points, points_before,
+                "a native skill is kept, not refunded"
             );
         });
     }

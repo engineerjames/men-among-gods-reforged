@@ -6,10 +6,38 @@ use core::constants::{
 use core::skills;
 use core::string_operations::c_string_to_str;
 use core::traits;
-use core::types::FontColor;
+use core::types::{Character, FontColor, Item};
 
 use crate::driver;
 use crate::game_state::GameState;
+
+/// Returns whether `item` may be worn in `ch`'s off-hand (`WN_LHAND`) slot.
+///
+/// Shields always fit. One-handed weapons fit only when every weapon-type flag
+/// on the item is allowed by a learned talent (see
+/// [`core::talent_trees::talent_off_hand_weapons`]).
+///
+/// # Arguments
+///
+/// * `ch` - Character that would wear the item.
+/// * `item` - Item being considered for the off-hand slot.
+///
+/// # Returns
+///
+/// * `true` when the item is acceptable off-hand, otherwise `false`.
+pub(crate) fn off_hand_accepts(ch: &Character, item: &Item) -> bool {
+    if item.placement & PL_SHIELD != 0 {
+        return true;
+    }
+    if item.placement & PL_WEAPON == 0 || item.placement & PL_TWOHAND != 0 {
+        return false;
+    }
+    let weapon_types = core::constants::ItemFlags::from_bits_truncate(item.flags)
+        & core::constants::ItemFlags::IF_WEAPON;
+    !weapon_types.is_empty()
+        && core::talent_trees::talent_off_hand_weapons(traits::Class::from(ch.kindred), &ch.future1)
+            .contains(weapon_types)
+}
 
 impl GameState {
     /// Port of `do_swap_item(int cn, int n)` from `svr_do.cpp`
@@ -178,7 +206,7 @@ impl GameState {
                 WN_LEGS => (self.items[tmp].placement & PL_LEGS) != 0,
                 WN_FEET => (self.items[tmp].placement & PL_FEET) != 0,
                 WN_LHAND => {
-                    if (self.items[tmp].placement & PL_SHIELD) == 0 {
+                    if !off_hand_accepts(&self.characters[cn], &self.items[tmp]) {
                         false
                     } else {
                         // Check if right hand has two-handed weapon

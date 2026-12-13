@@ -1,17 +1,20 @@
 //! Mercenary class talent tree metadata and effects.
 
 use super::{TalentEffect, TalentNode, TalentRef, TalentSkillProfile, TalentTree};
+use crate::constants::ItemFlags;
 use crate::skills::{Attribute, Skill};
 use crate::traits::Class;
 
 // ---- TalentRefs (used both as "this node's slot" and as prereqs) ----
 
 // Layer 1 — root (no-prerequisites)
+// This is the more warrior-oriented starting talent.
 const GUNPOWDER_FLASH: TalentRef = TalentRef {
     layer: 1,
     mask: 0b0000_0010,
 };
 
+// This is the more sorcerer-oriented starting talent.
 const PARASITE: TalentRef = TalentRef {
     layer: 1,
     mask: 0b0000_0001,
@@ -161,15 +164,30 @@ const CAPSTONE: TalentNode = TalentNode {
 pub static MERCENARY_TREE: TalentTree = TalentTree {
     class: Class::Mercenary,
     nodes: &[
+        // Starting talents shape the character's archetype; extra perks for a
+        // path are bundled into its root node via `TalentEffect::Composite`.
         TalentNode {
             slot: GUNPOWDER_FLASH,
             name: "Gunpowder Flash",
-            description: "Blind attackers with a flash of powder, slowing their attacks and quickening your own attacks and movement.",
+            description: "Blind attackers with a flash of powder, slowing their attacks and quickening your own attacks and movement. Also teaches Surround Hit and lets you wield a dagger in your off-hand.",
             cost: 1,
             prereqs: &[],
-            effect: TalentEffect::GrantSkill {
-                skill: Skill::GunpowderFlash,
-                profile: TalentSkillProfile::DEFAULT_MERC,
+            effect: TalentEffect::Composite {
+                effects: &[
+                    TalentEffect::GrantSkill {
+                        skill: Skill::GunpowderFlash,
+                        profile: TalentSkillProfile::DEFAULT_MERC,
+                    },
+                    // Matches the Warrior template's native Surround Hit row
+                    // (max 105, difficulty 5) so arching costs nothing extra.
+                    TalentEffect::GrantSkill {
+                        skill: Skill::SurroundHit,
+                        profile: TalentSkillProfile::DEFAULT_MERC.with_difficulty(5),
+                    },
+                    TalentEffect::OffHandWeapons {
+                        weapons: ItemFlags::IF_WP_DAGGER,
+                    },
+                ],
             },
         },
         TalentNode {

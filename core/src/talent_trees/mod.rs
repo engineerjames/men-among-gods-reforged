@@ -12,6 +12,7 @@
 //! * `future1[1..24]` — one byte per talent layer; each of the 8 bits
 //!   in a byte represents a single node in that layer.
 
+use crate::constants::ItemFlags;
 use crate::skills::{Attribute, MAX_SKILLS, Skill, SkillIndex};
 
 use crate::traits::Class;
@@ -316,6 +317,11 @@ pub enum TalentEffect {
     AttackSpeedPercent {
         /// Percent bonus applied to the attack/action speed derivation.
         percent: i32,
+    },
+    /// Allow one-handed weapons of the given types in the off-hand (shield) slot.
+    OffHandWeapons {
+        /// Weapon-type flags (e.g. [`ItemFlags::IF_WP_DAGGER`]) accepted off-hand.
+        weapons: ItemFlags,
     },
 }
 
@@ -811,7 +817,53 @@ fn primary_hit_proc_from_effect(effect: TalentEffect) -> Option<TalentPrimaryHit
         | TalentEffect::SpellPenetrationPercent { .. }
         | TalentEffect::CriticalStrike { .. }
         | TalentEffect::MovementSpeedPercent { .. }
-        | TalentEffect::AttackSpeedPercent { .. } => None,
+        | TalentEffect::AttackSpeedPercent { .. }
+        | TalentEffect::OffHandWeapons { .. } => None,
+    }
+}
+
+/// Returns the weapon types a character's learned talents allow off-hand.
+///
+/// # Arguments
+///
+/// * `class` - Character class used to resolve the talent tree.
+/// * `talents` - Packed talent-tree state from the character record.
+///
+/// # Returns
+///
+/// * Union of every learned [`TalentEffect::OffHandWeapons`] weapon flag;
+///   empty when no learned talent grants off-hand weapons.
+pub fn talent_off_hand_weapons(class: Class, talents: &[u8; 25]) -> ItemFlags {
+    let Some(tree) = tree_for(class) else {
+        return ItemFlags::empty();
+    };
+
+    tree.nodes
+        .iter()
+        .filter(|node| is_talent_slot_spent(talents, node.slot))
+        .fold(ItemFlags::empty(), |acc, node| {
+            acc | off_hand_weapons_from_effect(node.effect)
+        })
+}
+
+/// Finds off-hand weapon flags in an effect, including nested composites.
+///
+/// # Arguments
+///
+/// * `effect` - Effect to inspect.
+///
+/// # Returns
+///
+/// * The weapon flags the effect allows off-hand, or empty.
+fn off_hand_weapons_from_effect(effect: TalentEffect) -> ItemFlags {
+    match effect {
+        TalentEffect::OffHandWeapons { weapons } => weapons,
+        TalentEffect::Composite { effects } => {
+            effects.iter().fold(ItemFlags::empty(), |acc, effect| {
+                acc | off_hand_weapons_from_effect(*effect)
+            })
+        }
+        _ => ItemFlags::empty(),
     }
 }
 
@@ -960,7 +1012,8 @@ fn accumulate_skill_ownership(effect: TalentEffect, ownership: &mut TalentSkillO
         | TalentEffect::SpellPenetrationPercent { .. }
         | TalentEffect::CriticalStrike { .. }
         | TalentEffect::MovementSpeedPercent { .. }
-        | TalentEffect::AttackSpeedPercent { .. } => {}
+        | TalentEffect::AttackSpeedPercent { .. }
+        | TalentEffect::OffHandWeapons { .. } => {}
     }
 }
 
@@ -1066,7 +1119,8 @@ fn accumulate_stat_bonus(
         TalentEffect::Passive
         | TalentEffect::GrantSkill { .. }
         | TalentEffect::ReplaceSkill { .. }
-        | TalentEffect::PrimaryHitProc { .. } => {}
+        | TalentEffect::PrimaryHitProc { .. }
+        | TalentEffect::OffHandWeapons { .. } => {}
     }
 }
 
@@ -1615,7 +1669,8 @@ mod tests {
             | TalentEffect::SpellPenetrationPercent { .. }
             | TalentEffect::CriticalStrike { .. }
             | TalentEffect::MovementSpeedPercent { .. }
-            | TalentEffect::AttackSpeedPercent { .. } => {}
+            | TalentEffect::AttackSpeedPercent { .. }
+            | TalentEffect::OffHandWeapons { .. } => {}
         }
     }
 
