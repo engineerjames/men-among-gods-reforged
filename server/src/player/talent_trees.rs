@@ -320,7 +320,8 @@ pub fn apply_template_skills(
 ///   via [`core::talent_trees::reset_talent_points`].
 /// * Runtime proc bookkeeping (`talent_primary_hit_counts`) is cleared.
 /// * A weapon worn off-hand only via a talent (see
-///   [`TalentEffect::OffHandWeapons`]) is moved back to the inventory.
+///   [`TalentEffect::OffHandWeapons`]) is unequipped into the inventory, or
+///   onto the cursor if the inventory is full, or destroyed if both are taken.
 /// * Every active spell is stripped (see [`GameState::remove_spells`]) so no
 ///   buff/debuff computed from the old talent build survives the reset.
 ///
@@ -351,15 +352,23 @@ pub fn reset_talents(gs: &mut GameState, cn: usize) {
         && !crate::state::player_actions::off_hand_accepts(&gs.characters[cn], &gs.items[off_hand])
     {
         let ch = &mut gs.characters[cn];
-        // TODO: with a full inventory and a busy cursor the weapon stays
-        // equipped until moved by hand; it just can't be re-equipped off-hand.
-        let free = ch.item.iter().position(|&it| it == 0);
-        if let Some(slot) = free {
+        ch.worn[core::constants::WN_LHAND] = 0;
+        if let Some(slot) = ch.item.iter().position(|&it| it == 0) {
             ch.item[slot] = off_hand as u32;
-            ch.worn[core::constants::WN_LHAND] = 0;
         } else if ch.citem == 0 {
             ch.citem = off_hand as u32;
-            ch.worn[core::constants::WN_LHAND] = 0;
+        } else {
+            gs.items[off_hand].used = core::constants::USE_EMPTY;
+            gs.do_character_log(
+                cn,
+                core::types::FontColor::Red,
+                "Your off-hand weapon was destroyed: you had no room to hold it.\n",
+            );
+            log::info!(
+                "Destroyed off-hand item {} of character {} on talent reset (no room)",
+                off_hand,
+                gs.characters[cn].get_name()
+            );
         }
     }
 
@@ -2343,6 +2352,42 @@ mod tests {
             assert_eq!(gs.characters[cn].worn[WN_LHAND], 0);
             assert!(gs.characters[cn].item.contains(&(dagger as u32)));
         });
+    }
+
+    #[test]
+    fn talent_reset_moves_off_hand_dagger_to_cursor_or_destroys_it() {
+        use core::constants::{ItemFlags, PL_WEAPON, USE_EMPTY, WN_LHAND};
+
+        // (cursor occupied, expect destroyed); the inventory is always full.
+        for (busy_cursor, destroyed) in [(false, false), (true, true)] {
+            with_test_gs(move |gs| {
+                let (cn, _nr) = add_test_player(gs);
+                give_class_and_points(gs, cn, KIN_MERCENARY, 1);
+                learn_talent(gs, cn, mercenary_slot("Gunpowder Flash")).unwrap();
+                let dagger = 50;
+                gs.items[dagger] = core::types::Item::default();
+                gs.items[dagger].used = USE_ACTIVE;
+                gs.items[dagger].placement = PL_WEAPON;
+                gs.items[dagger].flags = ItemFlags::IF_WP_DAGGER.bits();
+                gs.characters[cn].worn[WN_LHAND] = dagger as u32;
+                gs.characters[cn].item.fill(99);
+                if busy_cursor {
+                    gs.characters[cn].citem = 98;
+                }
+
+                reset_talents(gs, cn);
+
+                assert_eq!(gs.characters[cn].worn[WN_LHAND], 0);
+                assert!(!gs.characters[cn].item.contains(&(dagger as u32)));
+                if destroyed {
+                    assert_eq!(gs.characters[cn].citem, 98, "cursor item untouched");
+                    assert_eq!(gs.items[dagger].used, USE_EMPTY);
+                } else {
+                    assert_eq!(gs.characters[cn].citem, dagger as u32);
+                    assert_eq!(gs.items[dagger].used, USE_ACTIVE);
+                }
+            });
+        }
     }
 
     #[test]
