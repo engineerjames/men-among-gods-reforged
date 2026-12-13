@@ -976,7 +976,15 @@ fn accept_turn_in(gs: &mut GameState, cn: usize, co: usize, in_item: usize, owne
     }
     if let Some(q) = quest {
         crate::quest_completion::set_quest_bit(gs, co, 1, q.id);
-        dialogue::interact(gs, cn, co, Event::Accepted(skill_nr));
+        dialogue::interact(
+            gs,
+            cn,
+            co,
+            Event::Accepted {
+                skill: skill_nr,
+                sighted: owner == co,
+            },
+        );
     }
     if quest.is_some() && skill_nr == 0 {
         gs.items[in_item].used = core::constants::USE_EMPTY;
@@ -1044,7 +1052,15 @@ fn accept_turn_in(gs: &mut GameState, cn: usize, co: usize, in_item: usize, owne
             return false;
         }
         gs.items[in_item].used = core::constants::USE_EMPTY;
-        if !dialogue::interact(gs, cn, co, Event::Accepted(0)) {
+        if !dialogue::interact(
+            gs,
+            cn,
+            co,
+            Event::Accepted {
+                skill: 0,
+                sighted: owner == co,
+            },
+        ) {
             gs.do_sayx(
                 cn,
                 &format!(
@@ -1078,7 +1094,15 @@ fn accept_turn_in(gs: &mut GameState, cn: usize, co: usize, in_item: usize, owne
             return false;
         }
         gs.items[in_item].used = core::constants::USE_EMPTY;
-        dialogue::interact(gs, cn, co, Event::Accepted(0));
+        dialogue::interact(
+            gs,
+            cn,
+            co,
+            Event::Accepted {
+                skill: 0,
+                sighted: owner == co,
+            },
+        );
         crate::lab9::lab9_pose_riddle(gs, cn, co);
         return true;
     }

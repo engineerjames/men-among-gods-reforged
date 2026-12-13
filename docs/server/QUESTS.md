@@ -70,7 +70,7 @@ introduction:
 ```
 
 The first introduction line must be immediate. A delay applies **after**
-delivery (default six seconds). A gate belongs to the line it blocks. A
+delivery (default three seconds). A gate belongs to the line it blocks. A
 successful action can advance immediately; otherwise its reminder starts
 when due and repeats at the configured interval (default 30 seconds).
 Ordinary gates are `pause`, `look`, `equipped` and `potion`; `slain` requires
@@ -113,7 +113,7 @@ The file is a list. Each `-` item binds one speaker:
 | `npc` | one of `quest`/`npc` | Untracked NPC template ID (`1..MAXTCHARS`). Must not belong to a journal quest. |
 | `introduction` | always | First meeting. Its first line must not have an action gate. |
 | `reminder` | `quest` only | Return visit or explicit greeting before the hand-in. |
-| `ready_to_complete` | `quest` only | Player carries the requested item. |
+| `ready_to_complete` | `quest` only | Player greets while carrying or wearing the requested item. An automatic (sight) turn-in also plays it first, then the completion after its delay. |
 | `completion` | `quest` only | Item accepted and reward granted. |
 | `completed` | `quest` only | Greeting after the quest is finished. |
 | `wrong_item` | `quest` only | Player offers the wrong item. |
@@ -133,7 +133,7 @@ Every event value is a list of lines. The same line shape is used by Zoetje's
 | Field | Default | Rules |
 | --- | --- | --- |
 | `text` | required | Non-empty. Only the speaker's placeholders; any other `{` or `}` is rejected. |
-| `delay_seconds` | 6 (Zoetje: required) | `1..=86400`. Wait **after** this line before the next one. |
+| `delay_seconds` | 3 (Zoetje: required) | `1..=86400`. Wait **after** this line before the next one. |
 | `wait_for` | `pause` | `pause`, `look`, `equipped`, `potion` or `slain`. Gate checked **before** this line. |
 | `reminder` | none | Repeats while an action gate is unmet. Needs a gate other than `pause`. |
 | `reminder_seconds` | 30 | `1..=86400`. Requires `reminder`. |

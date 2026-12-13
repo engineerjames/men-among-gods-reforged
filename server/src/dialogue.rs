@@ -9,6 +9,9 @@ use core::{skills, traits, types::Character};
 use serde::Deserialize;
 use std::{collections::HashMap, sync::LazyLock};
 
+/// Pause after a line that sets no `delay_seconds`.
+const DEFAULT_DELAY_SECONDS: u32 = 3;
+
 /// Euclidean tiles within which sight greetings, sight hand-ins and deliberate looks apply.
 pub(crate) const TALK_RANGE: f32 = 3.5;
 
@@ -354,6 +357,8 @@ pub(crate) fn finished(quest: &QuestDef, player: &Character, skill: usize) -> bo
 pub(crate) struct Conversation {
     speaker: u16,
     lines: &'static [Line],
+    /// Sequence that continues after `lines`, swapped in as their last line is delivered.
+    then: &'static [Line],
     next: usize,
     due: i32,
     skill: usize,
@@ -380,7 +385,12 @@ impl Conversation {
                 return;
             }
             self.next += 1;
-            self.due = now.wrapping_add(line.delay_seconds.unwrap_or(6) as i32 * TICKS);
+            self.due = now
+                .wrapping_add(line.delay_seconds.unwrap_or(DEFAULT_DELAY_SECONDS) as i32 * TICKS);
+            if self.next == self.lines.len() && !self.then.is_empty() {
+                self.lines = std::mem::take(&mut self.then);
+                self.next = 0;
+            }
             &line.text
         } else {
             if !due {
@@ -404,7 +414,11 @@ impl Conversation {
 pub(crate) enum Event {
     Sight,
     Greeting,
-    Accepted(usize),
+    /// Item accepted; `sighted` turn-ins open with `ready_to_complete` before the reward speech.
+    Accepted {
+        skill: usize,
+        sighted: bool,
+    },
     WrongItem,
 }
 
@@ -478,23 +492,23 @@ pub(crate) fn interact(gs: &mut GameState, npc: usize, player: usize, event: Eve
         return true;
     }
     let skill = match event {
-        Event::Accepted(skill) => skill,
+        Event::Accepted { skill, .. } => skill,
         _ => quest
             .and_then(|q| q.turn_in)
             .map_or(0, |t| offered_skill(&gs.characters[player], t.skill)),
     };
     let lines = match event {
-        Event::Accepted(skills::SK_STUN | skills::SK_CURSE)
-            if gs.characters[player].kindred as u32 & traits::KIN_SEYAN_DU != 0 =>
-        {
+        Event::Accepted {
+            skill: skills::SK_STUN | skills::SK_CURSE,
+            ..
+        } if gs.characters[player].kindred as u32 & traits::KIN_SEYAN_DU != 0 => {
             &script.seyan_first_lesson[..]
         }
-        Event::Accepted(skills::SK_IMMUN | skills::SK_SURROUND)
-            if !script.alternate_completion.is_empty() =>
-        {
-            &script.alternate_completion[..]
-        }
-        Event::Accepted(_) => &script.completion[..],
+        Event::Accepted {
+            skill: skills::SK_IMMUN | skills::SK_SURROUND,
+            ..
+        } if !script.alternate_completion.is_empty() => &script.alternate_completion[..],
+        Event::Accepted { .. } => &script.completion[..],
         Event::WrongItem => &script.wrong_item,
         Event::Sight | Event::Greeting => {
             if let Some(quest) = quest {
@@ -515,16 +529,24 @@ pub(crate) fn interact(gs: &mut GameState, npc: usize, player: usize, event: Eve
         }
     };
     if lines.is_empty() {
-        if matches!(event, Event::Accepted(_))
+        if matches!(event, Event::Accepted { .. })
             && let Some(active) = gs.conversations.get_mut(&key)
         {
             active.next = active.lines.len();
+            active.then = &[];
         }
         return false;
     }
+    let (lines, then) = match event {
+        Event::Accepted { sighted: true, .. } if !script.ready_to_complete.is_empty() => {
+            (&script.ready_to_complete[..], lines)
+        }
+        _ => (lines, &[][..]),
+    };
     let mut conversation = Conversation {
         speaker,
         lines,
+        then,
         next: 0,
         due: gs.globals.ticker,
         skill,
@@ -646,7 +668,7 @@ mod tests {
             assert!(first.contains("safety in an instant."));
             assert!(!first.contains("catacombs"));
             gs.players[nr].tptr = 0;
-            gs.globals.ticker += 6 * TICKS - 1;
+            gs.globals.ticker += DEFAULT_DELAY_SECONDS as i32 * TICKS - 1;
             crate::driver::npc_see(gs, 2, player);
             crate::driver::npc_see(gs, 2, 3);
             tick(gs);
@@ -681,7 +703,7 @@ mod tests {
 
             crate::talk::answer_greeting(gs, 2, player);
             gs.players[nr].tptr = 0;
-            gs.globals.ticker += 6 * TICKS;
+            gs.globals.ticker += DEFAULT_DELAY_SECONDS as i32 * TICKS;
             tick(gs);
             assert!(logged_text(gs, nr).contains("catacombs"));
 
@@ -698,6 +720,39 @@ mod tests {
     }
 
     #[test]
+    fn sight_turn_in_says_ready_before_the_completion() {
+        with_test_gs(|gs| {
+            let (player, _) = add_test_player(gs);
+            gs.characters[2].used = USE_ACTIVE;
+            gs.characters[2].temp = 25; // Jamil
+            for (id, x) in [(2, 400), (player, 401)] {
+                gs.characters[id].x = x;
+                gs.characters[id].y = 400;
+                gs.characters[id].skill[skills::SK_PERCEPT][5] = 10;
+                gs.map[x as usize + 400 * core::constants::SERVER_MAPX as usize].light = 64;
+            }
+            gs.items[20].used = USE_ACTIVE;
+            gs.items[20].temp = core::constants::IT_AMULET as u16;
+            gs.items[20].carried = player as u16;
+            gs.characters[player].item[0] = 20;
+
+            crate::driver::npc_see(gs, 2, player);
+            // The ready line was delivered and the completion is queued behind its delay.
+            let line = |gs: &GameState| {
+                let c = &gs.conversations[&(player, 2)];
+                (c.lines[0].text.starts_with("Thank you, truly"), c.next)
+            };
+            assert_eq!(line(gs), (true, 0));
+            gs.globals.ticker += DEFAULT_DELAY_SECONDS as i32 * TICKS - 1;
+            tick(gs);
+            assert_eq!(line(gs), (true, 0));
+            gs.globals.ticker += 1;
+            tick(gs);
+            assert_eq!(line(gs), (true, 1));
+        });
+    }
+
+    #[test]
     fn dual_trainer_completion_depends_on_the_taught_skill() {
         with_test_gs(|gs| {
             let (player, nr) = add_test_player(gs);
@@ -709,7 +764,15 @@ mod tests {
                 (skills::SK_IMMUN, "grants immunity at a cost"),
             ] {
                 gs.players[nr].tptr = 0;
-                interact(gs, 2, player, Event::Accepted(skill));
+                interact(
+                    gs,
+                    2,
+                    player,
+                    Event::Accepted {
+                        skill,
+                        sighted: false,
+                    },
+                );
                 assert!(logged_text(gs, nr).contains(expected), "{expected}");
             }
         });
@@ -734,6 +797,7 @@ mod tests {
                 Conversation {
                     speaker: gs.characters[2].temp,
                     lines: &LINES,
+                    then: &[],
                     next: 0,
                     due: gs.globals.ticker,
                     skill: 0,
