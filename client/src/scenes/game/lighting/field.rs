@@ -896,31 +896,48 @@ mod tests {
         let t = map.tile_at_index_mut(j).unwrap();
         t.flags = UWATER;
         t.ambient = LIGHT_MAX;
-        let f = field(&map, &[]);
-        let infra = f.sample(10.0, 10.0);
-        assert!(infra[0] >= INFRARED_MIN_BRIGHTNESS - 1e-6 && infra[1] < infra[0]);
-        let water = f.sample(30.0, 30.0);
-        assert!(water[2] / water[0] > LIGHT_TINT[2] / LIGHT_TINT[0]);
-        let mut map = dark_map();
         let k = GameMap::tile_index(50, 50).unwrap();
         map.tile_at_index_mut(k).unwrap().ambient = 1;
         let f = field(&map, &[]);
-        assert_eq!(
-            f.sample(50.0, 50.0),
-            LIGHT_TINT.map(|c| brightness(15.0) * c)
-        );
+        let ratio = |c: Rgb, a: usize, b: usize| c[a] / c[b];
+        // Infravision shows unlit tiles, tinted redder than plain light.
+        let infra = f.sample(10.0, 10.0);
+        assert!(infra[0] > f.sample(20.0, 20.0)[0]);
+        assert!(ratio(infra, 1, 0) < ratio(LIGHT_TINT, 1, 0));
+        // Underwater is bluer than plain light.
+        let water = f.sample(30.0, 30.0);
+        assert!(ratio(water, 2, 0) > ratio(LIGHT_TINT, 2, 0));
+        // Plain light is the darkness curve's brightness in the light's colour.
+        let b = brightness(continuous_darkness_f32(1.0));
+        assert_eq!(f.sample(50.0, 50.0), LIGHT_TINT.map(|c| b * c));
     }
 
     #[test]
     fn light_pool_in_darkness_fades_to_black() {
         let f = field(&dark_map(), &[source_at(40, 40, 250.0)]);
-        let lum = |x: f32| f.sample(x, 40.0)[0];
-        // Bright core, then a monotonic fade instead of a floor at the curve minimum.
-        assert!(lum(40.0) > 0.99);
-        let profile: Vec<f32> = (0..=10).map(|d| lum(40.0 + d as f32)).collect();
+        let lum = |x: f32| f.sample(x, 40.0).iter().sum::<f32>();
+        let floor = brightness(continuous_darkness_f32(0.0)) * LIGHT_TINT.iter().sum::<f32>();
+        let xs: Vec<f32> = (0..=(LIGHT_RADIUS + 1) * 10)
+            .map(|d| 40.0 + d as f32 / 10.0)
+            .collect();
+        let profile: Vec<f32> = xs.iter().map(|&x| lum(x)).collect();
+        assert!(profile[0] > 0.0);
         assert!(profile.windows(2).all(|w| w[1] <= w[0]), "{profile:?}");
-        assert!(lum(49.0) < brightness(15.0), "{profile:?}");
-        assert_eq!(lum(51.0), 0.0);
+        assert_eq!(*profile.last().unwrap(), 0.0);
+        // Where the curve has bottomed out, weak source light dims below its
+        // floor instead of holding there until the edge of sight.
+        let faded: Vec<f32> = xs
+            .iter()
+            .filter(|&&x| {
+                let l = f.light(x, 40.0);
+                l > 0.0
+                    && l < DARK_FADE_LIGHT
+                    && continuous_darkness_f32(l) >= continuous_darkness_f32(0.0)
+            })
+            .map(|&x| lum(x))
+            .collect();
+        assert!(!faded.is_empty());
+        assert!(faded.iter().all(|&l| l < floor), "{faded:?}");
     }
 
     #[test]
