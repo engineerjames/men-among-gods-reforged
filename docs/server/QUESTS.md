@@ -9,15 +9,17 @@ a line is not proof that a player earned a reward.
 | Change | Source |
 | --- | --- |
 | Journal steps, coordinates, ranks, item requirements, base skills, XP, ingredients | [Shared catalog](../../core/src/quests.rs) |
-| NPC offers, reminders, hand-in responses, class-specific lesson text | [Quest dialogue](../../server/assets/dialogue/quests.yaml) |
-| Tutorial lines, delays, gates and recovery messages | [Zoetje dialogue](../../server/assets/dialogue/zoetje.yaml) |
+| NPC offers, reminders, hand-in responses, class-specific lesson text | [Quest dialogue](../../core/src/quests/dialogue.yaml) |
+| Tutorial lines, delays, gates and recovery messages | [Zoetje dialogue](../../core/src/quests/zoetje.yaml) |
 | Action and exploration completion hooks | [Server progress](../../server/src/quest_completion.rs) |
 | Manual and automatic hand-ins | [NPC driver](../../server/src/driver/npc.rs) |
 | Message delivery, conditions and encounter lifetime | [Dialogue engine](../../server/src/dialogue.rs) |
 | Suggested, tracked and repeatable objectives | [Client projection](../../client/src/quests.rs) |
 
-YAML is embedded, checked at server startup and never parsed in the tick loop.
-Rebuild and restart the server after editing it. Changes to the shared journal
+The YAML lives next to the shared catalog and is embedded by `core` as
+`QUEST_DIALOGUE_YAML` and `ZOETJE_DIALOGUE_YAML`. Only the server parses it:
+at startup, never in the tick loop. Rebuild and restart the server after
+editing it. Changes to the shared journal
 require rebuilding the client as well. No snapshot re-import, KeyDB reset or
 protocol change is required for this migration.
 
@@ -76,15 +78,128 @@ Zoetje's practice kill callback. A gate controls speech, not item eligibility.
 
 Journal speakers define `introduction`, `reminder`, `ready_to_complete`,
 `completion`, `completed` and `wrong_item`. Dual trainers also define
-`second_lesson`. The sequence named `reminder` is for a return visit or
+`seyan_first_lesson`, played instead of `completion` when a Seyan'Du learns
+the first of the two skills; it should invite them back for the second. The sequence named `reminder` is for a return visit or
 explicit greeting, distinct from a waiting line's timed reminder. Untracked
 speakers need only `introduction`. Use `{player}` and `{npc}`; trainers also
 have `{skill}`. Zoetje uses `{name}` and `{weapon}` with her own class mapping.
 
-Each player/speaker pair advances independently. Leaving interaction range
-or logging out drops the transient conversation, not journal progress.
+Each player/speaker pair advances independently. Sight greetings, sight
+hand-ins and deliberate looks need the player within 3.5 tiles
+(`TALK_RANGE`); a spoken greeting is heard up to 6 tiles away on each axis.
+A conversation lasts until the player leaves that 6-tile hearing square or
+logs out, so it finishes even when started from afar, and walking along the
+3.5-tile edge does not restart it. Leaving drops the transient conversation,
+not journal progress; the next approach starts a new encounter.
 Quest speech is private. Long lines split at natural boundaries or at most
 200 characters per message after substitution. Use separate lines for pacing.
+
+## YAML reference
+
+Both files are parsed with `serde_yaml` and unknown keys are rejected, so a
+typo fails server startup instead of being silently ignored.
+
+### `quests.yaml` entries
+
+The file is a list. Each `-` item binds one speaker:
+
+| Key | Required | Meaning |
+| --- | --- | --- |
+| `quest` | one of `quest`/`npc` | Stable journal bit ID from `QUEST_DEFS`; the speaker comes from its `npc_temp`. |
+| `npc` | one of `quest`/`npc` | Untracked NPC template ID (`1..MAXTCHARS`). Must not belong to a journal quest. |
+| `introduction` | always | First meeting. Its first line must not have an action gate. |
+| `reminder` | `quest` only | Return visit or explicit greeting before the hand-in. |
+| `ready_to_complete` | `quest` only | Player carries the requested item. |
+| `completion` | `quest` only | Item accepted and reward granted. |
+| `completed` | `quest` only | Greeting after the quest is finished. |
+| `wrong_item` | `quest` only | Player offers the wrong item. |
+| `seyan_first_lesson` | dual trainers only | Seyan'Du's first lesson from a Stun/Curse trainer (Ingrid, Gordon); required there, rejected elsewhere. |
+
+`npc` entries may also use the `quest`-only events, but need only
+`introduction`. Each speaker may appear once, and every journal quest with a
+speaker must have an entry. A trailing `# comment` after the ID (for example
+`quest: 1 # Jamil`) is the convention for naming the NPC.
+
+### Line fields
+
+Every event value is a list of lines. The same line shape is used by Zoetje's
+`tutorial`:
+
+| Field | Default | Rules |
+| --- | --- | --- |
+| `text` | required | Non-empty. Only the speaker's placeholders; any other `{` or `}` is rejected. |
+| `delay_seconds` | 6 (Zoetje: required) | `1..=86400`. Wait **after** this line before the next one. |
+| `wait_for` | `pause` | `pause`, `look`, `equipped`, `potion` or `slain`. Gate checked **before** this line. |
+| `reminder` | none | Repeats while an action gate is unmet. Needs a gate other than `pause`. |
+| `reminder_seconds` | 30 | `1..=86400`. Requires `reminder`. |
+
+`slain` is only valid at Zoetje's practice-kill step. Placeholders per file:
+
+| File | Placeholders |
+| --- | --- |
+| `quests.yaml` | `{player}`, `{npc}`; `{skill}` only for speakers whose quest teaches a skill |
+| `zoetje.yaml` | `{name}`, `{weapon}` |
+
+### `zoetje.yaml` keys
+
+| Key | Rules |
+| --- | --- |
+| `weapons.harakim`, `weapons.templar`, `weapons.default` | Non-empty literal text (no placeholders) substituted for `{weapon}` by class. |
+| `inventory_full` | Literal text sent when the flask cannot be given. |
+| `fallback` | Literal text sent before the Aston fallback teleport. |
+| `tutorial` | **Exactly eight** lines. Indices are saved on the character, so do not add, remove or reorder them. Every line needs `delay_seconds`; every gated line needs `reminder_seconds`; step 4 must be gated (flask delivery) and only step 7 waits for `slain`. A pause line (other than steps 4, 6 and 7, which move the player) is skipped when the player already cleared the next line's gate, e.g. step 3's equip how-to for an equipped player. |
+
+### Anchors and aliases (`&name` / `*name`)
+
+`&name` labels a YAML value; `*name` later reuses that exact value. The quest
+trainers share their generic responses this way:
+
+```yaml
+- quest: 2 # Sirjan
+  ready_to_complete: &ready
+    - text: "That's just what I need, {player}. Hand it over and we can start your lesson."
+  completion: &lesson
+    - text: "Thank you, {player}. That's just what I needed. Now I'll teach you {skill}."
+  completed: &trained
+    - text: "Welcome back, {player}. I've already taught you all I know about {skill}."
+  wrong_item: &wrong
+    - text: "That's not what I'm looking for, {player}. Ask me again if you need a reminder."
+
+- quest: 3 # Inga
+  ready_to_complete: *ready
+  completion: *lesson
+  completed: *trained
+  wrong_item: *wrong
+```
+
+| Anchor | Defined on | Reused for |
+| --- | --- | --- |
+| `&ready` | Sirjan `ready_to_complete` | Every later trainer's `ready_to_complete` |
+| `&lesson` | Sirjan `completion` | Every later trainer's `completion` |
+| `&trained` | Sirjan `completed` | Every later trainer's `completed` |
+| `&wrong` | Sirjan `wrong_item` | Every later trainer's `wrong_item` |
+| `&tower` | NPC 1067 `introduction` | Tower greeters 1068–1071 |
+
+- An alias copies the **whole list**, including delays, gates and reminders.
+- Placeholders are resolved per speaker, so a shared `{skill}` names each
+  trainer's own skill. Validation also runs per speaker: an alias containing
+  `{skill}` fails on a speaker that teaches no skill.
+- An anchor must be defined **above** its first alias (`unknown anchor`
+  otherwise) and only works within the same file. Keep anchor names unique.
+- To customize one speaker, replace the alias with its own list. Editing an
+  anchored value changes every speaker that aliases it.
+- Merge keys (`<<: *name`) are **not** supported; they fail as an unknown
+  field. Alias a whole event list or write the line out.
+
+### Other YAML syntax used
+
+| Syntax | Use |
+| --- | --- |
+| `# ...` | Comment, ignored by the parser. |
+| `- key: ...` | List item; each quest/NPC entry and each dialogue line. |
+| `"..."` | Quoted text. Prefer quotes when text contains `:`, `#`, or starts with `{`, `*`, `&`, `!`, `-` or `'`. |
+| `>-` | Folded block: source lines join with spaces into one paragraph; no trailing newline. |
+| `\|` | Literal block: keeps newlines. The 200-character split prefers newline boundaries. |
 
 ## Remaining work and limits
 

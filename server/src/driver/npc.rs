@@ -3022,9 +3022,10 @@ pub fn npc_see(gs: &mut GameState, cn: usize, co: usize) -> bool {
     // Four conditions:
     // 1. NPC can see player (checked above)
     // 2. Player can see NPC (checked below)
-    // 3. NPC is close enough to the player (3.5 tiles or less)
+    // 3. NPC is close enough to the player (within `dialogue::TALK_RANGE`)
     // 4. NPC wants an item that the player is carrying
-    let in_talk_range = gs.do_char_can_see(co, cn) != 0 && helpers::get_distance(gs, cn, co) < 3.5;
+    let in_talk_range =
+        gs.do_char_can_see(co, cn) != 0 && helpers::get_distance(gs, cn, co) < dialogue::TALK_RANGE;
 
     if in_talk_range && npc_scan_player_items(gs, cn, co) {
         return true;

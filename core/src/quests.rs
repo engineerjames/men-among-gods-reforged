@@ -12,6 +12,12 @@
 
 use crate::{constants, ranks::Rank, server_commands::TUTORIAL_STEP_LEFT, skills};
 
+/// Quest-giver and untracked NPC dialogue; parsed and validated by the server at startup.
+pub const QUEST_DIALOGUE_YAML: &str = include_str!("quests/dialogue.yaml");
+
+/// Zoetje's starting-area tutorial script; parsed and validated by the server at startup.
+pub const ZOETJE_DIALOGUE_YAML: &str = include_str!("quests/zoetje.yaml");
+
 /// Latest server snapshot of Journal completion-tracking state.
 ///
 /// Mirrors the fields of `ServerCommandData::SetCompletionData` verbatim; see

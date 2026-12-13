@@ -9,6 +9,28 @@ use core::{skills, traits, types::Character};
 use serde::Deserialize;
 use std::{collections::HashMap, sync::LazyLock};
 
+/// Euclidean tiles within which sight greetings, sight hand-ins and deliberate looks apply.
+pub(crate) const TALK_RANGE: f32 = 3.5;
+
+/// Chebyshev radius in which NPCs hear speech (the first 169 `do_sayx` spiral cells).
+///
+/// Conversations last while the listener stays inside it, so a greeting heard from
+/// afar plays to the end, and walking along the talk-range edge does not re-greet.
+const HEARING_RADIUS: i16 = 6;
+
+/// Reports whether `listener` is still close enough to hear `speaker`.
+///
+/// # Arguments
+/// * `speaker` - NPC delivering the conversation.
+/// * `listener` - Player receiving it.
+///
+/// # Returns
+/// * Whether both axes are within [`HEARING_RADIUS`].
+fn within_hearing(speaker: &Character, listener: &Character) -> bool {
+    (speaker.x - listener.x).abs() <= HEARING_RADIUS
+        && (speaker.y - listener.y).abs() <= HEARING_RADIUS
+}
+
 /// Condition checked before delivering a line. Event gates require an explicit notification.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -153,13 +175,14 @@ struct Script {
     completed: Vec<Line>,
     #[serde(default)]
     wrong_item: Vec<Line>,
+    /// A Seyan'Du's first lesson from a dual trainer; it should announce the second.
     #[serde(default)]
-    second_lesson: Vec<Line>,
+    seyan_first_lesson: Vec<Line>,
 }
 
 type Scripts = HashMap<u16, Script>;
 static SCRIPTS: LazyLock<Result<Scripts, String>> =
-    LazyLock::new(|| parse(include_str!("../assets/dialogue/quests.yaml")));
+    LazyLock::new(|| parse(core::quests::QUEST_DIALOGUE_YAML));
 
 /// Resolve stable quest IDs to speakers once, rejecting missing or ambiguous bindings.
 ///
@@ -203,9 +226,9 @@ fn parse(source: &str) -> Result<Scripts, String> {
             &["player", "npc", "skill"]
         };
         let dual_trainer = matches!(skill, skills::SK_STUN | skills::SK_CURSE);
-        if dual_trainer == script.second_lesson.is_empty() {
+        if dual_trainer == script.seyan_first_lesson.is_empty() {
             return Err(format!(
-                "NPC {npc}: second_lesson required only for dual trainers"
+                "NPC {npc}: seyan_first_lesson required only for dual trainers"
             ));
         }
         for (event, lines) in [
@@ -215,9 +238,9 @@ fn parse(source: &str) -> Result<Scripts, String> {
             ("completion", &script.completion),
             ("completed", &script.completed),
             ("wrong_item", &script.wrong_item),
-            ("second_lesson", &script.second_lesson),
+            ("seyan_first_lesson", &script.seyan_first_lesson),
         ] {
-            if script.quest.is_some() && event != "second_lesson" && lines.is_empty() {
+            if script.quest.is_some() && event != "seyan_first_lesson" && lines.is_empty() {
                 return Err(format!("NPC {npc}: missing or empty {event}"));
             }
             for line in lines {
@@ -257,7 +280,7 @@ pub(crate) fn validate() -> Result<(), String> {
     SCRIPTS
         .as_ref()
         .map(|_| ())
-        .map_err(|e| format!("dialogue/quests.yaml: {e}"))
+        .map_err(|e| format!("core/src/quests/dialogue.yaml: {e}"))
 }
 
 /// Check whether an NPC uses per-player rather than template greeting suppression.
@@ -455,7 +478,7 @@ pub(crate) fn interact(gs: &mut GameState, npc: usize, player: usize, event: Eve
         Event::Accepted(skills::SK_STUN | skills::SK_CURSE)
             if gs.characters[player].kindred as u32 & traits::KIN_SEYAN_DU != 0 =>
         {
-            &script.second_lesson[..]
+            &script.seyan_first_lesson[..]
         }
         Event::Accepted(_) => &script.completion[..],
         Event::WrongItem => &script.wrong_item,
@@ -510,7 +533,7 @@ pub(crate) fn look(gs: &mut GameState, npc: usize, player: usize) {
     let key = (player, npc);
     if let Some(mut conversation) = gs.conversations.remove(&key) {
         if conversation.speaker == gs.characters[npc].temp
-            && helpers::get_distance(gs, npc, player) < 3.5
+            && helpers::get_distance(gs, npc, player) < TALK_RANGE
         {
             conversation.advance(gs, npc, player, true);
             gs.conversations.insert(key, conversation);
@@ -535,7 +558,7 @@ pub(crate) fn tick(gs: &mut GameState) {
             || listener.used != USE_ACTIVE
             || !listener.is_player()
             || (speaker.flags | listener.flags) & CharacterFlags::Body.bits() != 0
-            || helpers::get_distance(gs, npc, player) >= 3.5
+            || !within_hearing(speaker, listener)
         {
             return false;
         }
@@ -554,7 +577,7 @@ mod tests {
     #[test]
     fn embedded_scripts_reject_missing_bindings_typos_and_bad_placeholders() {
         validate().unwrap();
-        let source = include_str!("../assets/dialogue/quests.yaml");
+        let source = core::quests::QUEST_DIALOGUE_YAML;
         for (from, to) in [
             ("quest: 1 ", "quest: 0 "),
             ("reminder:", "remidner:"),
@@ -615,10 +638,10 @@ mod tests {
             tick(gs);
             assert!(logged_text(gs, nr).contains("Thieves House"));
             assert_eq!(gs.conversations[&(3, 2)].next, 1);
-            gs.characters[player].x += 5;
+            gs.characters[player].x += HEARING_RADIUS + 2;
             tick(gs);
             assert!(!gs.conversations.contains_key(&(player, 2)));
-            gs.characters[player].x -= 5;
+            gs.characters[player].x -= HEARING_RADIUS + 2;
             gs.characters[player].future3[quest_completion::QUEST_ITEM_OBTAINED_IDX] |= 2;
             interact(gs, 2, player, Event::Sight);
             assert!(logged_text(gs, nr).contains("Have you found my amulet yet"));
@@ -626,6 +649,32 @@ mod tests {
             gs.characters[player].citem = 20;
             crate::talk::answer_greeting(gs, 2, player);
             assert!(logged_text(gs, nr).contains("I'd know that amulet"));
+        });
+    }
+
+    #[test]
+    fn greeting_heard_from_afar_finishes_and_the_talk_range_edge_does_not_regreet() {
+        with_test_gs(|gs| {
+            let (player, nr) = add_test_player(gs);
+            attach_test_socket(gs, nr);
+            gs.characters[2].used = USE_ACTIVE;
+            gs.characters[2].temp = 25;
+            (gs.characters[2].x, gs.characters[2].y) = (400, 400);
+            (gs.characters[player].x, gs.characters[player].y) = (400 + HEARING_RADIUS - 1, 400);
+
+            crate::talk::answer_greeting(gs, 2, player);
+            gs.players[nr].tptr = 0;
+            gs.globals.ticker += 5 * TICKS;
+            tick(gs);
+            assert!(logged_text(gs, nr).contains("Search the Thieves House"));
+
+            gs.players[nr].tptr = 0;
+            for x in [403, 405, 403] {
+                gs.characters[player].x = x;
+                tick(gs);
+                interact(gs, 2, player, Event::Sight);
+            }
+            assert!(logged_text(gs, nr).is_empty());
         });
     }
 

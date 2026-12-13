@@ -70,7 +70,7 @@
   wrong_item: *wrong
 
 - quest: 5 # Ingrid
-  second_lesson:
+  seyan_first_lesson:
     - text: "Thank you, {player}. I'll teach you {skill} now. Bring me the potion again to learn Immunity!"
   introduction:
     - text: "Hello, {player}. I'll teach you {skill} if you bring me the Greater Healing Potion from the Skeleton Lord."
@@ -123,7 +123,7 @@
   wrong_item: *wrong
 
 - quest: 10 # Gordon
-  second_lesson:
+  seyan_first_lesson:
     - text: "Thank you, {player}. I'll teach you {skill} now. Bring me the potion again to learn Surround Hit!"
   introduction:
     - text: "Hi, {player}. Bring me a Potion of Life and I'll teach you {skill}."

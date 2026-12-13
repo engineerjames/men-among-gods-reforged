@@ -1131,9 +1131,9 @@ struct ZoetjeWeapons {
     default: String,
 }
 
-const ZOETJE_YAML: &str = include_str!("../../assets/dialogue/zoetje.yaml");
 static ZOETJE: LazyLock<ZoetjeDialogue> = LazyLock::new(|| {
-    ZoetjeDialogue::parse(ZOETJE_YAML).expect("invalid assets/dialogue/zoetje.yaml")
+    ZoetjeDialogue::parse(core::quests::ZOETJE_DIALOGUE_YAML)
+        .expect("invalid core/src/quests/zoetje.yaml")
 });
 
 /// Load Zoetje's embedded tutorial before gameplay starts.
@@ -1418,7 +1418,8 @@ fn zoetje_give_flask(gs: &mut GameState, player: usize) -> bool {
 /// Sends the next tutorial line privately and advances that player's state.
 ///
 /// A line is only delivered once its gate is cleared; otherwise the player
-/// gets a periodic nudge and the tutorial stays on the same step.
+/// gets a periodic nudge and the tutorial stays on the same step. A pause
+/// line is skipped when the player already cleared the next line's gate.
 ///
 /// # Arguments
 ///
@@ -1443,7 +1444,27 @@ fn npc_zoetje_advance_tutorial(
     gate_override: Option<Gate>,
     throttled: bool,
 ) -> bool {
-    let step = gs.characters[player].future3[ZOETJE_TUTORIAL_STEP_IDX];
+    let mut step = gs.characters[player].future3[ZOETJE_TUTORIAL_STEP_IDX];
+    // A pause that explains the next gate is moot once the player already cleared it;
+    // skip it in its own time slot so the gated line doesn't land right behind it.
+    let gate_at = |step: i32| {
+        ZOETJE
+            .tutorial
+            .get(step as usize)
+            .map(|line| line.wait_for.unwrap_or(Gate::Pause))
+    };
+    while gate_override.is_none()
+        && !throttled
+        && !matches!(
+            step,
+            ZOETJE_FLASK_STEP | ZOETJE_POTION_STEP | ZOETJE_SLAIN_STEP
+        )
+        && gate_at(step) == Some(Gate::Pause)
+        && gate_at(step + 1)
+            .is_some_and(|gate| gate != Gate::Pause && gate_satisfied(gs, player, gate))
+    {
+        step += 1;
+    }
     let Some(line) = ZOETJE.tutorial.get(step as usize) else {
         return false;
     };
@@ -1751,7 +1772,7 @@ mod tests {
         ZOETJE, ZOETJE_FALLBACK_POS, ZOETJE_FLASK_STEP, ZOETJE_POTION_STEP,
         ZOETJE_PRACTICE_ENEMY_LIFETIME, ZOETJE_PRACTICE_ENEMY_TEMPLATE, ZOETJE_SLAIN_STEP,
         ZOETJE_START_ROOM_POS, ZOETJE_TUTORIAL_DONE_STEP, ZOETJE_TUTORIAL_NEXT_TICK_IDX,
-        ZOETJE_TUTORIAL_STEP_IDX, ZOETJE_YAML, ZoetjeDialogue, npc_zoetje_low, npc_zoetje_msg,
+        ZOETJE_TUTORIAL_STEP_IDX, ZoetjeDialogue, npc_zoetje_low, npc_zoetje_msg,
         zoetje_action_gate_just_cleared, zoetje_player_in_practice_room,
         zoetje_practice_enemy_killed, zoetje_send_to_aston, zoetje_spawn_practice_enemy,
         zoetje_tutorial_step_for_client,
@@ -1764,6 +1785,7 @@ mod tests {
     };
     use core::constants::{HOME_MERCENARY_X, HOME_START_X, HOME_START_Y};
     use core::constants::{NT_LOOK, NT_SEE, TICKS};
+    use core::quests::ZOETJE_DIALOGUE_YAML as ZOETJE_YAML;
     use core::traits::Class;
 
     #[test]
@@ -2095,6 +2117,35 @@ mod tests {
             );
             assert!((i32::from(ch.x) - x as i32).abs() <= 3);
             assert!((i32::from(ch.y) - y as i32).abs() <= 3);
+        });
+    }
+
+    #[test]
+    fn zoetje_skips_the_equip_how_to_when_already_equipped() {
+        with_test_gs(|gs| {
+            let (player, _) = add_test_player(gs);
+            let zoetje = place_zoetje(gs);
+            gs.item_templates[IT_FLASK].used = USE_ACTIVE;
+            gs.characters[player].future3[ZOETJE_TUTORIAL_STEP_IDX] = ZOETJE_FLASK_STEP - 1;
+            let see = |gs: &mut crate::game_state::GameState| {
+                npc_zoetje_msg(gs, zoetje, i32::from(NT_SEE), player as i32, 0, 0, 0)
+            };
+
+            assert!(see(gs));
+            assert_eq!(
+                gs.characters[player].future3[ZOETJE_TUTORIAL_STEP_IDX],
+                ZOETJE_FLASK_STEP
+            );
+
+            gs.characters[player].future3[ZOETJE_TUTORIAL_STEP_IDX] = ZOETJE_FLASK_STEP - 1;
+            gs.characters[player].future3[ZOETJE_TUTORIAL_NEXT_TICK_IDX] = 0;
+            gs.characters[player].worn[WN_BODY] = 10;
+            gs.characters[player].worn[WN_RHAND] = 11;
+            assert!(see(gs));
+            assert_eq!(
+                gs.characters[player].future3[ZOETJE_TUTORIAL_STEP_IDX],
+                ZOETJE_FLASK_STEP + 1
+            );
         });
     }
 
