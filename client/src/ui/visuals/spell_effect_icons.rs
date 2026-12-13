@@ -477,10 +477,7 @@ impl SpellEffectIcons {
             };
             // Auras are re-applied every pulse, so their countdown is noise:
             // show them as simply on (full icon) until they drop off.
-            let is_aura = matches!(
-                nr as usize,
-                skills::SK_AURA_CURSE | skills::SK_AURA_WAR_BANNER
-            );
+            let is_aura = skills::is_aura(nr as usize);
             let fill = if is_aura {
                 1.0
             } else {
