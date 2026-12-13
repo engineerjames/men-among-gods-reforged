@@ -10,13 +10,13 @@ use serde::Deserialize;
 use std::{collections::HashMap, sync::LazyLock};
 
 /// Euclidean tiles within which sight greetings, sight hand-ins and deliberate looks apply.
-pub(crate) const TALK_RANGE: f32 = 3.5;
+pub(crate) const TALK_RANGE: f32 = 2.5;
 
 /// Chebyshev radius in which NPCs hear speech (the first 169 `do_sayx` spiral cells).
 ///
 /// Conversations last while the listener stays inside it, so a greeting heard from
 /// afar plays to the end, and walking along the talk-range edge does not re-greet.
-const HEARING_RADIUS: i16 = 6;
+const HEARING_RADIUS: i16 = 4;
 
 /// Reports whether `listener` is still close enough to hear `speaker`.
 ///
