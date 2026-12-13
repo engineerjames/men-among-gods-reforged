@@ -2043,7 +2043,7 @@ mod tests {
         assert_grants_skill(named_node(tree, "War Banner"), Skill::AuraWarBanner);
         assert_movement_speed_percent(named_node(tree, "Windstep"), 15);
         assert_grants_skill(named_node(tree, "Soul Reflection"), Skill::SoulReflection);
-        assert_grants_skill(named_node(tree, "Disarm"), Skill::Disarm);
+        assert_grants_skill(named_node(tree, "Blade Dance"), Skill::BladeDance);
         assert_attribute_percent_multi(
             named_node(tree, "Warrior's Discipline"),
             &[Attribute::Strength, Attribute::Agility],
