@@ -807,10 +807,12 @@ impl GameState {
             }
         }
 
-        // Only a deliberate manual look at Zoetje advances the starting tutorial;
-        // automatic looks and looks at other NPCs do not count.
+        // Only deliberate looks at the speaker can clear a dialogue gate.
         let is_zoetje = self.characters[co].data[25] == 4;
         let cn_is_player = self.characters[cn].flags & CharacterFlags::Player.bits() != 0;
+        if cn_is_player && autoflag == 0 && !is_zoetje {
+            crate::dialogue::look(self, co, cn);
+        }
         if is_zoetje && cn_is_player && autoflag == 0 {
             self.do_notify_character(
                 co as u32,

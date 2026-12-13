@@ -46,6 +46,7 @@ pub mod marble;
 pub mod monster_classes;
 pub mod names;
 pub mod performance_wrapper;
+pub mod quests;
 pub mod ranks;
 pub mod server_commands;
 pub mod seyan_runes;

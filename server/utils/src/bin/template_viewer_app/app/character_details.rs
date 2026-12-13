@@ -285,9 +285,8 @@ fn ui_character_dialogue(ui: &mut egui::Ui, character: &mut Character, is_player
     crate::centered_heading(ui, "Dialogue");
     if !is_player {
         ui.weak(
-            "%s is replaced by the other character's name. The greeting is said once per player \
-             on first sight and marks this NPC's quest as started (#stunspec / #cursespec use \
-             built-in teacher lines). Death chance = data[48], help code = data[52], stop \
+            "%s is replaced by the other character's name. Scripted greetings in \
+             server/assets/dialogue override text[2]. Death chance = data[48], help code = data[52], stop \
              keyword is matched case-insensitively.",
         );
     }

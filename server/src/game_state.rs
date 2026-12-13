@@ -86,6 +86,8 @@ pub struct GameState {
     pub effects: Vec<core::types::Effect>,
     /// Global server state (ticker, counters, flags, etc.).
     pub globals: core::types::Global,
+    /// Transient conversations keyed by (player, speaker), never saved with world data.
+    pub(crate) conversations: HashMap<(usize, usize), crate::dialogue::Conversation>,
     /// Per-character visibility information (size `MAXCHARS`).
     pub see_map: Vec<core::types::SeeMap>,
     /// Banned name patterns loaded from `badnames.txt`.
@@ -236,6 +238,7 @@ impl GameState {
             ],
             effects: vec![core::types::Effect::default(); core::constants::MAXEFFECT],
             globals: core::types::Global::default(),
+            conversations: HashMap::new(),
             see_map: vec![core::types::SeeMap::default(); core::constants::MAXCHARS],
             bad_names: Vec::new(),
             bad_words: Vec::new(),

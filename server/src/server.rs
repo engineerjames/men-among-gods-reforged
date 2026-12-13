@@ -736,6 +736,7 @@ impl Server {
 
         let ticker = gs.globals.ticker;
         core::measure!(gs.tick_element_switch_states(ticker));
+        crate::dialogue::tick(gs);
 
         // Background save scheduling (KeyDB only)
         core::measure!(self.maybe_enqueue_background_save(gs));

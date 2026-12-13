@@ -1,6 +1,7 @@
 mod area;
 mod aura;
 mod capacity_monitor;
+mod dialogue;
 mod driver;
 mod effect;
 mod game_state;
@@ -37,6 +38,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crate::game_state::GameState;
 
 fn main() -> Result<(), String> {
+    dialogue::validate()?;
+    driver::special::validate_zoetje_dialogue();
     let _: Vec<String> = env::args().collect();
 
     let log_dir = env::var_os("MAG_LOG_DIR")

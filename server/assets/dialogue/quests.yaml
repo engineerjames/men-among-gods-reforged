@@ -1,0 +1,221 @@
+# Quest IDs are stable journal bits, not NPC template IDs. Each event is an
+# ordered sequence. Replace an alias with a list for a custom response.
+
+- quest: 0 # Cityguard, repeatable
+  introduction:
+    - text: "Welcome to the Cityguard barracks, {player}. We need HELP fighting the monsters from the Black Stronghold. Bring us any Black Candles you find."
+  reminder:
+    - text: "Still on the lookout for Black Candles, {player}? We'll take every one you find."
+  ready_to_complete:
+    - text: "Is that a Black Candle? Hand it over and I'll see to it."
+  completion:
+    - text: "Ah, a Black Candle! Great work, {player}! Now we will have peace for a while..."
+  completed:
+    - text: "The Cityguard can always use another Black Candle."
+  wrong_item:
+    - text: "It's Black Candles we're collecting, {player}."
+
+- quest: 1 # Jamil
+  introduction:
+    - text: >-
+        Greetings, {player}! Some thieves broke into my shop and took my father's gold amulet.
+        I can replace the goods they stole, but that little piece of gold is the only
+        thing I have left of him.
+      delay_seconds: 5
+    - text: "Search the Thieves House for my amulet. Bring it back and I'll teach you {skill}."
+  reminder:
+    - text: "Have you found my amulet yet, {player}? Try the Thieves House. Our bargain still stands."
+  ready_to_complete:
+    - text: "I'd know that amulet anywhere. Please, let me have it back!"
+  completion:
+    - text: "My father's amulet! Thank you, {player}. As promised, here's a lesson in {skill}."
+    - text: "One more thing: never let a merchant know how badly you want something."
+  completed:
+    - text: "Good to see you, {player}. I hope you've been putting those lessons to good use."
+  wrong_item:
+    - text: "That isn't my father's amulet. Try the Thieves House."
+
+- quest: 2 # Sirjan
+  introduction:
+    - text: "I need the golden belt from the Haunted Castle, {player}. Bring it here and I'll teach you {skill}."
+  reminder:
+    - text: "Remember the belt from the Haunted Castle? I still need it."
+  ready_to_complete: &ready
+    - text: "That's just what I need, {player}. Hand it over and we can start your lesson."
+  completion: &lesson
+    - text: "Thank you, {player}. That's just what I needed. Now I'll teach you {skill}."
+  completed: &trained
+    - text: "Welcome back, {player}. I've already taught you all I know about {skill}."
+  wrong_item: &wrong
+    - text: "That's not what I'm looking for, {player}. Ask me again if you need a reminder."
+
+- quest: 3 # Inga
+  introduction:
+    - text: "Hello, {player}. Find the ruby in the Cursed Tomb and I'll teach you {skill}."
+  reminder:
+    - text: "I'm still waiting for that ruby from the Cursed Tomb, {player}."
+  ready_to_complete: *ready
+  completion: *lesson
+  completed: *trained
+  wrong_item: *wrong
+
+- quest: 4 # Jefferson
+  introduction:
+    - text: "Want to learn {skill}, {player}? First, fetch the Bronze Armor from Joe."
+  reminder:
+    - text: "Bring me Joe's Bronze Armor and we'll get to work."
+  ready_to_complete: *ready
+  completion: *lesson
+  completed: *trained
+  wrong_item: *wrong
+
+- quest: 5 # Ingrid
+  second_lesson:
+    - text: "Thank you, {player}. I'll teach you {skill} now. Bring me the potion again to learn Immunity!"
+  introduction:
+    - text: "Hello, {player}. I'll teach you {skill} if you bring me the Greater Healing Potion from the Skeleton Lord."
+  reminder:
+    - text: "I need the Skeleton Lord's Greater Healing Potion before we can begin your {skill} lesson."
+  ready_to_complete: *ready
+  completion: *lesson
+  completed: *trained
+  wrong_item: *wrong
+
+- quest: 6 # Steven
+  introduction:
+    - text: "Bring me the Barbarian Sword from the Templar Outlaws and I'll teach you {skill}."
+  reminder:
+    - text: "Have you found the Templar Outlaws yet? I'm looking for their Barbarian Sword."
+  ready_to_complete: *ready
+  completion: *lesson
+  completed: *trained
+  wrong_item: *wrong
+
+- quest: 7 # Cirrus
+  introduction:
+    - text: "I'll teach you {skill} in exchange for the Ruby Amulet from the Thieves House, {player}."
+    - text: "There's a locked door in your way. Gina sells lock picks."
+  reminder:
+    - text: "Still looking for the Ruby Amulet? Try a lock pick from Gina."
+  ready_to_complete: *ready
+  completion: *lesson
+  completed: *trained
+  wrong_item: *wrong
+
+- quest: 8 # Nasir
+  introduction:
+    - text: "Bring me the Greater Mana Potion from the Magic Maze and I'll teach you {skill}."
+  reminder:
+    - text: "It's the Greater Mana Potion I need, {player}. Search the Magic Maze."
+  ready_to_complete: *ready
+  completion: *lesson
+  completed: *trained
+  wrong_item: *wrong
+
+- quest: 9 # Serena
+  introduction:
+    - text: "Bring me the Sword of Stealth from that stone, {player}, and I'll teach you {skill}."
+  reminder:
+    - text: "My offer still stands. A Sword of Stealth for a lesson in {skill}."
+  ready_to_complete: *ready
+  completion: *lesson
+  completed: *trained
+  wrong_item: *wrong
+
+- quest: 10 # Gordon
+  second_lesson:
+    - text: "Thank you, {player}. I'll teach you {skill} now. Bring me the potion again to learn Surround Hit!"
+  introduction:
+    - text: "Hi, {player}. Bring me a Potion of Life and I'll teach you {skill}."
+  reminder:
+    - text: "Have you brewed that Potion of Life yet? You'll need yellow, green and blue flowers."
+  ready_to_complete: *ready
+  completion: *lesson
+  completed: *trained
+  wrong_item: *wrong
+
+- quest: 11 # Manfred
+  introduction:
+    - text: "Bring me a silver ring set with a small ruby, {player}. In return I'll teach you {skill}."
+    - text: "Take a pick-axe to the mines. Polish the silver into a ring before setting the stone."
+  reminder:
+    - text: "You'll need both silver and a small ruby to make the ring I want."
+  ready_to_complete: *ready
+  completion: *lesson
+  completed: *trained
+  wrong_item: *wrong
+
+- quest: 12 # Leopold
+  introduction:
+    - text: "I need a Ratling Fighter's Eye, {player}. Bring me one and I'll teach you {skill}."
+  reminder:
+    - text: "Still looking for a Ratling Fighter's Eye? I'll be here when you find one."
+  ready_to_complete: *ready
+  completion: *lesson
+  completed: *trained
+  wrong_item: *wrong
+
+- quest: 13 # Gunther
+  introduction:
+    - text: "Fetch me the Amulet of Resistance from the Dungeon of Doors and I'll teach you {skill}."
+  reminder:
+    - text: "Remember, {player}, it's the Amulet of Resistance in the Dungeon of Doors."
+  ready_to_complete: *ready
+  completion: *lesson
+  completed: *trained
+  wrong_item: *wrong
+
+# Repeatable exchanges and riddle invitations have no Journal bit. They can
+# use the same paced lines without inventing permanent completion state.
+- npc: 159
+  introduction:
+    - text: "Hello, {player}! I would give my key to the first door to Gorge III for a Lizard's Teeth Necklace!"
+- npc: 160
+  introduction:
+    - text: "Hello, {player}! I will give you my key to the second door to Gorge III for a Potion of Superior Agility."
+- npc: 161
+  introduction:
+    - text: "Hello, {player}! I'd gladly exchange my key to the third door to Gorge III for a nice, juicy coconut."
+- npc: 180
+  introduction:
+    - text: "Welcome to the Temple of the Purple One, {player}! Do you want to join our order?"
+  completed:
+    - text: "Greetings, {player}!"
+- npc: 246
+  introduction:
+    - text: "May you pass the last gate, {player}. I'm collecting Ratling's Eyes. You don't happen to have some?"
+- npc: 615
+  introduction:
+    - text: "May you pass the last gate, {player}. I need a rare gargoyle's ice egg. I would be willing to trade an ice cloak for it."
+- npc: 899
+  introduction:
+    - text: "Mayest thou pass the last gate, {player}. If you bring me the Book of Wisdom, Volume 1, I will tell you a riddle."
+- npc: 905
+  introduction:
+    - text: "Mayest thou pass the last gate, {player}. If you bring me the Book of Wisdom, Volume 2, I will tell you a riddle."
+- npc: 911
+  introduction:
+    - text: "Mayest thou pass the last gate, {player}. If you bring me the Book of Wisdom, Volume 3, I will tell you a riddle."
+- npc: 912
+  introduction:
+    - text: "Mayest thou pass the last gate, {player}. If you bring me the Book of Wisdom, Volume 4, I will tell you a riddle."
+- npc: 913
+  introduction:
+    - text: "Mayest thou pass the last gate, {player}. If you bring me the Book of Wisdom, Volume 5, I will tell you a riddle."
+- npc: 1067
+  introduction: &tower
+    - text: "Welcome to the tower, {player}. Are you brave enough to continue?"
+- npc: 1068
+  introduction: *tower
+- npc: 1069
+  introduction: *tower
+- npc: 1070
+  introduction: *tower
+- npc: 1071
+  introduction: *tower
+- npc: 1097
+  introduction:
+    - text: "Greetings, {player}. I have a favor to ask you. Bring me the Soul of the Ghost King and I will reward you greatly!"
+- npc: 1145
+  introduction:
+    - text: "Greetings, {player}. The Spider Queen wishes to kill me. I will offer you a reward if you bring me her head."

@@ -48,19 +48,19 @@ completion tracking (see `SV_SETCOMPLETIONDATA` / opcode 77 in
   (saturating) in `solved_pentagram` ([server/src/driver/use_item/pentagram.rs](server/src/driver/use_item/pentagram.rs))
   only for the character whose activation tipped the threshold.
 - `future3[1]` -- hand-authored quest completion bitset (one bit per entry in
-  `server::quest_completion::QUEST_DEFS`). Set in the quest-item turn-in
-  acceptance path in [server/src/driver/npc.rs](server/src/driver/npc.rs).
+  `core::quests::QUEST_DEFS`). Set by successful hand-ins, player actions,
+  or exploration. See [Quest authoring](server/QUESTS.md).
 - `future3[7]` -- quest "started" bitset (same bit index as `future3[1]`). Set
   when a quest NPC greets the player (`server::quest_completion::record_quest_started`).
 - `future3[8]` -- sticky quest "item obtained" bitset. Set when an item the
-  quest NPC wants (its template's `data[49]`) first enters the player's
+  quest NPC wants (`QuestDef.turn_in.item`) first enters the player's
   inventory or hand slot (`record_quest_items_obtained`, fed by the per-tick
   inventory diff via `Deferred::acquired_item_temps`). Both are sent to the
   client in `SetCompletionData` and drive the helper window's quest chains
   (`client/src/quests.rs`); a one-time migration
   (`game:meta:quest_progress_future3_reset_v1`) cleared template garbage.
 - `future3[9]` -- sticky quest "sub-item obtained" bitset (bit index =
-  `server::quest_completion::QuestSubItem::bit`), e.g. Gordon's three
+  `core::quests::QuestSubItem::bit`), e.g. Gordon's three
   flowers; only set while the owning quest is started. Sent in
   `SetCompletionData` for the helper window's expandable subtasks; cleared
   once by `game:meta:quest_subitem_future3_reset_v1`.

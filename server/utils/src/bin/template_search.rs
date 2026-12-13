@@ -176,7 +176,7 @@ struct Cli {
     #[arg(long)]
     output: Option<PathBuf>,
 
-    /// List item templates that some NPC wants as a quest hand-in (`data[49]`).
+    /// List items wanted by journal quests and template-only NPC exchanges.
     #[arg(long)]
     quest_items: bool,
 
@@ -635,15 +635,17 @@ fn run(cli: &Cli, snapshot: &mut WorldSnapshot) -> Option<usize> {
 
     if cli.quest_items {
         let mut wanted: Vec<(usize, String)> = Vec::new();
-        for ch in snapshot
+        for (temp, ch) in snapshot
             .character_templates
             .iter()
-            .chain(snapshot.characters.iter())
+            .enumerate()
+            .map(|(temp, ch)| (temp as u16, ch))
+            .chain(snapshot.characters.iter().map(|ch| (ch.temp, ch)))
         {
             if ch.used == 0 {
                 continue;
             }
-            let item_temp = ch.data[49] as usize;
+            let item_temp = mag_core::quests::wanted_item(temp, ch.data[49]) as usize;
             if item_temp == 0 || item_temp >= snapshot.item_templates.len() {
                 continue;
             }

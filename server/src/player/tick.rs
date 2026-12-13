@@ -1656,7 +1656,6 @@ mod tests {
             let (cn, nr) = add_test_player(gs);
             attach_test_socket(gs, nr);
             gs.players[nr].cpl.name = gs.characters[cn].name;
-            gs.character_templates[25].data[49] = 105; // Jamil wants the amulet.
             let obtained = crate::quest_completion::QUEST_ITEM_OBTAINED_IDX;
 
             // Gold in hand is not an item.

@@ -343,19 +343,19 @@ pub(super) const CHARACTER_DATA_FIELDS: &[FieldDef] = &[
         49,
         "Wanted item",
         ItemTemplate,
-        "Item template accepted as a quest turn-in.",
+        "Wanted item for template exchanges. Journal quests use core/src/quests.rs instead.",
     ),
     cfg(
         50,
         "Teach skill",
         Skill,
-        "Skill taught in exchange for the wanted item.",
+        "Skill taught for the wanted item. Journal quests use core/src/quests.rs instead.",
     ),
     cfg(
         51,
         "Reward exp",
         Number,
-        "Exp given in exchange for the wanted item.",
+        "Exp given for the wanted item. Journal quests use core/src/quests.rs instead.",
     ),
     cfg(
         52,

@@ -1,0 +1,668 @@
+//! Private, paced NPC conversations. Only quest facts survive leaving the speaker.
+
+use crate::{game_state::GameState, helpers, quest_completion};
+use core::constants::{
+    CharacterFlags, MAXTCHARS, POTION_TEMPLATE_IDS, TICKS, USE_ACTIVE, WN_BODY, WN_RHAND,
+};
+use core::quests::{QUEST_DEFS, QuestDef};
+use core::{skills, traits, types::Character};
+use serde::Deserialize;
+use std::{collections::HashMap, sync::LazyLock};
+
+/// Condition checked before delivering a line. Event gates require an explicit notification.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Gate {
+    Pause,
+    Look,
+    Equipped,
+    Potion,
+    Slain,
+}
+
+/// An authored beat, independent of the number of chat messages required to show it.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Line {
+    pub text: String,
+    pub delay_seconds: Option<u32>,
+    pub wait_for: Option<Gate>,
+    pub reminder: Option<String>,
+    pub reminder_seconds: Option<u32>,
+}
+
+impl Line {
+    /// Checks authored timing, text and substitutions.
+    ///
+    /// # Arguments
+    /// * `placeholders` - Allowed names without braces.
+    ///
+    /// # Returns
+    /// * An error describing the first invalid field.
+    pub(crate) fn validate(&self, placeholders: &[&str]) -> Result<(), String> {
+        for seconds in [self.delay_seconds, self.reminder_seconds]
+            .into_iter()
+            .flatten()
+        {
+            if !(1..=86400).contains(&seconds) {
+                return Err("dialogue intervals must be 1..=86400 seconds".into());
+            }
+        }
+        if self.reminder_seconds.is_some() && self.reminder.is_none() {
+            return Err("reminder_seconds requires reminder text".into());
+        }
+        for text in std::iter::once(&self.text).chain(&self.reminder) {
+            if text.trim().is_empty() {
+                return Err("empty dialogue".into());
+            }
+            let mut literal = text.clone();
+            for name in placeholders {
+                literal = literal.replace(&format!("{{{name}}}"), "");
+            }
+            if literal.contains(['{', '}']) {
+                return Err(format!("unknown or malformed placeholder in {text:?}"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Checks continuously observable gates; look and kill events are delivered separately.
+///
+/// # Arguments
+/// * `gs` - World containing the player and items.
+/// * `player` - Character index.
+/// * `gate` - Condition before the next line.
+///
+/// # Returns
+/// * Whether the next line may play without an event.
+pub(crate) fn gate_satisfied(gs: &GameState, player: usize, gate: Gate) -> bool {
+    let ch = &gs.characters[player];
+    match gate {
+        Gate::Pause => true,
+        Gate::Look | Gate::Slain => false,
+        Gate::Equipped => ch.worn[WN_BODY] != 0 && ch.worn[WN_RHAND] != 0,
+        Gate::Potion => ch.item.iter().chain([&ch.citem]).any(|&id| {
+            id != 0
+                && gs
+                    .items
+                    .get(id as usize)
+                    .is_some_and(|item| POTION_TEMPLATE_IDS.contains(&usize::from(item.temp)))
+        }),
+    }
+}
+
+/// Prefer a natural break within the tell limit; never split a UTF-8 character.
+///
+/// # Arguments
+/// * `text` - Remaining personalized message.
+///
+/// # Returns
+/// * The next tell and the unconsumed suffix.
+fn split_tell(text: &str) -> (&str, &str) {
+    let Some((end, _)) = text.char_indices().nth(200) else {
+        return (text, "");
+    };
+    let head = &text[..end];
+    let split = head
+        .rfind('\n')
+        .or_else(|| head.rfind(". ").map(|i| i + 1))
+        .or_else(|| head.rfind(char::is_whitespace))
+        .filter(|&i| i > 0)
+        .unwrap_or(end);
+    text.split_at(split)
+}
+
+/// Sends private NPC speech directly to the intended character, not via a name lookup.
+///
+/// # Arguments
+/// * `gs` - Active world.
+/// * `npc` - Speaker index.
+/// * `player` - Listener index.
+/// * `message` - Rendered dialogue.
+pub(crate) fn tell(gs: &mut GameState, npc: usize, player: usize, message: &str) {
+    let mut rest = message.trim();
+    while !rest.is_empty() {
+        let (part, tail) = split_tell(rest);
+        gs.do_character_log(
+            player,
+            core::types::FontColor::Yellow,
+            &format!(
+                "{} tells you: \"{}\"\n",
+                gs.characters[npc].get_name(),
+                part
+            ),
+        );
+        rest = tail.trim_start();
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Script {
+    quest: Option<u8>,
+    npc: Option<u16>,
+    introduction: Vec<Line>,
+    #[serde(default)]
+    reminder: Vec<Line>,
+    #[serde(default)]
+    ready_to_complete: Vec<Line>,
+    #[serde(default)]
+    completion: Vec<Line>,
+    #[serde(default)]
+    completed: Vec<Line>,
+    #[serde(default)]
+    wrong_item: Vec<Line>,
+    #[serde(default)]
+    second_lesson: Vec<Line>,
+}
+
+type Scripts = HashMap<u16, Script>;
+static SCRIPTS: LazyLock<Result<Scripts, String>> =
+    LazyLock::new(|| parse(include_str!("../assets/dialogue/quests.yaml")));
+
+/// Resolve stable quest IDs to speakers once, rejecting missing or ambiguous bindings.
+///
+/// # Arguments
+/// * `source` - Embedded YAML.
+///
+/// # Returns
+/// * Validated scripts indexed by NPC template or an authoring error.
+fn parse(source: &str) -> Result<Scripts, String> {
+    let entries: Vec<Script> = serde_yaml::from_str(source).map_err(|e| e.to_string())?;
+    let mut scripts = Scripts::new();
+    for script in entries {
+        let npc = match (script.quest, script.npc) {
+            (Some(id), None) => QUEST_DEFS
+                .iter()
+                .find(|q| q.id == id)
+                .and_then(|q| q.npc_temp)
+                .ok_or_else(|| format!("quest {id} has no known speaker"))?,
+            (None, Some(npc))
+                if npc > 0
+                    && usize::from(npc) < MAXTCHARS
+                    && quest_completion::find_by_npc_temp(npc).is_none() =>
+            {
+                npc
+            }
+            _ => return Err("use one valid quest ID or untracked NPC template".into()),
+        };
+        if script.introduction.is_empty()
+            || !matches!(script.introduction[0].wait_for, None | Some(Gate::Pause))
+        {
+            return Err(format!(
+                "NPC {npc}: introduction needs an immediate opening line"
+            ));
+        }
+        let skill = quest_completion::find_by_npc_temp(npc)
+            .and_then(|q| q.turn_in)
+            .map_or(0, |turn| turn.skill);
+        let names: &[&str] = if skill == 0 {
+            &["player", "npc"]
+        } else {
+            &["player", "npc", "skill"]
+        };
+        let dual_trainer = matches!(skill, skills::SK_STUN | skills::SK_CURSE);
+        if dual_trainer == script.second_lesson.is_empty() {
+            return Err(format!(
+                "NPC {npc}: second_lesson required only for dual trainers"
+            ));
+        }
+        for (event, lines) in [
+            ("introduction", &script.introduction),
+            ("reminder", &script.reminder),
+            ("ready_to_complete", &script.ready_to_complete),
+            ("completion", &script.completion),
+            ("completed", &script.completed),
+            ("wrong_item", &script.wrong_item),
+            ("second_lesson", &script.second_lesson),
+        ] {
+            if script.quest.is_some() && event != "second_lesson" && lines.is_empty() {
+                return Err(format!("NPC {npc}: missing or empty {event}"));
+            }
+            for line in lines {
+                line.validate(names)
+                    .map_err(|e| format!("NPC {npc} {event}: {e}"))?;
+                if line.wait_for == Some(Gate::Slain) {
+                    return Err(format!(
+                        "NPC {npc}: slain requires the tutorial kill handler"
+                    ));
+                }
+                if line.reminder.is_some() && matches!(line.wait_for, None | Some(Gate::Pause)) {
+                    return Err(format!(
+                        "NPC {npc}: a line reminder requires an action gate"
+                    ));
+                }
+            }
+        }
+        if scripts.insert(npc, script).is_some() {
+            return Err(format!("duplicate speaker {npc}"));
+        }
+    }
+    for quest in QUEST_DEFS {
+        if let Some(npc) = quest.npc_temp
+            && !scripts.contains_key(&npc)
+        {
+            return Err(format!("missing dialogue for NPC {npc}"));
+        }
+    }
+    Ok(scripts)
+}
+
+/// Force validation before opening the game world.
+///
+/// # Returns
+/// * A file-qualified error on invalid dialogue.
+pub(crate) fn validate() -> Result<(), String> {
+    SCRIPTS
+        .as_ref()
+        .map(|_| ())
+        .map_err(|e| format!("dialogue/quests.yaml: {e}"))
+}
+
+/// Check whether an NPC uses per-player rather than template greeting suppression.
+///
+/// # Arguments
+/// * `npc` - Speaker template.
+///
+/// # Returns
+/// * Whether a validated script exists.
+pub(crate) fn scripted(npc: u16) -> bool {
+    SCRIPTS
+        .as_ref()
+        .expect("validated dialogue")
+        .contains_key(&npc)
+}
+
+/// Resolve class variants once for both speech and the actual reward.
+///
+/// # Arguments
+/// * `player` - Recipient of the teaching.
+/// * `skill` - Base skill configured on the quest.
+///
+/// # Returns
+/// * The skill offered for this turn-in.
+pub(crate) fn offered_skill(player: &Character, skill: usize) -> usize {
+    if !matches!(skill, skills::SK_STUN | skills::SK_CURSE) {
+        return skill;
+    }
+    let class = player.kindred as u32;
+    let alternate = class & (traits::KIN_TEMPLAR | traits::KIN_ARCHTEMPLAR) != 0
+        || (class & traits::KIN_SEYAN_DU != 0 && player.skill[skill][0] != 0);
+    match skill {
+        skills::SK_STUN if alternate => skills::SK_IMMUN,
+        skills::SK_CURSE if alternate => skills::SK_SURROUND,
+        _ => skill,
+    }
+}
+
+/// Decide whether an existing completion closes this offer. Seyan'Du can still
+/// return to a dual trainer for the second, distinct reward.
+///
+/// # Arguments
+/// * `quest` - Shared journal entry.
+/// * `player` - Recipient, including saved completion and current skills.
+/// * `skill` - Class-adjusted reward.
+///
+/// # Returns
+/// * Whether the speaker should decline further hand-ins.
+pub(crate) fn finished(quest: &QuestDef, player: &Character, skill: usize) -> bool {
+    let completed = player.future3[1] & (1 << quest.id) != 0;
+    let Some(turn) = quest.turn_in else {
+        return completed;
+    };
+    if turn.repeatable {
+        return false;
+    }
+    let second_lesson = player.kindred as u32 & traits::KIN_SEYAN_DU != 0 && skill != turn.skill;
+    (completed && !second_lesson) || (skill != 0 && player.skill[skill][0] != 0)
+}
+
+/// Pending sequence or, after the last line, a per-encounter greeting suppression marker.
+pub(crate) struct Conversation {
+    speaker: u16,
+    lines: &'static [Line],
+    next: usize,
+    due: i32,
+    skill: usize,
+}
+
+impl Conversation {
+    /// Deliver at most one beat, allowing a satisfied action to bypass the reminder timer.
+    ///
+    /// # Arguments
+    /// * `gs` - Live world and clock.
+    /// * `npc` - Speaker index.
+    /// * `player` - Listener index.
+    /// * `looked` - Whether this call came from a manual look at the speaker.
+    fn advance(&mut self, gs: &mut GameState, npc: usize, player: usize, looked: bool) {
+        let Some(line) = self.lines.get(self.next) else {
+            return;
+        };
+        let gate = line.wait_for.unwrap_or(Gate::Pause);
+        let now = gs.globals.ticker;
+        let due = now.wrapping_sub(self.due) >= 0;
+        let ready = gate_satisfied(gs, player, gate) || (looked && gate == Gate::Look);
+        let text = if ready {
+            if gate == Gate::Pause && !due {
+                return;
+            }
+            self.next += 1;
+            self.due = now.wrapping_add(line.delay_seconds.unwrap_or(6) as i32 * TICKS);
+            &line.text
+        } else {
+            if !due {
+                return;
+            }
+            let Some(reminder) = &line.reminder else {
+                return;
+            };
+            self.due = now.wrapping_add(line.reminder_seconds.unwrap_or(30) as i32 * TICKS);
+            reminder
+        };
+        let rendered = text
+            .replace("{skill}", skills::get_skill_name(self.skill))
+            .replace("{npc}", gs.characters[npc].get_name())
+            .replace("{player}", gs.characters[player].get_name());
+        tell(gs, npc, player, &rendered);
+    }
+}
+
+/// Dialogue triggers shared by automatic sight, explicit speech and item transfers.
+pub(crate) enum Event {
+    Sight,
+    Greeting,
+    Accepted(usize),
+    WrongItem,
+}
+
+fn holding(gs: &GameState, player: usize, wanted: i32) -> bool {
+    let ch = &gs.characters[player];
+    wanted > 0
+        && ch
+            .item
+            .iter()
+            .chain(&ch.worn)
+            .chain([&ch.citem])
+            .any(|&id| {
+                id != 0
+                    && gs
+                        .items
+                        .get(id as usize)
+                        .is_some_and(|item| i32::from(item.temp) == wanted)
+            })
+}
+
+fn greeting(
+    script: &'static Script,
+    quest: &QuestDef,
+    gs: &GameState,
+    player: usize,
+    skill: usize,
+) -> &'static [Line] {
+    let ch = &gs.characters[player];
+    let bit = 1 << quest.id;
+    if finished(quest, ch, skill) {
+        return &script.completed;
+    }
+    if quest
+        .turn_in
+        .is_some_and(|turn| holding(gs, player, i32::from(turn.item)))
+    {
+        return &script.ready_to_complete;
+    }
+    if ch.future3[quest_completion::QUEST_STARTED_IDX] & bit == 0 {
+        &script.introduction
+    } else {
+        &script.reminder
+    }
+}
+
+/// Dispatch an interaction without resetting active dialogue on repeated sight notifications.
+///
+/// # Arguments
+/// * `gs` - Active world.
+/// * `npc` - Speaker index.
+/// * `player` - Listener index.
+/// * `event` - Interaction that selected the sequence.
+///
+/// # Returns
+/// * Whether this speaker replaces the legacy greeting.
+pub(crate) fn interact(gs: &mut GameState, npc: usize, player: usize, event: Event) -> bool {
+    let speaker = gs.characters[npc].temp;
+    let Some(script) = SCRIPTS.as_ref().expect("validated dialogue").get(&speaker) else {
+        return false;
+    };
+    let quest = quest_completion::find_by_npc_temp(speaker);
+    let key = (player, npc);
+    if !gs.characters[player].is_player() {
+        return true;
+    }
+    if let Some(active) = gs.conversations.get(&key)
+        && active.speaker == speaker
+        && (matches!(event, Event::Sight)
+            || (matches!(event, Event::Greeting) && active.next < active.lines.len()))
+    {
+        return true;
+    }
+    let skill = match event {
+        Event::Accepted(skill) => skill,
+        _ => quest
+            .and_then(|q| q.turn_in)
+            .map_or(0, |t| offered_skill(&gs.characters[player], t.skill)),
+    };
+    let lines = match event {
+        Event::Accepted(skills::SK_STUN | skills::SK_CURSE)
+            if gs.characters[player].kindred as u32 & traits::KIN_SEYAN_DU != 0 =>
+        {
+            &script.second_lesson[..]
+        }
+        Event::Accepted(_) => &script.completion[..],
+        Event::WrongItem => &script.wrong_item,
+        Event::Sight | Event::Greeting => {
+            if let Some(quest) = quest {
+                greeting(script, quest, gs, player, skill)
+            } else if speaker == 180
+                && gs.characters[player].kindred as u32 & traits::KIN_PURPLE != 0
+            {
+                &script.completed
+            } else if !script.ready_to_complete.is_empty()
+                && holding(gs, player, gs.characters[npc].data[49])
+            {
+                &script.ready_to_complete
+            } else if gs.conversations.contains_key(&key) && !script.reminder.is_empty() {
+                &script.reminder
+            } else {
+                &script.introduction
+            }
+        }
+    };
+    if lines.is_empty() {
+        if matches!(event, Event::Accepted(_))
+            && let Some(active) = gs.conversations.get_mut(&key)
+        {
+            active.next = active.lines.len();
+        }
+        return false;
+    }
+    let mut conversation = Conversation {
+        speaker,
+        lines,
+        next: 0,
+        due: gs.globals.ticker,
+        skill,
+    };
+    conversation.advance(gs, npc, player, false);
+    gs.conversations.insert(key, conversation);
+    if quest.is_some() && matches!(event, Event::Sight | Event::Greeting) {
+        quest_completion::record_quest_started(gs, npc, player);
+    }
+    true
+}
+
+/// Deliver a deliberate look only to the matching speaker's waiting sequence.
+///
+/// # Arguments
+/// * `gs` - Active world.
+/// * `npc` - Character being looked at.
+/// * `player` - Observer.
+pub(crate) fn look(gs: &mut GameState, npc: usize, player: usize) {
+    let key = (player, npc);
+    if let Some(mut conversation) = gs.conversations.remove(&key) {
+        if conversation.speaker == gs.characters[npc].temp
+            && helpers::get_distance(gs, npc, player) < 3.5
+        {
+            conversation.advance(gs, npc, player, true);
+            gs.conversations.insert(key, conversation);
+        }
+    }
+}
+
+/// Drop departed listeners and advance timed beats without scanning the character array.
+///
+/// # Arguments
+/// * `gs` - World after the clock advances.
+pub(crate) fn tick(gs: &mut GameState) {
+    if gs.conversations.is_empty() {
+        return;
+    }
+    let mut active = std::mem::take(&mut gs.conversations);
+    active.retain(|&(player, npc), conversation| {
+        let speaker = &gs.characters[npc];
+        let listener = &gs.characters[player];
+        if speaker.used != USE_ACTIVE
+            || speaker.temp != conversation.speaker
+            || listener.used != USE_ACTIVE
+            || !listener.is_player()
+            || (speaker.flags | listener.flags) & CharacterFlags::Body.bits() != 0
+            || helpers::get_distance(gs, npc, player) >= 3.5
+        {
+            return false;
+        }
+        conversation.advance(gs, npc, player, false);
+        true
+    });
+    gs.conversations = active;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_helpers::{add_test_player, attach_test_socket, logged_text, with_test_gs};
+    use core::string_operations::write_ascii_into_fixed;
+
+    #[test]
+    fn embedded_scripts_reject_missing_bindings_typos_and_bad_placeholders() {
+        validate().unwrap();
+        let source = include_str!("../assets/dialogue/quests.yaml");
+        for (from, to) in [
+            ("quest: 1 ", "quest: 0 "),
+            ("reminder:", "remidner:"),
+            ("{player}", "{playername}"),
+            ("delay_seconds: 5", "delay_seconds: 0"),
+        ] {
+            assert!(parse(&source.replacen(from, to, 1)).is_err(), "{to}");
+        }
+    }
+
+    #[test]
+    fn split_tell_never_truncates_even_a_long_unicode_word() {
+        let text = format!(
+            "First sentence. {}. {}",
+            "é".repeat(407),
+            "last ".repeat(45)
+        );
+        let mut rest = text.as_str();
+        assert_eq!(split_tell(rest).0, "First sentence.");
+        let mut joined = String::new();
+        while !rest.is_empty() {
+            let (part, tail) = split_tell(rest);
+            assert!((1..=200).contains(&part.chars().count()));
+            joined.push_str(part);
+            rest = tail;
+        }
+        assert_eq!(joined, text);
+    }
+
+    #[test]
+    fn jamil_paces_each_player_independently_and_remembers_the_offer() {
+        with_test_gs(|gs| {
+            let (player, nr) = add_test_player(gs);
+            attach_test_socket(gs, nr);
+            gs.characters[2].used = USE_ACTIVE;
+            gs.characters[2].temp = 25;
+            write_ascii_into_fixed(&mut gs.characters[2].name, "Jamil");
+            gs.characters[3] = gs.characters[player];
+            gs.characters[3].player = 0;
+            for id in 1..=3 {
+                gs.characters[id].x = 400 + id as i16;
+                gs.characters[id].y = 400;
+                gs.characters[id].skill[skills::SK_PERCEPT][5] = 10;
+                gs.map[400 + id + 400 * core::constants::SERVER_MAPX as usize].light = 64;
+            }
+            crate::talk::answer_greeting(gs, 2, player);
+            let first = logged_text(gs, nr);
+            assert!(first.contains("Greetings, Tester!"));
+            assert!(first.contains("thing I have left of him."));
+            assert!(!first.contains("Thieves House"));
+            gs.players[nr].tptr = 0;
+            gs.globals.ticker += 5 * TICKS - 1;
+            crate::driver::npc_see(gs, 2, player);
+            crate::driver::npc_see(gs, 2, 3);
+            tick(gs);
+            assert!(logged_text(gs, nr).is_empty());
+            gs.globals.ticker += 1;
+            tick(gs);
+            assert!(logged_text(gs, nr).contains("Thieves House"));
+            assert_eq!(gs.conversations[&(3, 2)].next, 1);
+            gs.characters[player].x += 5;
+            tick(gs);
+            assert!(!gs.conversations.contains_key(&(player, 2)));
+            gs.characters[player].x -= 5;
+            gs.characters[player].future3[quest_completion::QUEST_ITEM_OBTAINED_IDX] |= 2;
+            interact(gs, 2, player, Event::Sight);
+            assert!(logged_text(gs, nr).contains("Have you found my amulet yet"));
+            gs.items[20].temp = 105;
+            gs.characters[player].citem = 20;
+            crate::talk::answer_greeting(gs, 2, player);
+            assert!(logged_text(gs, nr).contains("I'd know that amulet"));
+        });
+    }
+
+    #[test]
+    fn action_gate_repeats_only_when_due_and_accepts_only_the_speakers_look() {
+        static LINES: LazyLock<Vec<Line>> = LazyLock::new(|| {
+            serde_yaml::from_str(
+                "- text: Done\n  wait_for: look\n  reminder: Look here\n  reminder_seconds: 2",
+            )
+            .unwrap()
+        });
+        with_test_gs(|gs| {
+            let (player, nr) = add_test_player(gs);
+            attach_test_socket(gs, nr);
+            gs.characters[2].used = USE_ACTIVE;
+            gs.characters[2].x = 10;
+            gs.characters[2].y = 10;
+            gs.conversations.insert(
+                (player, 2),
+                Conversation {
+                    speaker: gs.characters[2].temp,
+                    lines: &LINES,
+                    next: 0,
+                    due: gs.globals.ticker,
+                    skill: 0,
+                },
+            );
+            tick(gs);
+            look(gs, 3, player);
+            gs.globals.ticker += 2 * TICKS - 1;
+            tick(gs);
+            assert_eq!(logged_text(gs, nr).matches("Look here").count(), 1);
+            gs.globals.ticker += 1;
+            tick(gs);
+            assert_eq!(logged_text(gs, nr).matches("Look here").count(), 2);
+            look(gs, 2, player);
+            assert!(logged_text(gs, nr).contains("Done"));
+        });
+    }
+}
