@@ -366,6 +366,29 @@ pub struct TalentNode {
     pub effect: TalentEffect,
 }
 
+impl TalentNode {
+    /// Copies this node into another slot with its own prerequisites.
+    ///
+    /// Used to give each vertical path its own copy of a shared talent so the
+    /// paths stay strictly linear.
+    ///
+    /// # Arguments
+    ///
+    /// * `slot` - Slot of the copy.
+    /// * `prereqs` - Prerequisites of the copy.
+    ///
+    /// # Returns
+    ///
+    /// * The node with `slot` and `prereqs` replaced.
+    pub const fn at(self, slot: TalentRef, prereqs: &'static [TalentRef]) -> Self {
+        Self {
+            slot,
+            prereqs,
+            ..self
+        }
+    }
+}
+
 /// Accumulated talent stat bonuses for one character recompute.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TalentStatBonuses {
@@ -576,7 +599,11 @@ pub fn is_talent_layer_spent(talents: &[u8; 25], talent_layer: usize) -> bool {
 /// * `true` if the node is a root or any listed prerequisite is learned.
 /// * `false` otherwise.
 pub fn talent_prereqs_met(talents: &[u8; 25], node: &TalentNode) -> bool {
-    node.prereqs.is_empty() || node.prereqs.iter().any(|p| is_talent_slot_spent(talents, *p))
+    node.prereqs.is_empty()
+        || node
+            .prereqs
+            .iter()
+            .any(|p| is_talent_slot_spent(talents, *p))
 }
 
 /// Spend a single talent point on one node in a specific slot.
@@ -1139,16 +1166,52 @@ mod tests {
     }
 
     #[test]
-    fn no_duplicate_node_names() {
+    fn no_duplicate_node_names_within_a_column() {
         for tree in all_trees() {
             let mut seen = HashSet::new();
             for node in tree.nodes {
                 assert!(
-                    seen.insert(node.name),
-                    "tree {:?} has duplicate node name '{}'",
+                    seen.insert((node.name, node.slot.mask)),
+                    "tree {:?} has duplicate node name '{}' in one column",
                     tree.class,
                     node.name,
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn templar_harakim_mercenary_trees_are_two_strictly_linear_paths() {
+        for tree in [
+            &harakim::HARAKIM_TREE,
+            &mercenary::MERCENARY_TREE,
+            &templar::TEMPLAR_TREE,
+        ] {
+            let max_layer = tree.nodes.iter().map(|n| n.slot.layer).max().unwrap();
+            assert_eq!(tree.nodes.len(), 2 * max_layer as usize, "{:?}", tree.class);
+            for layer in 1..=max_layer {
+                for mask in [0b01, 0b10] {
+                    let node = tree
+                        .nodes
+                        .iter()
+                        .find(|n| n.slot == TalentRef { layer, mask })
+                        .unwrap_or_else(|| {
+                            panic!("{:?} missing layer {layer} mask {mask:#b}", tree.class)
+                        });
+                    let expected: &[TalentRef] = if layer == 1 {
+                        &[]
+                    } else {
+                        &[TalentRef {
+                            layer: layer - 1,
+                            mask,
+                        }]
+                    };
+                    assert_eq!(
+                        node.prereqs, expected,
+                        "{:?} '{}' must only follow its own column",
+                        tree.class, node.name
+                    );
+                }
             }
         }
     }
@@ -1362,6 +1425,14 @@ mod tests {
         t[2] = named_node(tree, "Dodge Boost I").slot.mask;
         assert!(talent_prereqs_met(&t, named_node(tree, "Dodge Boost II")));
         assert!(!talent_prereqs_met(&t, named_node(tree, "Spell Boost II")));
+
+        let mut left = [0u8; 25];
+        left[1] = named_node(tree, "Parasite").slot.mask;
+        assert!(talent_prereqs_met(&left, named_node(tree, "Spell Boost I")));
+        assert!(!talent_prereqs_met(
+            &left,
+            named_node(tree, "Dodge Boost I")
+        ));
     }
 
     #[test]
@@ -1810,7 +1881,7 @@ mod tests {
     fn templar_tree_matches_rank_milestone_design() {
         let tree = tree_for(Class::Templar).unwrap();
 
-        assert_eq!(tree.nodes.len(), 16);
+        assert_eq!(tree.nodes.len(), 24);
         assert_grants_skill(named_node(tree, "Renewal"), Skill::RainsOfRenewal);
         assert_grants_skill(named_node(tree, "Gash"), Skill::Gash);
         assert_attribute_percent(named_node(tree, "Strength Boost I"), Attribute::Strength, 5);
@@ -1854,7 +1925,7 @@ mod tests {
     fn harakim_tree_matches_rank_milestone_design() {
         let tree = tree_for(Class::Harakim).unwrap();
 
-        assert_eq!(tree.nodes.len(), 16);
+        assert_eq!(tree.nodes.len(), 24);
         assert_replaces_skill(
             named_node(tree, "Lava Blast"),
             Skill::Blast,

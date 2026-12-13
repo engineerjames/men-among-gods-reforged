@@ -1143,7 +1143,7 @@ mod tests {
             let cn = 1;
             give_class_and_points(gs, cn, KIN_TEMPLAR, 1);
             for layer in 1..=8 {
-                gs.characters[cn].future1[layer] |= 0b0000_0001;
+                gs.characters[cn].future1[layer] |= 0b0000_0010;
             }
             gs.characters[cn].skill[Skill::Warcry as usize][SkillIndex::BaseValue as usize] = 12;
             gs.characters[cn].skill[Skill::Warcry as usize][SkillIndex::MaxValue as usize] = 100;
@@ -1198,7 +1198,7 @@ mod tests {
             let cn = 1;
             give_class_and_points(gs, cn, KIN_TEMPLAR, 1);
             for layer in 1..=8 {
-                gs.characters[cn].future1[layer] |= 0b0000_0001;
+                gs.characters[cn].future1[layer] |= 0b0000_0010;
             }
             gs.characters[cn].skill[Skill::Warcry as usize][SkillIndex::BaseValue as usize] = 12;
             gs.characters[cn].skill[Skill::Warcry as usize][SkillIndex::MaxValue as usize] = 100;
@@ -1572,7 +1572,7 @@ mod tests {
             let cn = 1;
             give_class_and_points(gs, cn, KIN_HARAKIM, 1);
             for layer in 1..=6 {
-                gs.characters[cn].future1[layer] |= 0b0000_0001;
+                gs.characters[cn].future1[layer] |= 0b0000_0010;
             }
 
             learn_talent(gs, cn, harakim_slot("Spellcaster Kindred Spirit")).unwrap();

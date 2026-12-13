@@ -129,13 +129,35 @@ const INTELLIGENCE_BOOST_2: TalentRef = TalentRef {
     mask: 0b0000_0001,
 };
 
-// Layer 12 — capstone
+// Layer 12 — capstone, one copy per path
 const ALL_SKILLS_BOOST_1: TalentRef = TalentRef {
     layer: 12,
     mask: 0b0000_0010,
 };
 
+const ALL_SKILLS_BOOST_1_L: TalentRef = TalentRef {
+    layer: 12,
+    mask: 0b0000_0001,
+};
+
+const CAPSTONE: TalentNode = TalentNode {
+    slot: ALL_SKILLS_BOOST_1,
+    name: "All Skills Boost I",
+    description: "Capstone: increase all of your attributes by 5%.",
+    cost: 1,
+    prereqs: &[STRENGTH_BOOST_2],
+    effect: TalentEffect::AttributesPercent {
+        attrs: &[Attribute::Braveness],
+        percents: &[25],
+    },
+};
+
 /// The full mercenary talent tree.
+///
+/// Two strictly linear paths: the right column (mask bit 1) starts at
+/// Gunpowder Flash and the left column (mask bit 0) starts at Parasite. Every
+/// node's only prerequisite is the node above it in the same column, so the
+/// first pick locks the player into that path.
 pub static MERCENARY_TREE: TalentTree = TalentTree {
     class: Class::Mercenary,
     nodes: &[
@@ -166,7 +188,7 @@ pub static MERCENARY_TREE: TalentTree = TalentTree {
             name: "Dodge Boost I",
             description: "Increase your dodge chance by 5%.",
             cost: 1,
-            prereqs: &[GUNPOWDER_FLASH, PARASITE],
+            prereqs: &[GUNPOWDER_FLASH],
             effect: TalentEffect::DodgeChancePercent { percent: 5 },
         },
         TalentNode {
@@ -174,7 +196,7 @@ pub static MERCENARY_TREE: TalentTree = TalentTree {
             name: "Spell Boost I",
             description: "Increase the potency of your offensive spells by 5%.",
             cost: 1,
-            prereqs: &[GUNPOWDER_FLASH, PARASITE],
+            prereqs: &[PARASITE],
             effect: TalentEffect::AttributesPercent {
                 attrs: &[Attribute::Willpower],
                 percents: &[10],
@@ -370,16 +392,7 @@ pub static MERCENARY_TREE: TalentTree = TalentTree {
                 percents: &[10],
             },
         },
-        TalentNode {
-            slot: ALL_SKILLS_BOOST_1,
-            name: "All Skills Boost I",
-            description: "Capstone: increase all of your attributes by 5%.",
-            cost: 1,
-            prereqs: &[STRENGTH_BOOST_2, INTELLIGENCE_BOOST_2],
-            effect: TalentEffect::AttributesPercent {
-                attrs: &[Attribute::Braveness],
-                percents: &[25],
-            },
-        },
+        CAPSTONE,
+        CAPSTONE.at(ALL_SKILLS_BOOST_1_L, &[INTELLIGENCE_BOOST_2]),
     ],
 };

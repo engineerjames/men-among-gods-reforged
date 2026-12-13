@@ -1650,22 +1650,22 @@ mod tests {
         );
     }
 
-    /// Status: learning one root talent unlocks the next layer without
-    /// requiring both root options.
+    /// Status: a root pick unlocks only the next node in its own column;
+    /// the other column's node stays locked.
     #[test]
-    fn node_status_next_layer_available_after_one_prior_pick() {
+    fn node_status_next_layer_available_only_on_chosen_path() {
         let mut talents = [0u8; 25];
         talents[0] = 1;
-        talents[1] = 0b01;
+        talents[1] = 0b10;
         let tree = tree_for(Class::Mercenary).unwrap();
-        let dodge = tree
-            .nodes
-            .iter()
-            .find(|n| n.name == "Dodge Boost I")
-            .unwrap();
+        let by_name = |name: &str| tree.nodes.iter().find(|n| n.name == name).unwrap();
         assert_eq!(
-            TalentPanel::node_status(dodge, &talents),
+            TalentPanel::node_status(by_name("Dodge Boost I"), &talents),
             NodeStatus::Available
+        );
+        assert_eq!(
+            TalentPanel::node_status(by_name("Spell Boost I"), &talents),
+            NodeStatus::Locked
         );
     }
 

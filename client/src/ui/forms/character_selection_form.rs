@@ -49,8 +49,7 @@ const DELETE_BTN_GAP: i32 = 12;
 const CREATE_BTN_LABEL: &str = "Create New Character";
 
 /// Width of the create-character button (label plus 6px padding each side).
-const CREATE_BTN_W: u32 =
-    CREATE_BTN_LABEL.len() as u32 * font_cache::BITMAP_GLYPH_ADVANCE + 12;
+const CREATE_BTN_W: u32 = CREATE_BTN_LABEL.len() as u32 * font_cache::BITMAP_GLYPH_ADVANCE + 12;
 
 /// Height of the create-character button.
 const CREATE_BTN_H: u32 = 15;
