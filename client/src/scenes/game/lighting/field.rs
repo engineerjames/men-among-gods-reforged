@@ -19,7 +19,9 @@
 //!
 //! Like the server, the light at a point is `max(sources, ambient)`; it is then
 //! mapped through the classic darkness curve and tinted for
-//! infravision/underwater tiles.
+//! infravision/underwater tiles. Where there is no ambient light, the curve's
+//! floor fades to black as source light drops below [`DARK_FADE_LIGHT`], so
+//! light pools in darkness have a soft edge.
 
 use mag_core::constants::{INFRARED, INVIS, MF_SIGHTBLOCK, TILEX, TILEY, UWATER};
 use mag_core::lighting::{LIGHT_MAX, LIGHT_RADIUS, brightness, continuous_darkness_f32};
@@ -33,7 +35,7 @@ pub(in crate::scenes::game) type Rgb = [f32; 3];
 const FADE_SECS: f32 = 0.12;
 
 /// Colour of the light itself: a subtle warm white applied to every lit pixel.
-const LIGHT_TINT: Rgb = [1.0, 0.8, 0.5];
+const LIGHT_TINT: Rgb = [1.0, 0.96, 0.88];
 
 /// Colour multiplier for underwater tiles.
 const UWATER_TINT: Rgb = [0.70, 0.88, 1.0];
@@ -46,6 +48,12 @@ const INFRARED_MIN_BRIGHTNESS: f32 = 0.55;
 
 /// Largest per-frame origin shift (in tiles) treated as a scroll.
 const MAX_SCROLL_SHIFT: i32 = 4;
+
+/// Source light (tile-light units) below which an unlit area (ambient < 1)
+/// fades towards black, so a light pool in darkness dims out gradually
+/// instead of sitting at the darkness curve's floor and then cutting to the
+/// black of hidden tiles.
+const DARK_FADE_LIGHT: f32 = 2.0;
 
 /// Relative amplitude of torch flicker.
 const FLICKER_AMOUNT: f32 = 0.06;
@@ -696,7 +704,11 @@ impl LightField {
         let max = f32::from(LIGHT_MAX);
         let light = source_light.max(p[0]).clamp(0.0, max);
         let k = (light * (BRIGHTNESS_LUT_LEN - 1) as f32 / max + 0.5) as usize;
-        let b = self.lut[k.min(BRIGHTNESS_LUT_LEN - 1)].max(p[4]);
+        // Where no ambient light reaches, fade the curve's floor out to black
+        // as the sources' light runs out.
+        let t = (source_light / DARK_FADE_LIGHT).clamp(0.0, 1.0);
+        let fade = p[0].clamp(0.0, 1.0).max(t * t * (3.0 - 2.0 * t));
+        let b = (self.lut[k.min(BRIGHTNESS_LUT_LEN - 1)] * fade).max(p[4]);
         [
             (p[1] * b * LIGHT_TINT[0]).clamp(0.0, 1.0),
             (p[2] * b * LIGHT_TINT[1]).clamp(0.0, 1.0),
@@ -888,11 +900,27 @@ mod tests {
         let infra = f.sample(10.0, 10.0);
         assert!(infra[0] >= INFRARED_MIN_BRIGHTNESS - 1e-6 && infra[1] < infra[0]);
         let water = f.sample(30.0, 30.0);
-        assert!(water[0] < water[2]);
+        assert!(water[2] / water[0] > LIGHT_TINT[2] / LIGHT_TINT[0]);
+        let mut map = dark_map();
+        let k = GameMap::tile_index(50, 50).unwrap();
+        map.tile_at_index_mut(k).unwrap().ambient = 1;
+        let f = field(&map, &[]);
         assert_eq!(
             f.sample(50.0, 50.0),
             LIGHT_TINT.map(|c| brightness(15.0) * c)
         );
+    }
+
+    #[test]
+    fn light_pool_in_darkness_fades_to_black() {
+        let f = field(&dark_map(), &[source_at(40, 40, 250.0)]);
+        let lum = |x: f32| f.sample(x, 40.0)[0];
+        // Bright core, then a monotonic fade instead of a floor at the curve minimum.
+        assert!(lum(40.0) > 0.99);
+        let profile: Vec<f32> = (0..=10).map(|d| lum(40.0 + d as f32)).collect();
+        assert!(profile.windows(2).all(|w| w[1] <= w[0]), "{profile:?}");
+        assert!(lum(49.0) < brightness(15.0), "{profile:?}");
+        assert_eq!(lum(51.0), 0.0);
     }
 
     #[test]
