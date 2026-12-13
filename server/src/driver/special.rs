@@ -1,9 +1,11 @@
+use crate::dialogue::{Gate, Line, gate_satisfied, tell};
 use crate::effect::EffectManager;
 use crate::game_state::GameState;
 use crate::god::God;
 use crate::{driver, player};
 use core::types::Character;
 use core::{constants::*, skills, traits::Class};
+use std::sync::LazyLock;
 
 struct Seen {
     co: usize,
@@ -1062,16 +1064,12 @@ fn npc_zoetje_face_resting_direction(gs: &mut GameState, cn: usize) -> bool {
 const ZOETJE_TUTORIAL_STEP_IDX: usize = 5;
 /// Character field used to rate-limit each player's tutorial messages.
 const ZOETJE_TUTORIAL_NEXT_TICK_IDX: usize = 6;
-/// Minimum interval between consecutive tutorial messages.
-const ZOETJE_TUTORIAL_MESSAGE_INTERVAL: i32 = TICKS * 12;
-/// Interval between nudges while the player has not met the current gate.
-const ZOETJE_TUTORIAL_REMINDER_INTERVAL: i32 = TICKS * 30;
 /// First tutorial step with no dialogue left; the tutorial is finished here.
 const ZOETJE_TUTORIAL_DONE_STEP: i32 = 8;
 /// Tutorial step whose line also hands the player a flask.
 const ZOETJE_FLASK_STEP: i32 = 4;
 /// Item template Zoetje hands out for potion brewing.
-const ZOETJE_FLASK_TEMPLATE: usize = 100;
+pub(crate) const ZOETJE_FLASK_TEMPLATE: usize = 100;
 /// Tutorial step whose line sends the player to fight the practice enemy.
 const ZOETJE_POTION_STEP: i32 = 6;
 /// Tutorial step delivered once the practice enemy is slain.
@@ -1085,13 +1083,11 @@ const ZOETJE_PRACTICE_ROOM_RADIUS: i32 = 3;
 /// Zoetje's room, where the player returns to find the exit portal.
 const ZOETJE_START_ROOM_POS: (usize, usize) = (HOME_START_X as usize, HOME_START_Y as usize);
 /// Character template spawned beside the player as a practice enemy.
-const ZOETJE_PRACTICE_ENEMY_TEMPLATE: usize = 12;
+pub(crate) const ZOETJE_PRACTICE_ENEMY_TEMPLATE: usize = 12;
 /// Relative `data[64]` self-destruct delay so an ignored practice enemy despawns.
 const ZOETJE_PRACTICE_ENEMY_LIFETIME: i32 = TICKS * 60 * 10;
 /// Fallback destination (Aston's Temple of Skua) when the tutorial cannot continue.
 const ZOETJE_FALLBACK_POS: (usize, usize) = (HOME_MERCENARY_X as usize, HOME_MERCENARY_Y as usize);
-/// What Zoetje tells the player before sending them to Aston early.
-const ZOETJE_FALLBACK_MESSAGE: &str = "The weave of the Temple of Rebirth is fraying- I cannot hold these halls together around you any longer. I will send you to the Temple of Skua in Aston instead. Go with the gods!";
 
 /// Returns the tutorial progress byte sent to the client in `SetCompletionData`.
 ///
@@ -1118,168 +1114,104 @@ pub fn zoetje_tutorial_step_for_client(ch: &Character) -> u8 {
         .clamp(0, i32::from(core::server_commands::TUTORIAL_STEP_LEFT) - 1) as u8
 }
 
-/// What the player must do before Zoetje will deliver a given tutorial line.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum ZoetjeGate {
-    /// Nothing beyond the normal pause between lines.
-    Pause,
-    /// Deliberately look at Zoetje (Ctrl + right-click).
-    Look,
-    /// Wear body armor and wield a weapon.
-    Equipped,
-    /// Carry a potion brewed from a garden flower.
-    Potion,
-    /// Slay the practice enemy; only the kill hook clears it.
-    Slain,
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ZoetjeDialogue {
+    weapons: ZoetjeWeapons,
+    inventory_full: String,
+    fallback: String,
+    tutorial: [Line; ZOETJE_TUTORIAL_DONE_STEP as usize],
 }
 
-/// Builds one personalized line of Zoetje's tutorial dialogue.
-///
-/// # Arguments
-///
-/// * `step` - Tutorial dialogue step to produce.
-/// * `player_name` - Name of the player receiving the tutorial.
-/// * `class` - Player's character class, used to select the suggested weapon.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ZoetjeWeapons {
+    harakim: String,
+    templar: String,
+    default: String,
+}
+
+static ZOETJE: LazyLock<ZoetjeDialogue> = LazyLock::new(|| {
+    ZoetjeDialogue::parse(core::quests::ZOETJE_DIALOGUE_YAML)
+        .expect("invalid core/src/quests/zoetje.yaml")
+});
+
+/// Check Zoetje's embedded tutorial before gameplay starts.
 ///
 /// # Returns
 ///
-/// * The dialogue and the gate that must be cleared before it is delivered,
-///   or `None` once the tutorial is complete.
-fn zoetje_tutorial_dialogue(
-    step: i32,
-    player_name: &str,
-    class: Class,
-) -> Option<(String, ZoetjeGate)> {
-    let weapon = match class {
-        Class::Harakim => "Harakim Dagger",
-        Class::Templar => "Templar Two-Handed Blade",
-        _ => "Mercenary Sword",
-    };
-
-    match step {
-        0 => Some((
-            format!(
-                "{}, welcome to the Temple of Rebirth. You've come back to our lands- a familiar face, reborn as a stranger.",
-                player_name
-            ),
-            ZoetjeGate::Pause,
-        )),
-        1 => Some((
-            format!(
-                "{}, rebirth can be confusing. Are you able to see fully with your new eyes? Please, hold the CTRL key and right-click me to look at me.",
-                player_name
-            ),
-            ZoetjeGate::Pause,
-        )),
-        2 => Some((
-            format!(
-                "You've opened the door, and set yourself on this mortal plain once more. But be ready for the dangers ahead of you- please take the armor and a {}. Open your inventory (press I), and equip for battle.",
-                weapon
-            ),
-            ZoetjeGate::Look,
-        )),
-        3 => Some((
-            "To do this once the item is in your inventory, hold shift + left-click to grab the item, then place it in the appropriate slot and press shift + left-click again to set it."
-                .to_owned(),
-            ZoetjeGate::Pause,
-        )),
-        ZOETJE_FLASK_STEP => Some((
-            "Now you're equipped for battle, and moving about! Here, take this flask. Please, take all the flowers from my garden you would like. You can use them with the flask to make a potion."
-                .to_owned(),
-            ZoetjeGate::Equipped,
-        )),
-        5 => Some((
-            "Hold Shift + Left-Click to gather flowers from the garden.".to_owned(),
-            ZoetjeGate::Pause,
-        )),
-        ZOETJE_POTION_STEP => Some((
-            "In the next room there is an enemy to practice your attacks on. You must remember how to fight! Always ensure your spells are active before approaching an enemy - cast Light and Protect on yourself, then hold Ctrl + Left-Click to attack."
-                .to_owned(),
-            ZoetjeGate::Potion,
-        )),
-        ZOETJE_SLAIN_STEP => Some((
-            format!(
-                "Well fought, {}! You haven't forgotten how to hold your own. When you are ready to leave my lands, hold Shift + Left-Click on the portal to step through it.",
-                player_name
-            ),
-            ZoetjeGate::Slain,
-        )),
-        _ => None,
-    }
+/// * A file-qualified error when the embedded dialogue is invalid.
+pub fn validate_zoetje_dialogue() -> Result<(), String> {
+    ZoetjeDialogue::parse(core::quests::ZOETJE_DIALOGUE_YAML)
+        .map(|_| ())
+        .map_err(|e| format!("core/src/quests/zoetje.yaml: {e}"))
 }
 
-/// Returns the nudge Zoetje repeats while the player has not cleared a gate.
-///
-/// # Arguments
-///
-/// * `gate` - Gate currently blocking tutorial progress.
-///
-/// # Returns
-///
-/// * The reminder text, or `None` for gates that should wait silently.
-fn zoetje_gate_reminder(gate: ZoetjeGate) -> Option<&'static str> {
-    match gate {
-        ZoetjeGate::Look => Some(
-            "Take a good look at me first: hold the CTRL key and right-click me. I'll wait for you.",
-        ),
-        ZoetjeGate::Equipped => Some(
-            "Don't be shy: put the armor on your body and take a weapon in hand. I'll wait for you.",
-        ),
-        ZoetjeGate::Potion => Some(
-            "Go on, pick a flower from my garden and use it with your flask to brew a potion. I'll send you onward once it's done.",
-        ),
-        ZoetjeGate::Pause | ZoetjeGate::Slain => None,
-    }
-}
-
-/// Reports whether the player has done what the current tutorial gate asks.
-///
-/// [`ZoetjeGate::Look`] and [`ZoetjeGate::Slain`] are never satisfied here;
-/// only their events (`NT_LOOK`, the practice-enemy kill hook) clear them.
-///
-/// # Arguments
-///
-/// * `gs` - Active game state containing the player.
-/// * `player` - Character index being tutored.
-/// * `gate` - Gate to evaluate.
-///
-/// # Returns
-///
-/// * `true` when the gate is cleared, otherwise `false`.
-fn zoetje_gate_satisfied(gs: &GameState, player: usize, gate: ZoetjeGate) -> bool {
-    match gate {
-        ZoetjeGate::Pause => true,
-        ZoetjeGate::Look | ZoetjeGate::Slain => false,
-        ZoetjeGate::Equipped => {
-            gs.characters[player].worn[WN_BODY] != 0 && gs.characters[player].worn[WN_RHAND] != 0
+impl ZoetjeDialogue {
+    /// Check the script against persisted step indices and the practice kill hook.
+    ///
+    /// # Arguments
+    ///
+    /// * `yaml` - Zoetje dialogue source.
+    ///
+    /// # Returns
+    ///
+    /// * The script or a configuration error.
+    fn parse(yaml: &str) -> Result<Self, String> {
+        let script: Self = serde_yaml::from_str(yaml).map_err(|e| e.to_string())?;
+        for (key, value) in [
+            ("weapons.harakim", &script.weapons.harakim),
+            ("weapons.templar", &script.weapons.templar),
+            ("weapons.default", &script.weapons.default),
+            ("inventory_full", &script.inventory_full),
+            ("fallback", &script.fallback),
+        ] {
+            if value.trim().is_empty() || value.contains(['{', '}']) {
+                return Err(format!("{key} requires non-empty literal text"));
+            }
         }
-        ZoetjeGate::Potion => zoetje_player_has_potion(gs, player),
+        for (step, line) in script.tutorial.iter().enumerate() {
+            line.validate(&["name", "weapon"])
+                .map_err(|e| format!("tutorial[{step}]: {e}"))?;
+            let gate = line.wait_for.unwrap_or(Gate::Pause);
+            if (gate == Gate::Slain) != (step == ZOETJE_SLAIN_STEP as usize) {
+                return Err(format!("only step {ZOETJE_SLAIN_STEP} must wait for slain"));
+            }
+            if line.delay_seconds.is_none() {
+                return Err(format!("tutorial[{step}] requires delay_seconds"));
+            }
+            if step == ZOETJE_FLASK_STEP as usize && gate == Gate::Pause {
+                return Err(format!("tutorial[{step}] needs a gate for flask delivery"));
+            }
+            if gate == Gate::Pause && line.reminder.is_some() {
+                return Err(format!("tutorial[{step}] cannot remind during a pause"));
+            }
+            if gate != Gate::Pause && line.reminder_seconds.is_none() {
+                return Err(format!("tutorial[{step}] requires a timed reminder"));
+            }
+        }
+        Ok(script)
     }
-}
 
-/// Reports whether the player is holding or carrying a flask potion.
-///
-/// # Arguments
-///
-/// * `gs` - Active game state containing the player and item instances.
-/// * `player` - Character index being tutored.
-///
-/// # Returns
-///
-/// * `true` when any carried item is a potion template, otherwise `false`.
-fn zoetje_player_has_potion(gs: &GameState, player: usize) -> bool {
-    let character = &gs.characters[player];
-    character
-        .item
-        .iter()
-        .copied()
-        .chain(std::iter::once(character.citem))
-        .any(|item| {
-            let item = item as usize;
-            item != 0
-                && item < MAXITEM
-                && POTION_TEMPLATE_IDS.contains(&usize::from(gs.items[item].temp))
-        })
+    /// Personalize a tutorial line or reminder.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - Validated template.
+    /// * `name` - Player's name.
+    /// * `class` - Player's class, used to choose the suggested weapon.
+    ///
+    /// # Returns
+    ///
+    /// * Text ready to send to the player.
+    fn render(&self, text: &str, name: &str, class: Class) -> String {
+        let weapon = match class {
+            Class::Harakim => &self.weapons.harakim,
+            Class::Templar => &self.weapons.templar,
+            _ => &self.weapons.default,
+        };
+        text.replace("{weapon}", weapon).replace("{name}", name)
+    }
 }
 
 /// Reports whether the player just cleared an action gate, so Zoetje can
@@ -1295,14 +1227,9 @@ fn zoetje_player_has_potion(gs: &GameState, player: usize) -> bool {
 /// # Returns
 ///
 /// * `true` when the line can be delivered immediately, otherwise `false`.
-fn zoetje_action_gate_just_cleared(
-    gs: &GameState,
-    player: usize,
-    step: i32,
-    gate: ZoetjeGate,
-) -> bool {
-    gate != ZoetjeGate::Pause
-        && zoetje_gate_satisfied(gs, player, gate)
+fn zoetje_action_gate_just_cleared(gs: &GameState, player: usize, step: i32, gate: Gate) -> bool {
+    gate != Gate::Pause
+        && gate_satisfied(gs, player, gate)
         // A full inventory would otherwise repeat the "make room" nudge every notify.
         && (step != ZOETJE_FLASK_STEP
             || gs.characters[player].get_next_inventory_slot().is_some())
@@ -1381,13 +1308,9 @@ fn zoetje_spawn_practice_enemy(gs: &mut GameState, player: usize) -> Option<usiz
 /// * `player` - Character index being sent on.
 fn zoetje_send_to_aston(gs: &mut GameState, cn: usize, player: usize) {
     if cn != 0 {
-        npc_zoetje_tell_player(gs, cn, player, ZOETJE_FALLBACK_MESSAGE);
+        tell(gs, cn, player, &ZOETJE.fallback);
     } else {
-        gs.do_character_log(
-            player,
-            core::types::FontColor::Yellow,
-            ZOETJE_FALLBACK_MESSAGE,
-        );
+        gs.do_character_log(player, core::types::FontColor::Yellow, &ZOETJE.fallback);
     }
 
     let (x, y) = ZOETJE_FALLBACK_POS;
@@ -1435,38 +1358,6 @@ fn zoetje_start_practice_fight(gs: &mut GameState, player: usize) -> bool {
         && zoetje_spawn_practice_enemy(gs, player).is_some()
 }
 
-/// Sends a player who left the practice room without a kill (death or relog) back to fight.
-///
-/// # Arguments
-///
-/// * `gs` - Active game state containing Zoetje and the player.
-/// * `cn` - Zoetje's character index.
-/// * `player` - Character index awaiting the practice kill.
-///
-/// # Returns
-///
-/// * `true` when the player was sent back (or on to Aston), `false` while they are still fighting.
-fn zoetje_retry_practice_fight(gs: &mut GameState, cn: usize, player: usize) -> bool {
-    if zoetje_player_in_practice_room(gs, player) {
-        return false;
-    }
-
-    gs.characters[player].future3[ZOETJE_TUTORIAL_NEXT_TICK_IDX] = gs
-        .globals
-        .ticker
-        .saturating_add(ZOETJE_TUTORIAL_REMINDER_INTERVAL);
-    npc_zoetje_tell_player(
-        gs,
-        cn,
-        player,
-        "Back on your feet? Good - let's try that again. Cast Light and Protect on yourself first, then hold Ctrl + Left-Click to attack.",
-    );
-    if !zoetje_start_practice_fight(gs, player) {
-        zoetje_send_to_aston(gs, cn, player);
-    }
-    true
-}
-
 /// Advances the tutorial when a tutored player slays a practice enemy.
 ///
 /// Called from `do_character_killed`; the practice room is outside Zoetje's
@@ -1493,7 +1384,7 @@ pub fn zoetje_practice_enemy_killed(gs: &mut GameState, victim_temp: u16, killer
     });
     match zoetje {
         Some(cn) => {
-            npc_zoetje_advance_tutorial(gs, cn, killer, Some(ZoetjeGate::Slain), false);
+            npc_zoetje_advance_tutorial(gs, cn, killer, Some(Gate::Slain), false);
         }
         None => {
             log::error!("Zoetje is missing; sending character {killer} to Aston");
@@ -1529,7 +1420,8 @@ fn zoetje_give_flask(gs: &mut GameState, player: usize) -> bool {
 /// Sends the next tutorial line privately and advances that player's state.
 ///
 /// A line is only delivered once its gate is cleared; otherwise the player
-/// gets a periodic nudge and the tutorial stays on the same step.
+/// gets a periodic nudge and the tutorial stays on the same step. A pause
+/// line is skipped when the player already cleared the next line's gate.
 ///
 /// # Arguments
 ///
@@ -1543,19 +1435,42 @@ fn zoetje_give_flask(gs: &mut GameState, player: usize) -> bool {
 /// # Returns
 ///
 /// * `true` when a dialogue line or reminder was sent; otherwise `false`.
+///
+/// # Panics
+///
+/// * If the validated script lacks a required delay or gate reminder.
 fn npc_zoetje_advance_tutorial(
     gs: &mut GameState,
     cn: usize,
     player: usize,
-    gate_override: Option<ZoetjeGate>,
+    gate_override: Option<Gate>,
     throttled: bool,
 ) -> bool {
-    let step = gs.characters[player].future3[ZOETJE_TUTORIAL_STEP_IDX];
-    let name = gs.characters[player].get_name().to_owned();
-    let class = Class::from(gs.characters[player].kindred);
-    let Some((message, gate)) = zoetje_tutorial_dialogue(step, &name, class) else {
+    let mut step = gs.characters[player].future3[ZOETJE_TUTORIAL_STEP_IDX];
+    // A pause that explains the next gate is moot once the player already cleared it;
+    // skip it in its own time slot so the gated line doesn't land right behind it.
+    let gate_at = |step: i32| {
+        ZOETJE
+            .tutorial
+            .get(step as usize)
+            .map(|line| line.wait_for.unwrap_or(Gate::Pause))
+    };
+    while gate_override.is_none()
+        && !throttled
+        && !matches!(
+            step,
+            ZOETJE_FLASK_STEP | ZOETJE_POTION_STEP | ZOETJE_SLAIN_STEP
+        )
+        && gate_at(step) == Some(Gate::Pause)
+        && gate_at(step + 1)
+            .is_some_and(|gate| gate != Gate::Pause && gate_satisfied(gs, player, gate))
+    {
+        step += 1;
+    }
+    let Some(line) = ZOETJE.tutorial.get(step as usize) else {
         return false;
     };
+    let gate = line.wait_for.unwrap_or(Gate::Pause);
 
     // An external event only ever clears the gate it corresponds to; it must
     // never skip ahead past an unrelated step's pause.
@@ -1569,35 +1484,32 @@ fn npc_zoetje_advance_tutorial(
         return false;
     }
 
-    if !cleared_by_event && !zoetje_gate_satisfied(gs, player, gate) {
-        if gate == ZoetjeGate::Slain {
-            return zoetje_retry_practice_fight(gs, cn, player);
-        }
-        let Some(reminder) = zoetje_gate_reminder(gate) else {
+    let character = &gs.characters[player];
+    let render =
+        |text: &str| ZOETJE.render(text, character.get_name(), Class::from(character.kindred));
+    let blocked = !cleared_by_event && !gate_satisfied(gs, player, gate);
+    if blocked || (step == ZOETJE_FLASK_STEP && character.get_next_inventory_slot().is_none()) {
+        // Only retry the fight if the player left the room without a kill (death or relog).
+        if gate == Gate::Slain && zoetje_player_in_practice_room(gs, player) {
             return false;
+        }
+        let reminder = if blocked {
+            render(line.reminder.as_deref().expect("validated gate reminder"))
+        } else {
+            ZOETJE.inventory_full.clone()
         };
-        npc_zoetje_tell_player(gs, cn, player, reminder);
-        gs.characters[player].future3[ZOETJE_TUTORIAL_NEXT_TICK_IDX] = gs
-            .globals
-            .ticker
-            .saturating_add(ZOETJE_TUTORIAL_REMINDER_INTERVAL);
+        gs.characters[player].future3[ZOETJE_TUTORIAL_NEXT_TICK_IDX] =
+            gs.globals.ticker.saturating_add(
+                TICKS * line.reminder_seconds.expect("validated reminder interval") as i32,
+            );
+        tell(gs, cn, player, &reminder);
+        if gate == Gate::Slain && !zoetje_start_practice_fight(gs, player) {
+            zoetje_send_to_aston(gs, cn, player);
+        }
         return true;
     }
 
-    if step == ZOETJE_FLASK_STEP && gs.characters[player].get_next_inventory_slot().is_none() {
-        npc_zoetje_tell_player(
-            gs,
-            cn,
-            player,
-            "Your hands are full- make some room and I'll pass you a flask.",
-        );
-        gs.characters[player].future3[ZOETJE_TUTORIAL_NEXT_TICK_IDX] = gs
-            .globals
-            .ticker
-            .saturating_add(ZOETJE_TUTORIAL_REMINDER_INTERVAL);
-        return true;
-    }
-
+    let message = render(&line.text);
     if step == ZOETJE_FLASK_STEP && !zoetje_give_flask(gs, player) {
         zoetje_send_to_aston(gs, cn, player);
         return true;
@@ -1609,9 +1521,9 @@ fn npc_zoetje_advance_tutorial(
     gs.characters[player].future3[ZOETJE_TUTORIAL_NEXT_TICK_IDX] = gs
         .globals
         .ticker
-        .saturating_add(ZOETJE_TUTORIAL_MESSAGE_INTERVAL);
+        .saturating_add(TICKS * line.delay_seconds.expect("validated delay") as i32);
 
-    npc_zoetje_tell_player(gs, cn, player, &message);
+    tell(gs, cn, player, &message);
 
     let room_ready = match step {
         ZOETJE_FLASK_STEP => zoetje_transfer_player(gs, player, ZOETJE_GARDEN_POS),
@@ -1623,53 +1535,6 @@ fn npc_zoetje_advance_tutorial(
         zoetje_send_to_aston(gs, cn, player);
     }
     true
-}
-
-/// Sends tutorial text via Zoetje's private tell, splitting only if the tell
-/// command's 200-character display limit would otherwise truncate the text.
-///
-/// # Arguments
-///
-/// * `gs` - Active game state containing Zoetje and the recipient.
-/// * `cn` - Zoetje's character index, used as the tell sender.
-/// * `player` - Character index receiving the tutorial.
-/// * `message` - Tutorial line to deliver.
-fn npc_zoetje_tell_player(gs: &mut GameState, cn: usize, player: usize, message: &str) {
-    let player_name = gs.characters[player].get_name().to_owned();
-    for part in zoetje_tell_parts(message) {
-        gs.do_tell(cn, &player_name, &part);
-    }
-}
-
-/// Splits a long private tell into bounded chunks, preferring a sentence break.
-///
-/// # Arguments
-///
-/// * `message` - Full tutorial message to preserve.
-///
-/// # Returns
-///
-/// * One or more strings, each no longer than the tell display limit.
-fn zoetje_tell_parts(message: &str) -> Vec<String> {
-    const TELL_MAX_CHARS: usize = 200;
-    if message.chars().count() <= TELL_MAX_CHARS {
-        return vec![message.to_owned()];
-    }
-
-    if let Some((first_sentence, remainder)) = message.split_once(". ") {
-        let first_sentence = format!("{first_sentence}.");
-        if first_sentence.chars().count() <= TELL_MAX_CHARS
-            && remainder.chars().count() <= TELL_MAX_CHARS
-        {
-            return vec![first_sentence, remainder.to_owned()];
-        }
-    }
-
-    let chars: Vec<char> = message.chars().collect();
-    chars
-        .chunks(TELL_MAX_CHARS)
-        .map(|chunk| chunk.iter().collect())
-        .collect()
 }
 
 /// Handles nearby-player and manual-look notifications for Zoetje's tutorial.
@@ -1706,7 +1571,7 @@ pub fn npc_zoetje_msg(
     }
 
     if msg_type == i32::from(NT_LOOK) {
-        return npc_zoetje_advance_tutorial(gs, cn, player, Some(ZoetjeGate::Look), false);
+        return npc_zoetje_advance_tutorial(gs, cn, player, Some(Gate::Look), false);
     }
 
     if msg_type != i32::from(NT_SEE) {
@@ -1906,85 +1771,92 @@ pub fn npc_malte_msg(
 #[cfg(test)]
 mod tests {
     use super::{
-        ZOETJE_FALLBACK_POS, ZOETJE_FLASK_STEP, ZOETJE_POTION_STEP, ZOETJE_PRACTICE_ENEMY_LIFETIME,
-        ZOETJE_PRACTICE_ENEMY_TEMPLATE, ZOETJE_SLAIN_STEP, ZOETJE_START_ROOM_POS,
-        ZOETJE_TUTORIAL_DONE_STEP, ZOETJE_TUTORIAL_STEP_IDX, ZoetjeGate, npc_zoetje_low,
-        npc_zoetje_msg, zoetje_action_gate_just_cleared, zoetje_gate_satisfied,
-        zoetje_player_has_potion, zoetje_player_in_practice_room, zoetje_practice_enemy_killed,
-        zoetje_send_to_aston, zoetje_spawn_practice_enemy, zoetje_tell_parts,
-        zoetje_tutorial_dialogue, zoetje_tutorial_step_for_client,
+        ZOETJE, ZOETJE_FALLBACK_POS, ZOETJE_FLASK_STEP, ZOETJE_POTION_STEP,
+        ZOETJE_PRACTICE_ENEMY_LIFETIME, ZOETJE_PRACTICE_ENEMY_TEMPLATE, ZOETJE_SLAIN_STEP,
+        ZOETJE_START_ROOM_POS, ZOETJE_TUTORIAL_DONE_STEP, ZOETJE_TUTORIAL_NEXT_TICK_IDX,
+        ZOETJE_TUTORIAL_STEP_IDX, ZoetjeDialogue, npc_zoetje_low, npc_zoetje_msg,
+        zoetje_action_gate_just_cleared, zoetje_player_in_practice_room,
+        zoetje_practice_enemy_killed, zoetje_send_to_aston, zoetje_spawn_practice_enemy,
+        zoetje_tutorial_step_for_client,
     };
+    use crate::dialogue::{Gate, gate_satisfied};
     use crate::test_helpers::{add_test_player, with_test_gs};
-    use core::constants::NT_SEE;
     use core::constants::{
         CharacterFlags, DR_IDLE, DR_TURN, DX_DOWN, DX_UP, IT_FLASK, IT_HEALING_POTION,
         IT_RED_FLOWER, SERVER_MAPX, USE_ACTIVE, WN_BODY, WN_RHAND,
     };
     use core::constants::{HOME_MERCENARY_X, HOME_START_X, HOME_START_Y};
+    use core::constants::{NT_LOOK, NT_SEE, TICKS};
+    use core::quests::ZOETJE_DIALOGUE_YAML as ZOETJE_YAML;
     use core::traits::Class;
 
     #[test]
     fn zoetje_tutorial_dialogue_personalizes_greeting_and_class_weapon() {
         assert_eq!(
-            zoetje_tutorial_dialogue(0, "Ada", Class::Templar).map(|(text, _)| text),
-            Some(
-                "Ada, welcome to the Temple of Rebirth. You've come back to our lands- a familiar face, reborn as a stranger."
-                    .to_owned()
-            )
+            ZOETJE.render(&ZOETJE.tutorial[0].text, "Ada", Class::Templar),
+            "Ada, welcome to the Temple of Rebirth. You've come back to our lands- a familiar face, reborn as a stranger."
         );
-        assert!(
-            zoetje_tutorial_dialogue(2, "Ada", Class::Harakim)
-                .unwrap()
-                .0
-                .contains("Harakim Dagger")
-        );
-        assert!(
-            zoetje_tutorial_dialogue(2, "Ada", Class::Mercenary)
-                .unwrap()
-                .0
-                .contains("Mercenary Sword")
-        );
-        assert!(
-            zoetje_tutorial_dialogue(2, "Ada", Class::Templar)
-                .unwrap()
-                .0
-                .contains("Templar Two-Handed Blade")
-        );
+        for (class, weapon) in [
+            (Class::Harakim, "Harakim Dagger"),
+            (Class::Mercenary, "Mercenary Sword"),
+            (Class::Templar, "Templar Two-Handed Blade"),
+        ] {
+            assert!(
+                ZOETJE
+                    .render(&ZOETJE.tutorial[2].text, "Ada", class)
+                    .contains(weapon)
+            );
+        }
     }
 
     #[test]
     fn zoetje_tutorial_gates_wait_on_player_actions() {
-        assert_eq!(
-            zoetje_tutorial_dialogue(2, "Ada", Class::Mercenary)
-                .unwrap()
-                .1,
-            ZoetjeGate::Look
-        );
-        assert_eq!(
-            zoetje_tutorial_dialogue(4, "Ada", Class::Mercenary)
-                .unwrap()
-                .1,
-            ZoetjeGate::Equipped
-        );
-        assert_eq!(
-            zoetje_tutorial_dialogue(6, "Ada", Class::Mercenary)
-                .unwrap()
-                .1,
-            ZoetjeGate::Potion
-        );
-        assert_eq!(
-            zoetje_tutorial_dialogue(ZOETJE_SLAIN_STEP, "Ada", Class::Mercenary)
-                .unwrap()
-                .1,
-            ZoetjeGate::Slain
-        );
+        assert_eq!(ZOETJE.tutorial[2].wait_for, Some(Gate::Look));
+        assert_eq!(ZOETJE.tutorial[4].wait_for, Some(Gate::Equipped));
+        assert_eq!(ZOETJE.tutorial[6].wait_for, Some(Gate::Potion));
+        assert_eq!(ZOETJE.tutorial[7].wait_for, Some(Gate::Slain));
     }
 
     #[test]
-    fn zoetje_tutorial_dialogue_has_no_line_after_completion() {
-        assert!(
-            zoetje_tutorial_dialogue(ZOETJE_TUTORIAL_DONE_STEP, "Ada", Class::Mercenary).is_none()
-        );
+    fn zoetje_rejects_invalid_scripts_before_gameplay() {
+        for invalid in [
+            format!("{ZOETJE_YAML}\nunknown: true"),
+            ZOETJE_YAML.replace("{weapon}", "{unknown}"),
+            ZOETJE_YAML.replace("wait_for: slain", "wait_for: look"),
+            ZOETJE_YAML.replace("reminder_seconds: 30", ""),
+            ZOETJE_YAML.replace("delay_seconds: 12", ""),
+        ] {
+            assert!(ZoetjeDialogue::parse(&invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn zoetje_paces_lines_and_reminders_but_responds_immediately_to_look() {
+        with_test_gs(|gs| {
+            let (player, _) = add_test_player(gs);
+            let zoetje = place_zoetje(gs);
+            let notify = |gs: &mut crate::game_state::GameState, event| {
+                npc_zoetje_msg(gs, zoetje, i32::from(event), player as i32, 0, 0, 0)
+            };
+            assert!(notify(gs, NT_SEE));
+            assert!(!notify(gs, NT_LOOK));
+            assert!(!notify(gs, NT_SEE));
+            gs.globals.ticker += 12 * TICKS;
+            assert!(notify(gs, NT_SEE));
+            gs.globals.ticker += 12 * TICKS;
+            assert!(notify(gs, NT_SEE));
+            assert_eq!(gs.characters[player].future3[ZOETJE_TUTORIAL_STEP_IDX], 2);
+            assert_eq!(
+                gs.characters[player].future3[ZOETJE_TUTORIAL_NEXT_TICK_IDX],
+                gs.globals.ticker + 30 * TICKS
+            );
+            assert!(!notify(gs, NT_SEE));
+            assert!(notify(gs, NT_LOOK));
+            assert_eq!(gs.characters[player].future3[ZOETJE_TUTORIAL_STEP_IDX], 3);
+            gs.characters[player].future3[ZOETJE_TUTORIAL_STEP_IDX] = ZOETJE_TUTORIAL_DONE_STEP;
+            assert!(!notify(gs, NT_SEE));
+            assert!(!notify(gs, NT_LOOK));
+        });
     }
 
     /// Places Zoetje at her world position and returns her character index.
@@ -2089,13 +1961,13 @@ mod tests {
             gs.characters[player] = core::types::Character::default();
             gs.characters[player].used = USE_ACTIVE;
 
-            assert!(!zoetje_gate_satisfied(gs, player, ZoetjeGate::Equipped));
+            assert!(!gate_satisfied(gs, player, Gate::Equipped));
 
             gs.characters[player].worn[WN_BODY] = 10;
-            assert!(!zoetje_gate_satisfied(gs, player, ZoetjeGate::Equipped));
+            assert!(!gate_satisfied(gs, player, Gate::Equipped));
 
             gs.characters[player].worn[WN_RHAND] = 11;
-            assert!(zoetje_gate_satisfied(gs, player, ZoetjeGate::Equipped));
+            assert!(gate_satisfied(gs, player, Gate::Equipped));
         });
     }
 
@@ -2109,18 +1981,18 @@ mod tests {
             gs.items[21].temp = IT_FLASK as u16;
             gs.items[22].temp = IT_RED_FLOWER as u16;
 
-            assert!(!zoetje_player_has_potion(gs, player));
+            assert!(!gate_satisfied(gs, player, Gate::Potion));
 
             gs.characters[player].item[3] = 21;
             gs.characters[player].item[4] = 22;
-            assert!(!zoetje_player_has_potion(gs, player));
+            assert!(!gate_satisfied(gs, player, Gate::Potion));
 
             gs.characters[player].item[5] = 20;
-            assert!(zoetje_player_has_potion(gs, player));
+            assert!(gate_satisfied(gs, player, Gate::Potion));
 
             gs.characters[player].item[5] = 0;
             gs.characters[player].citem = 20;
-            assert!(zoetje_player_has_potion(gs, player));
+            assert!(gate_satisfied(gs, player, Gate::Potion));
         });
     }
 
@@ -2131,23 +2003,13 @@ mod tests {
             gs.characters[player] = core::types::Character::default();
             gs.characters[player].used = USE_ACTIVE;
 
-            assert!(!zoetje_action_gate_just_cleared(
-                gs,
-                player,
-                0,
-                ZoetjeGate::Pause
-            ));
-            assert!(!zoetje_action_gate_just_cleared(
-                gs,
-                player,
-                2,
-                ZoetjeGate::Look
-            ));
+            assert!(!zoetje_action_gate_just_cleared(gs, player, 0, Gate::Pause));
+            assert!(!zoetje_action_gate_just_cleared(gs, player, 2, Gate::Look));
             assert!(!zoetje_action_gate_just_cleared(
                 gs,
                 player,
                 ZOETJE_FLASK_STEP,
-                ZoetjeGate::Equipped
+                Gate::Equipped
             ));
 
             gs.characters[player].worn[WN_BODY] = 10;
@@ -2156,7 +2018,7 @@ mod tests {
                 gs,
                 player,
                 ZOETJE_FLASK_STEP,
-                ZoetjeGate::Equipped
+                Gate::Equipped
             ));
         });
     }
@@ -2175,7 +2037,7 @@ mod tests {
                 gs,
                 player,
                 ZOETJE_FLASK_STEP,
-                ZoetjeGate::Equipped
+                Gate::Equipped
             ));
         });
     }
@@ -2261,6 +2123,35 @@ mod tests {
     }
 
     #[test]
+    fn zoetje_skips_the_equip_how_to_when_already_equipped() {
+        with_test_gs(|gs| {
+            let (player, _) = add_test_player(gs);
+            let zoetje = place_zoetje(gs);
+            gs.item_templates[IT_FLASK].used = USE_ACTIVE;
+            gs.characters[player].future3[ZOETJE_TUTORIAL_STEP_IDX] = ZOETJE_FLASK_STEP - 1;
+            let see = |gs: &mut crate::game_state::GameState| {
+                npc_zoetje_msg(gs, zoetje, i32::from(NT_SEE), player as i32, 0, 0, 0)
+            };
+
+            assert!(see(gs));
+            assert_eq!(
+                gs.characters[player].future3[ZOETJE_TUTORIAL_STEP_IDX],
+                ZOETJE_FLASK_STEP
+            );
+
+            gs.characters[player].future3[ZOETJE_TUTORIAL_STEP_IDX] = ZOETJE_FLASK_STEP - 1;
+            gs.characters[player].future3[ZOETJE_TUTORIAL_NEXT_TICK_IDX] = 0;
+            gs.characters[player].worn[WN_BODY] = 10;
+            gs.characters[player].worn[WN_RHAND] = 11;
+            assert!(see(gs));
+            assert_eq!(
+                gs.characters[player].future3[ZOETJE_TUTORIAL_STEP_IDX],
+                ZOETJE_FLASK_STEP + 1
+            );
+        });
+    }
+
+    #[test]
     fn zoetje_flask_step_hands_over_one_flask_despite_transfer_renotify() {
         with_test_gs(|gs| {
             let (player, _) = add_test_player(gs);
@@ -2300,18 +2191,6 @@ mod tests {
                 ZOETJE_FLASK_STEP + 1
             );
         });
-    }
-
-    #[test]
-    fn zoetje_tell_parts_preserve_long_messages_without_exceeding_tell_limit() {
-        for step in [2, ZOETJE_POTION_STEP] {
-            let (message, _) = zoetje_tutorial_dialogue(step, "Ada", Class::Templar).unwrap();
-            let parts = zoetje_tell_parts(&message);
-
-            assert_eq!(parts.len(), 2);
-            assert!(parts.iter().all(|part| part.chars().count() <= 200));
-            assert_eq!(format!("{} {}", parts[0], parts[1]), message);
-        }
     }
 
     #[test]

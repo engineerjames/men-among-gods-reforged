@@ -4991,6 +4991,8 @@ dependencies = [
  "redis",
  "rustls",
  "rustls-pemfile",
+ "serde",
+ "serde_yaml",
  "socket2",
  "zstd 0.13.3",
 ]

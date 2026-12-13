@@ -2,7 +2,27 @@ use super::item_damage_worn;
 use crate::driver;
 use crate::effect::EffectManager;
 use crate::game_state::GameState;
-use core::constants::{CharacterFlags, WN_RHAND};
+use core::constants::{CharacterFlags, WN_LHAND, WN_RHAND};
+
+/// Returns the hand slot wielding `item_idx`, main hand first.
+///
+/// The off-hand counts as wielding so talent-granted off-hand weapons keep
+/// every benefit of the weapon.
+///
+/// # Arguments
+///
+/// * `gs` - Active game state.
+/// * `cn` - Character index.
+/// * `item_idx` - Item to look for.
+///
+/// # Returns
+///
+/// * `Some(WN_RHAND | WN_LHAND)` when wielded, otherwise `None`.
+fn wielded_slot(gs: &GameState, cn: usize, item_idx: usize) -> Option<usize> {
+    [WN_RHAND, WN_LHAND]
+        .into_iter()
+        .find(|&slot| gs.characters[cn].worn[slot] as usize == item_idx)
+}
 
 /// Handles the legacy `skua_protect` item-use hook.
 ///
@@ -20,17 +40,14 @@ use core::constants::{CharacterFlags, WN_RHAND};
 ///
 /// * Panics if any legacy id or index parameter used by `skua_protect` is outside the corresponding game-state collection.
 pub fn skua_protect(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
-    // Check if the weapon is wielded
-    let is_wielded = gs.characters[cn].worn[WN_RHAND] == item_idx as u32;
-
-    if !is_wielded {
+    let Some(slot) = wielded_slot(gs, cn, item_idx) else {
         gs.do_character_log(
             cn,
             core::types::FontColor::Green,
             "You cannot use Skua's weapon if you're not wielding it.\n",
         );
         return false;
-    }
+    };
 
     // Skua's followers are everyone not sworn to the Purple One.
     let has_skua_kindred = (gs.characters[cn].kindred as u32 & core::traits::KIN_PURPLE) == 0;
@@ -44,7 +61,7 @@ pub fn skua_protect(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
         gs.do_character_log(cn, core::types::FontColor::Green, "Your weapon vanished.\n");
 
         {
-            gs.characters[cn].worn[WN_RHAND] = 0;
+            gs.characters[cn].worn[slot] = 0;
         };
 
         {
@@ -80,7 +97,7 @@ pub fn skua_protect(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
             };
 
             {
-                gs.characters[cn].worn[WN_RHAND] = new_weapon as u32;
+                gs.characters[cn].worn[slot] = new_weapon as u32;
             };
         }
     }
@@ -104,17 +121,14 @@ pub fn skua_protect(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
 ///
 /// * Panics if any legacy id or index parameter used by `purple_protect` is outside the corresponding game-state collection.
 pub fn purple_protect(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
-    // Check if the weapon is wielded
-    let is_wielded = { gs.characters[cn].worn[core::constants::WN_RHAND] == item_idx as u32 };
-
-    if !is_wielded {
+    let Some(slot) = wielded_slot(gs, cn, item_idx) else {
         gs.do_character_log(
             cn,
             core::types::FontColor::Green,
             "You cannot use the Purple One's weapon if you're not wielding it.\n",
         );
         return false;
-    }
+    };
 
     let has_purple_kindred = (gs.characters[cn].kindred as u32 & core::traits::KIN_PURPLE) != 0;
 
@@ -127,7 +141,7 @@ pub fn purple_protect(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
         gs.do_character_log(cn, core::types::FontColor::Green, "Your weapon vanished.\n");
 
         {
-            gs.characters[cn].worn[core::constants::WN_RHAND] = 0;
+            gs.characters[cn].worn[slot] = 0;
         };
 
         {
@@ -163,7 +177,7 @@ pub fn purple_protect(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
             };
 
             {
-                gs.characters[cn].worn[core::constants::WN_RHAND] = new_weapon as u32;
+                gs.characters[cn].worn[slot] = new_weapon as u32;
             };
         }
     }
@@ -191,12 +205,9 @@ pub fn use_kill_undead(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
         return false;
     }
 
-    // Check if wielding the item
-    let is_wielded = { gs.characters[cn].worn[core::constants::WN_RHAND] as usize == item_idx };
-
-    if !is_wielded {
+    let Some(slot) = wielded_slot(gs, cn, item_idx) else {
         return false;
-    }
+    };
 
     EffectManager::fx_add_effect(
         gs,
@@ -238,7 +249,7 @@ pub fn use_kill_undead(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
         }
     }
 
-    item_damage_worn(gs, cn, core::constants::WN_RHAND, 500);
+    item_damage_worn(gs, cn, slot, 500);
 
     true
 }
@@ -247,7 +258,7 @@ pub fn use_kill_undead(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
 mod tests {
     use super::*;
     use crate::test_helpers::{add_test_player, with_test_gs};
-    use core::constants::{ItemFlags, USE_ACTIVE, USE_EMPTY, WN_RHAND};
+    use core::constants::{ItemFlags, USE_ACTIVE, USE_EMPTY, WN_LHAND, WN_RHAND};
     use core::traits::KIN_PURPLE;
 
     /// Places a used item in the player's right-hand weapon slot.
@@ -308,6 +319,27 @@ mod tests {
             assert_eq!(gs.items[replacement].temp as usize, replacement_template);
             assert_eq!(gs.items[replacement].carried as usize, cn);
             assert_ne!(gs.items[replacement].flags & ItemFlags::IF_UPDATE.bits(), 0);
+        });
+    }
+
+    #[test]
+    fn skua_protect_works_from_off_hand_and_replaces_in_place() {
+        with_test_gs(|gs| {
+            let (cn, _nr) = add_test_player(gs);
+            let item_idx = 1;
+            let replacement_template = 77;
+            gs.items[item_idx].used = USE_ACTIVE;
+            gs.items[item_idx].carried = cn as u16;
+            gs.characters[cn].worn[WN_LHAND] = item_idx as u32;
+            gs.characters[cn].kindred = 0;
+            gs.items[item_idx].data[2] = replacement_template as u32;
+            enable_template(gs, replacement_template);
+
+            assert!(skua_protect(gs, cn, item_idx));
+            let replacement = gs.characters[cn].worn[WN_LHAND] as usize;
+            assert_ne!(replacement, 0);
+            assert_eq!(gs.items[replacement].temp as usize, replacement_template);
+            assert_eq!(gs.characters[cn].worn[WN_RHAND], 0);
         });
     }
 

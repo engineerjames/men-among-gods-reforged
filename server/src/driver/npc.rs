@@ -1,3 +1,4 @@
+use crate::dialogue::{self, Event};
 use crate::driver;
 use crate::effect::EffectManager;
 use crate::game_state::GameState;
@@ -8,7 +9,6 @@ use crate::populate;
 use core::constants::*;
 use core::skills;
 use core::string_operations::c_string_to_str;
-use core::traits;
 use core::types::Character;
 
 // Helper functions
@@ -841,21 +841,28 @@ pub fn npc_seemiss(gs: &mut GameState, cn: usize, cc: usize, co: usize) -> bool 
     false
 }
 
-/// Records quest completion for player `co` when NPC `cn` accepts a
-/// quest-item turn-in. Looks up the NPC's template in the hand-authored
-/// quest catalog and, if found, sets the matching bit in the player's
-/// `future3[1]` bitset and resends the Journal completion snapshot.
+fn wanted_item(npc: &Character) -> i32 {
+    core::quests::wanted_item(npc.temp, npc.data[49])
+}
+
+/// Return a hand-in or its replacement to the cursor when the backpack is full.
 ///
 /// # Arguments
+/// * `gs` - Active world.
+/// * `owner` - Receiving character.
+/// * `item` - Detached item.
 ///
-/// * `gs` - Active game state.
-/// * `cn` - NPC character index that accepted the turn-in.
-/// * `co` - Player character index completing the quest.
-fn record_quest_completion(gs: &mut GameState, cn: usize, co: usize) {
-    if let Some(quest) = crate::quest_completion::find_by_npc_temp(gs.characters[cn].temp) {
-        gs.characters[co].future3[1] |= 1 << quest.id;
-        crate::player::commands::resend_completion_data_for_character(gs, co);
+/// # Returns
+/// * Whether the item was placed.
+fn give_or_hold(gs: &mut GameState, owner: usize, item: usize) -> bool {
+    let ch = &mut gs.characters[owner];
+    if ch.get_next_inventory_slot().is_none() && ch.citem == 0 {
+        ch.citem = item as u32;
+        gs.items[item].carried = owner as u16;
+        ch.set_do_update_flags();
+        return true;
     }
+    God::give_character_item(gs, owner, item)
 }
 
 /// Handles the legacy `npc_give` NPC driver hook.
@@ -885,203 +892,19 @@ pub fn npc_give(gs: &mut GameState, cn: usize, co: usize, in_item: usize, money:
         return false;
     }
 
-    // Item given and matches what NPC wants
-    if in_item != 0 && i32::from(gs.items[in_item].temp) == gs.characters[cn].data[49] {
-        // Black candle special-case
-        if gs.characters[cn].data[49] == 740 && gs.characters[cn].temp == 518 {
-            gs.characters[co].data[43] += 1;
-            // Remove item from NPC and destroy it
-            God::take_from_char(gs, in_item, cn);
-            gs.items[in_item].used = core::constants::USE_EMPTY;
-
-            gs.do_sayx(
-                cn,
-                &format!(
-                    "Ah, a black candle! Great work, {}! Now we will have peace for a while...",
-                    gs.characters[co].get_name()
-                ),
-            );
-            gs.do_area_log(
-                cn,
-                0,
-                i32::from(gs.characters[cn].x),
-                i32::from(gs.characters[cn].y),
-                core::types::FontColor::Yellow,
-                &format!(
-                    "The Cityguard is impressed by {}'s deed.\n",
-                    gs.characters[co].get_name()
-                ),
-            );
-        } else {
-            // Thank you message
-            let ref_name = c_string_to_str(&gs.items[in_item].reference).to_owned();
-            gs.do_sayx(
-                cn,
-                &format!(
-                    "Thank you {}. That's the {} I wanted.",
-                    gs.characters[co].get_name(),
-                    ref_name
-                ),
-            );
-        }
-
-        // Journal "Quests Completable" tracking.
-        record_quest_completion(gs, cn, co);
-
-        // Quest-requested items: teach skill / give exp
-        let nr = gs.characters[cn].data[50];
-        if nr != 0 {
-            let mut skill_nr = nr as usize;
-            let co_kindred = gs.characters[co].kindred as u32;
-
-            if skill_nr == skills::SK_STUN
-                && (co_kindred & (traits::KIN_TEMPLAR | traits::KIN_ARCHTEMPLAR)) != 0
-            {
-                skill_nr = skills::SK_IMMUN;
-            }
-            if skill_nr == skills::SK_CURSE
-                && (co_kindred & (traits::KIN_TEMPLAR | traits::KIN_ARCHTEMPLAR)) != 0
-            {
-                skill_nr = skills::SK_SURROUND;
-            }
-            if skill_nr == skills::SK_STUN
-                && (co_kindred & traits::KIN_SEYAN_DU) != 0
-                && gs.characters[co].skill[skills::SK_STUN][0] != 0
-            {
-                skill_nr = skills::SK_IMMUN;
-            }
-            if skill_nr == skills::SK_CURSE
-                && (co_kindred & traits::KIN_SEYAN_DU) != 0
-                && gs.characters[co].skill[skills::SK_CURSE][0] != 0
-            {
-                skill_nr = skills::SK_SURROUND;
-            }
-
-            if skill_nr == skills::SK_STUN && (co_kindred & traits::KIN_SEYAN_DU) != 0 {
-                gs.do_sayx(
-                    cn,
-                    &format!(
-                        "Bring me the item again to learn Immunity, {}!",
-                        gs.characters[co].get_name()
-                    ),
-                );
-            }
-            if skill_nr == skills::SK_CURSE && (co_kindred & traits::KIN_SEYAN_DU) != 0 {
-                gs.do_sayx(
-                    cn,
-                    &format!(
-                        "Bring me the item again to learn Surround Hit, {}!",
-                        gs.characters[co].get_name()
-                    ),
-                );
-            }
-
-            let skill_name = skills::get_skill_name(skill_nr);
-            gs.do_sayx(cn, &format!("Now I'll teach you {}.", skill_name));
-
-            if gs.characters[co].skill[skill_nr][0] != 0 {
-                gs.do_sayx(
-                    cn,
-                    &format!(
-                        "But you already know {}, {}!",
-                        skill_name,
-                        gs.characters[co].get_name()
-                    ),
-                );
-                // give item back to player
-                God::take_from_char(gs, in_item, cn);
-                God::give_character_item(gs, co, in_item);
-                gs.do_character_log(
-                    co,
-                    core::types::FontColor::Green,
-                    &format!(
-                        "{} did not accept the {}.\n",
-                        gs.characters[cn].get_name(),
-                        gs.items[in_item].get_name().to_owned()
-                    ),
-                );
-            } else {
-                // teach skill
-                gs.characters[co].skill[skill_nr][0] = 1;
-                gs.do_character_log(
-                    co,
-                    core::types::FontColor::Green,
-                    &format!("You learned {}!\n", skill_name),
-                );
-                gs.characters[co].set_do_update_flags();
-
-                let give_exp = gs.characters[cn].data[51];
-                if give_exp != 0 {
-                    gs.do_sayx(
-                        cn,
-                        &format!(
-                            "Now I'll teach you a bit about life, the world and everything, {}.",
-                            gs.characters[co].get_name()
-                        ),
-                    );
-                    gs.do_give_exp(co, give_exp, 0, -1);
-                }
-
-                // take and destroy the offered item
-                God::take_from_char(gs, in_item, cn);
-                gs.items[in_item].used = core::constants::USE_EMPTY;
-            }
-        }
-
-        // Return-gift
-        let give_temp = gs.characters[cn].data[66];
-        if give_temp != 0 {
-            gs.do_sayx(
-                cn,
-                &format!(
-                    "Here is your {} in exchange.",
-                    c_string_to_str(&gs.item_templates[give_temp as usize].reference).to_owned()
-                ),
-            );
-            God::take_from_char(gs, in_item, cn);
-            gs.items[in_item].used = core::constants::USE_EMPTY;
-            if let Some(new_item) = God::create_item(gs, give_temp as usize) {
-                God::give_character_item(gs, co, new_item);
-            }
-        }
-
-        // Riddle-giver special
-        let ar = gs.characters[cn].data[72];
-        if gs.characters[co].is_player()
-            && (core::constants::RIDDLE_MIN_AREA..=core::constants::RIDDLE_MAX_AREA).contains(&ar)
-        {
-            let idx = (ar - core::constants::RIDDLE_MIN_AREA) as usize;
-            // check Lab9 guesser
-            let still = crate::lab9::lab9_get_guesser(gs, idx);
-            if still != 0 && still as usize != co {
-                gs.do_sayx(
-                    cn,
-                    &format!(
-                        "I'm still riddling {}; please come back later!\n",
-                        gs.characters[still as usize].get_name().to_owned()
-                    ),
-                );
-                God::take_from_char(gs, in_item, cn);
-                God::give_character_item(gs, co, in_item);
-                return false;
-            }
-
-            // Destroy gift from player and pose riddle
-            God::take_from_char(gs, in_item, co);
-            gs.items[in_item].used = core::constants::USE_EMPTY;
-            crate::lab9::lab9_pose_riddle(gs, cn, co);
-        }
-
-        return false;
-    } else if in_item == 0 && money != 0 {
+    if in_item == 0 && money != 0 {
         // NPC doesn't take money
         gs.do_sayx(cn, "I don't take money from you!");
         gs.characters[co].gold += money;
         gs.characters[cn].gold -= money;
-    } else {
+    } else if in_item != 0 && !accept_turn_in(gs, cn, co, in_item, cn) {
+        if i32::from(gs.items[in_item].temp) != wanted_item(&gs.characters[cn]) {
+            dialogue::interact(gs, cn, co, Event::WrongItem);
+        }
         // Not accepted - return item to giver
-        God::take_from_char(gs, in_item, cn);
-        God::give_character_item(gs, co, in_item);
+        if God::take_from_char(gs, in_item, cn) && !give_or_hold(gs, co, in_item) {
+            give_or_hold(gs, cn, in_item);
+        }
         gs.do_character_log(
             co,
             core::types::FontColor::Green,
@@ -1110,23 +933,71 @@ pub fn npc_give(gs: &mut GameState, cn: usize, co: usize, in_item: usize, money:
 ///
 /// * `true` when the item was accepted and consumed; `false` when the NPC would not take it.
 pub fn npc_sight_turn_in(gs: &mut GameState, cn: usize, co: usize, in_item: usize) -> bool {
-    // Item must match what this NPC wants.
-    if in_item == 0 || i32::from(gs.items[in_item].temp) != gs.characters[cn].data[49] {
+    accept_turn_in(gs, cn, co, in_item, co)
+}
+
+/// Apply the same acceptance and rewards for a manual transfer or automatic sight.
+///
+/// # Arguments
+/// * `gs` - Active world.
+/// * `cn` - Recipient NPC.
+/// * `co` - Player offering the item.
+/// * `in_item` - Offered item index.
+/// * `owner` - NPC after a manual give, player during sight processing.
+///
+/// # Returns
+/// * Whether the offer was accepted.
+fn accept_turn_in(gs: &mut GameState, cn: usize, co: usize, in_item: usize, owner: usize) -> bool {
+    let wanted = wanted_item(&gs.characters[cn]);
+    if in_item == 0 || wanted == 0 || i32::from(gs.items[in_item].temp) != wanted {
         return false;
     }
 
-    // Black candle special-case (repeatable).
-    if gs.characters[cn].data[49] == 740 && gs.characters[cn].temp == 518 {
-        gs.characters[co].data[43] += 1;
-        God::take_from_char(gs, in_item, co);
-        gs.items[in_item].used = core::constants::USE_EMPTY;
-        gs.do_sayx(
+    let quest = crate::quest_completion::find_by_npc_temp(gs.characters[cn].temp);
+    let turn = quest.and_then(|q| q.turn_in);
+    let base = turn.map_or(gs.characters[cn].data[50] as usize, |t| t.skill);
+    let skill_nr = dialogue::offered_skill(&gs.characters[co], base);
+    if skill_nr >= gs.characters[co].skill.len() {
+        log::error!("Invalid skill {skill_nr} configured for NPC {cn}");
+        return false;
+    }
+    if quest.map_or_else(
+        || skill_nr != 0 && gs.characters[co].skill[skill_nr][0] != 0,
+        |q| dialogue::finished(q, &gs.characters[co], skill_nr),
+    ) {
+        if owner == cn {
+            dialogue::interact(gs, cn, co, Event::Greeting);
+        }
+        return false;
+    }
+    if (quest.is_some() || skill_nr != 0) && !God::take_from_char(gs, in_item, owner) {
+        log::error!("Cannot take quest item {in_item} from character {owner}");
+        return false;
+    }
+    if let Some(q) = quest {
+        crate::quest_completion::set_quest_bit(gs, co, 1, q.id);
+        dialogue::interact(
+            gs,
             cn,
-            &format!(
-                "Ah, a black candle! Great work, {}! Now we will have peace for a while...",
-                gs.characters[co].get_name()
-            ),
+            co,
+            Event::Accepted {
+                skill: skill_nr,
+                sighted: owner == co,
+            },
         );
+    }
+    if quest.is_some() && skill_nr == 0 {
+        gs.items[in_item].used = core::constants::USE_EMPTY;
+        if let Some(turn) = turn
+            && turn.exp != 0
+        {
+            gs.do_give_exp(co, turn.exp, 0, -1);
+        }
+        if gs.characters[cn].temp != 518 {
+            return true;
+        }
+        gs.characters[co].data[43] += 1;
+        gs.characters[co].set_do_update_flags();
         gs.do_area_log(
             cn,
             0,
@@ -1138,78 +1009,14 @@ pub fn npc_sight_turn_in(gs: &mut GameState, cn: usize, co: usize, in_item: usiz
                 gs.characters[co].get_name()
             ),
         );
-        record_quest_completion(gs, cn, co);
         return true;
     }
 
-    // Journal "Quests Completable" tracking for non-black-candle accepted items.
-    record_quest_completion(gs, cn, co);
-
-    // Teach-skill branch.
-    let nr = gs.characters[cn].data[50];
-    if nr != 0 {
-        let mut skill_nr = nr as usize;
-        let co_kindred = gs.characters[co].kindred as u32;
-
-        if skill_nr == skills::SK_STUN
-            && (co_kindred & (traits::KIN_TEMPLAR | traits::KIN_ARCHTEMPLAR)) != 0
-        {
-            skill_nr = skills::SK_IMMUN;
-        }
-        if skill_nr == skills::SK_CURSE
-            && (co_kindred & (traits::KIN_TEMPLAR | traits::KIN_ARCHTEMPLAR)) != 0
-        {
-            skill_nr = skills::SK_SURROUND;
-        }
-        if skill_nr == skills::SK_STUN
-            && (co_kindred & traits::KIN_SEYAN_DU) != 0
-            && gs.characters[co].skill[skills::SK_STUN][0] != 0
-        {
-            skill_nr = skills::SK_IMMUN;
-        }
-        if skill_nr == skills::SK_CURSE
-            && (co_kindred & traits::KIN_SEYAN_DU) != 0
-            && gs.characters[co].skill[skills::SK_CURSE][0] != 0
-        {
-            skill_nr = skills::SK_SURROUND;
-        }
-
-        if skill_nr == skills::SK_STUN && (co_kindred & traits::KIN_SEYAN_DU) != 0 {
-            gs.do_sayx(
-                cn,
-                &format!(
-                    "Bring me the item again to learn Immunity, {}!",
-                    gs.characters[co].get_name()
-                ),
-            );
-        }
-        if skill_nr == skills::SK_CURSE && (co_kindred & traits::KIN_SEYAN_DU) != 0 {
-            gs.do_sayx(
-                cn,
-                &format!(
-                    "Bring me the item again to learn Surround Hit, {}!",
-                    gs.characters[co].get_name()
-                ),
-            );
-        }
-
-        if gs.characters[co].skill[skill_nr][0] != 0 {
-            // Already knows the skill — leave item untouched and avoid repeated sight spam.
-            return false;
-        }
-
-        let ref_name = c_string_to_str(&gs.items[in_item].reference).to_owned();
-        gs.do_sayx(
-            cn,
-            &format!(
-                "Thank you {}. That's the {} I wanted.",
-                gs.characters[co].get_name(),
-                ref_name
-            ),
-        );
-
+    if skill_nr != 0 {
         let skill_name = skills::get_skill_name(skill_nr);
-        gs.do_sayx(cn, &format!("Now I'll teach you {}.", skill_name));
+        if quest.is_none() {
+            gs.do_sayx(cn, &format!("Now I'll teach you {}.", skill_name));
+        }
 
         // Teach and consume.
         gs.characters[co].skill[skill_nr][0] = 1;
@@ -1219,48 +1026,48 @@ pub fn npc_sight_turn_in(gs: &mut GameState, cn: usize, co: usize, in_item: usiz
             &format!("You learned {}!\n", skill_name),
         );
         gs.characters[co].set_do_update_flags();
-        let give_exp = gs.characters[cn].data[51];
+        let give_exp = turn.map_or(gs.characters[cn].data[51], |t| t.exp);
         if give_exp != 0 {
-            gs.do_sayx(
-                cn,
-                &format!(
-                    "Now I'll teach you a bit about life, the world and everything, {}.",
-                    gs.characters[co].get_name()
-                ),
-            );
             gs.do_give_exp(co, give_exp, 0, -1);
         }
-        God::take_from_char(gs, in_item, co);
         gs.items[in_item].used = core::constants::USE_EMPTY;
         return true;
     }
 
-    // "Thank you" message.
-    let ref_name = c_string_to_str(&gs.items[in_item].reference).to_owned();
-    gs.do_sayx(
-        cn,
-        &format!(
-            "Thank you {}. That's the {} I wanted.",
-            gs.characters[co].get_name(),
-            ref_name
-        ),
-    );
-
     // Return-gift branch.
     let give_temp = gs.characters[cn].data[66];
     if give_temp != 0 {
-        gs.do_sayx(
-            cn,
-            &format!(
-                "Here is your {} in exchange.",
-                c_string_to_str(&gs.item_templates[give_temp as usize].reference).to_owned()
-            ),
-        );
-        let new_item = God::create_item(gs, give_temp as usize);
-        God::take_from_char(gs, in_item, co);
+        let Some(new_item) = God::create_item(gs, give_temp as usize) else {
+            log::error!("Could not create exchange item {give_temp} for NPC {cn}");
+            return false;
+        };
+        if !God::take_from_char(gs, in_item, owner) {
+            gs.items[new_item].used = USE_EMPTY;
+            log::error!("Cannot take exchange item {in_item} from character {owner}");
+            return false;
+        }
+        if !give_or_hold(gs, co, new_item) {
+            gs.items[new_item].used = USE_EMPTY;
+            give_or_hold(gs, owner, in_item);
+            return false;
+        }
         gs.items[in_item].used = core::constants::USE_EMPTY;
-        if let Some(new_item) = new_item {
-            God::give_character_item(gs, co, new_item);
+        if !dialogue::interact(
+            gs,
+            cn,
+            co,
+            Event::Accepted {
+                skill: 0,
+                sighted: owner == co,
+            },
+        ) {
+            gs.do_sayx(
+                cn,
+                &format!(
+                    "Here is your {} in exchange.",
+                    c_string_to_str(&gs.item_templates[give_temp as usize].reference).to_owned()
+                ),
+            );
         }
         return true;
     }
@@ -1282,14 +1089,28 @@ pub fn npc_sight_turn_in(gs: &mut GameState, cn: usize, co: usize, in_item: usiz
             );
             return false;
         }
-        // Item is already with the player — same semantics as the original `npc_give` riddle path.
-        God::take_from_char(gs, in_item, co);
+        if !God::take_from_char(gs, in_item, owner) {
+            log::error!("Cannot take riddle item {in_item} from character {owner}");
+            return false;
+        }
         gs.items[in_item].used = core::constants::USE_EMPTY;
+        dialogue::interact(
+            gs,
+            cn,
+            co,
+            Event::Accepted {
+                skill: 0,
+                sighted: owner == co,
+            },
+        );
         crate::lab9::lab9_pose_riddle(gs, cn, co);
         return true;
     }
 
-    // Generic acceptance with no special reward: destroy rather than accumulate on the NPC.
+    if owner == cn {
+        return true;
+    }
+    // Generic sight acceptance with no special reward.
     God::take_from_char(gs, in_item, co);
     gs.items[in_item].used = core::constants::USE_EMPTY;
     true
@@ -1308,30 +1129,28 @@ pub fn npc_sight_turn_in(gs: &mut GameState, cn: usize, co: usize, in_item: usiz
 /// * `true` if a quest item was accepted (caller should stop further sight processing).
 pub fn npc_scan_player_items(gs: &mut GameState, cn: usize, co: usize) -> bool {
     // Only bother when this NPC has a quest-item requirement configured.
-    if gs.characters[cn].data[49] == 0 {
-        return false;
-    }
     if (gs.characters[co].flags & (CharacterFlags::Player.bits() | CharacterFlags::Usurp.bits()))
         == 0
     {
         return false;
     }
 
-    // Check citem (cursor/hand slot) first.
-    let citem = gs.characters[co].citem;
-    if citem != 0 && (citem & 0x8000_0000) == 0 && npc_sight_turn_in(gs, cn, co, citem as usize) {
-        return true;
+    let wanted = wanted_item(&gs.characters[cn]);
+    if wanted == 0 {
+        return false;
     }
 
-    // Then check inventory slots 0..40.
-    for slot in 0..40usize {
-        let item_id = gs.characters[co].item[slot];
-        if item_id != 0 && npc_sight_turn_in(gs, cn, co, item_id as usize) {
-            return true;
-        }
-    }
-
-    false
+    let ch = &gs.characters[co];
+    let item = std::iter::once(ch.citem)
+        .chain(ch.item.iter().copied())
+        .find(|&id| {
+            id != 0
+                && gs
+                    .items
+                    .get(id as usize)
+                    .is_some_and(|it| i32::from(it.temp) == wanted)
+        });
+    item.is_some_and(|id| npc_sight_turn_in(gs, cn, co, id as usize))
 }
 
 /// Handles the legacy `npc_died` NPC driver hook.
@@ -3227,9 +3046,10 @@ pub fn npc_see(gs: &mut GameState, cn: usize, co: usize) -> bool {
     // Four conditions:
     // 1. NPC can see player (checked above)
     // 2. Player can see NPC (checked below)
-    // 3. NPC is close enough to the player (3.5 tiles or less)
+    // 3. NPC is close enough to the player (within `dialogue::TALK_RANGE`)
     // 4. NPC wants an item that the player is carrying
-    let in_talk_range = gs.do_char_can_see(co, cn) != 0 && helpers::get_distance(gs, cn, co) < 3.5;
+    let in_talk_range =
+        gs.do_char_can_see(co, cn) != 0 && helpers::get_distance(gs, cn, co) < dialogue::TALK_RANGE;
 
     if in_talk_range && npc_scan_player_items(gs, cn, co) {
         return true;
@@ -3380,6 +3200,17 @@ pub fn npc_see(gs: &mut GameState, cn: usize, co: usize) -> bool {
     let data_37 = gs.characters[cn].data[37];
     let data_56 = gs.characters[cn].data[56];
 
+    if dialogue::scripted(temp) {
+        if attack_cn == 0
+            && indoor1 == indoor2
+            && in_talk_range
+            && (data_37 != 0 || crate::quest_completion::find_by_npc_temp(temp).is_some())
+        {
+            dialogue::interact(gs, cn, co, Event::Sight);
+        }
+        return false;
+    }
+
     if attack_cn == 0
         && (co_flags & CharacterFlags::Player.bits()) != 0
         && data_37 != 0
@@ -3395,52 +3226,8 @@ pub fn npc_see(gs: &mut GameState, cn: usize, co: usize) -> bool {
         }
 
         if !already_talked {
-            let text_2 = gs.characters[cn].text[2];
-            let text_2_str = c_string_to_str(&text_2).to_owned();
             let co_name = gs.characters[co].get_name().to_owned();
-
-            let co_kindred = gs.characters[co].kindred as u32;
-            let co_skill_19 = gs.characters[co].skill[19][0];
-
-            if text_2_str == "#stunspec\0" || text_2_str.starts_with("#stunspec") {
-                let message = if (co_kindred & (traits::KIN_TEMPLAR | traits::KIN_ARCHTEMPLAR)) != 0
-                    || ((co_kindred & traits::KIN_SEYAN_DU) != 0 && co_skill_19 != 0)
-                {
-                    format!(
-                        "Hello, {}. I'll teach you Immunity, if you bring me the potion from the Skeleton Lord.",
-                        co_name
-                    )
-                } else {
-                    format!(
-                        "Hello, {}. I'll teach you Stun, if you bring me the potion from the Skeleton Lord.",
-                        co_name
-                    )
-                };
-                gs.do_sayx(cn, &message);
-            } else if text_2_str == "#cursespec\0" || text_2_str.starts_with("#cursespec") {
-                let message = if (co_kindred & (traits::KIN_TEMPLAR | traits::KIN_ARCHTEMPLAR)) != 0
-                    || ((co_kindred & traits::KIN_SEYAN_DU) != 0 && co_skill_19 != 0)
-                {
-                    format!(
-                        "Hi, {}. Bring me a Potion of Life and I'll teach you Surround Hit.",
-                        co_name
-                    )
-                } else {
-                    format!(
-                        "Hi, {}. Bring me a Potion of Life and I'll teach you Curse.",
-                        co_name
-                    )
-                };
-                gs.do_sayx(cn, &message);
-            } else {
-                let cn_temp = gs.characters[cn].temp;
-                if cn_temp == 180 && (co_kindred & traits::KIN_PURPLE) != 0 {
-                    gs.do_sayx(cn, &format!("Greetings, {}!", co_name));
-                } else {
-                    npc_saytext_n(gs, cn, 2, Some(&co_name));
-                }
-            }
-            crate::quest_completion::record_quest_started(gs, cn, co);
+            crate::talk::answer_greeting(gs, cn, co);
 
             gs.characters[cn].data[40] = gs.characters[cn].data[39];
             gs.characters[cn].data[39] = gs.characters[cn].data[38];
@@ -3572,10 +3359,8 @@ mod tests {
             setup_npc(gs, npc, "Trainer");
             gs.characters[npc].temp = 107; // Cirrus / Bless quest
             setup_player(gs, player, "Hero");
-            gs.characters[npc].data[49] = 500;
-            gs.characters[npc].data[50] = skills::SK_BLESS as i32;
 
-            setup_item(gs, item_id, 500, "Quest Relic", player);
+            setup_item(gs, item_id, 107, "Ruby Amulet", player);
             gs.characters[player].item[0] = item_id as u32;
 
             assert!(npc_sight_turn_in(gs, npc, player, item_id));
@@ -3613,12 +3398,10 @@ mod tests {
             setup_npc(gs, npc, "Trainer");
             gs.characters[npc].temp = 107; // Cirrus / Bless quest
             setup_player(gs, player, "Hero");
-            gs.characters[npc].data[49] = 500;
-            gs.characters[npc].data[50] = skills::SK_BLESS as i32;
 
             // npc_give expects the item to already be in the NPC's inventory
             // (as do_give placed it there), not in the player's inventory.
-            setup_item(gs, item_id, 500, "Quest Relic", npc);
+            setup_item(gs, item_id, 107, "Ruby Amulet", npc);
             gs.characters[npc].item[0] = item_id as u32;
 
             // The legacy npc_give hook returns false for most successful
@@ -3626,6 +3409,45 @@ mod tests {
             // quest-completion bit being recorded.
             npc_give(gs, npc, player, item_id, 0);
             assert!((gs.characters[player].future3[1] >> 7) & 1 != 0);
+            assert_eq!(gs.characters[player].skill[skills::SK_BLESS][0], 1);
+            assert_eq!(gs.items[item_id].used, USE_EMPTY);
+            assert!(!gs.characters[npc].item.contains(&(item_id as u32)));
+        });
+    }
+
+    #[test]
+    fn seyan_can_return_for_the_second_lesson_but_not_a_third() {
+        with_test_gs(|gs| {
+            setup_npc(gs, 1, "Ingrid");
+            gs.characters[1].temp = 90;
+            setup_player(gs, 2, "Hero");
+            gs.characters[2].kindred = core::traits::KIN_SEYAN_DU as i32;
+            for item in 3..=5 {
+                setup_item(gs, item, 127, "Greater Healing Potion", 2);
+                gs.characters[2].item[0] = item as u32;
+                assert_eq!(npc_scan_player_items(gs, 1, 2), item != 5);
+            }
+            assert_eq!(gs.characters[2].skill[skills::SK_STUN][0], 1);
+            assert_eq!(gs.characters[2].skill[skills::SK_IMMUN][0], 1);
+            assert_eq!(gs.characters[2].item[0], 5);
+        });
+    }
+
+    #[test]
+    fn manual_wrong_item_returns_to_full_inventory_players_cursor() {
+        with_test_gs(|gs| {
+            setup_npc(gs, 1, "Jamil");
+            gs.characters[1].temp = 25;
+            gs.characters[1].data[49] = 500;
+            setup_player(gs, 2, "Hero");
+            gs.characters[2].item.fill(10);
+            setup_item(gs, 3, 500, "Old template requirement", 1);
+            gs.characters[1].citem = 3;
+            npc_give(gs, 1, 2, 3, 0);
+            assert_eq!(gs.characters[2].future3[1], 0);
+            assert_eq!(gs.characters[1].citem, 0);
+            assert_eq!(gs.characters[2].citem, 3);
+            assert_eq!(gs.items[3].carried, 2);
         });
     }
 

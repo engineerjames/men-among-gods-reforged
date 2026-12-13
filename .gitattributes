@@ -1,3 +1,7 @@
 # Shell scripts run inside Linux containers (bind-mounted from the host), so
 # they must keep LF endings even on Windows checkouts with core.autocrlf=true.
 *.sh text eol=lf
+
+# Dialogue YAML is embedded via include_str!; keep it byte-identical across
+# platforms so tests that patch it with "\n"-based patterns work on Windows.
+core/src/quests/*.yaml text eol=lf

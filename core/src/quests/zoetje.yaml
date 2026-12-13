@@ -1,0 +1,43 @@
+weapons:
+  harakim: Harakim Dagger
+  templar: Templar Two-Handed Blade
+  default: Mercenary Sword
+
+inventory_full: "Your hands are full- make some room and I'll pass you a flask."
+fallback: "The weave of the Temple of Rebirth is fraying- I cannot hold these halls together around you any longer. I will send you to the Temple of Skua in Aston instead. Go with the gods!"
+
+# Indices are saved on the character and mirrored in the client's quest log.
+# wait_for gates delivery; delay_seconds runs after delivery. Action events
+# can clear a gate immediately, even while a reminder timer is running.
+tutorial:
+  - text: "{name}, welcome to the Temple of Rebirth. You've come back to our lands- a familiar face, reborn as a stranger."
+    delay_seconds: 12
+  - text: "{name}, rebirth can be confusing. Are you able to see fully with your new eyes? Please, hold the CTRL key and right-click me to look at me."
+    delay_seconds: 12
+  - text: "You've opened the door, and set yourself on this mortal plain once more. But be ready for the dangers ahead of you- please take the armor and a {weapon}. Open your inventory (press I), and equip for battle."
+    delay_seconds: 12
+    wait_for: look
+    reminder: "Take a good look at me first: hold the CTRL key and right-click me. I'll wait for you."
+    reminder_seconds: 30
+  - text: "To do this once the item is in your inventory, hold shift + left-click to grab the item, then place it in the appropriate slot and press shift + left-click again to set it."
+    delay_seconds: 12
+  # Give the flask and transfer to the garden.
+  - text: "Now you're equipped for battle, and moving about! Here, take this flask. Please, take all the flowers from my garden you would like. You can use them with the flask to make a potion."
+    delay_seconds: 12
+    wait_for: equipped
+    reminder: "Don't be shy: put the armor on your body and take a weapon in hand. I'll wait for you."
+    reminder_seconds: 30
+  - text: "Hold Shift + Left-Click to gather flowers from the garden."
+    delay_seconds: 12
+  # Start the practice fight.
+  - text: "In the next room there is an enemy to practice your attacks on. You must remember how to fight! Always ensure your spells are active before approaching an enemy - cast Light and Protect on yourself, then hold Ctrl + Left-Click to attack."
+    delay_seconds: 12
+    wait_for: potion
+    reminder: "Go on, pick a flower from my garden and use it with your flask to brew a potion. I'll send you onward once it's done."
+    reminder_seconds: 30
+  # Retry only if the player left the room without a kill.
+  - text: "Well fought, {name}! You haven't forgotten how to hold your own. When you are ready to leave my lands, hold Shift + Left-Click on the portal to step through it."
+    delay_seconds: 12
+    wait_for: slain
+    reminder: "Back on your feet? Good - let's try that again. Cast Light and Protect on yourself first, then hold Ctrl + Left-Click to attack."
+    reminder_seconds: 30

@@ -1,17 +1,20 @@
 //! Mercenary class talent tree metadata and effects.
 
 use super::{TalentEffect, TalentNode, TalentRef, TalentSkillProfile, TalentTree};
+use crate::constants::ItemFlags;
 use crate::skills::{Attribute, Skill};
 use crate::traits::Class;
 
 // ---- TalentRefs (used both as "this node's slot" and as prereqs) ----
 
 // Layer 1 — root (no-prerequisites)
+// This is the more warrior-oriented starting talent.
 const GUNPOWDER_FLASH: TalentRef = TalentRef {
     layer: 1,
     mask: 0b0000_0010,
 };
 
+// This is the more sorcerer-oriented starting talent.
 const PARASITE: TalentRef = TalentRef {
     layer: 1,
     mask: 0b0000_0001,
@@ -53,7 +56,7 @@ const DAMAGE_BOOST_1: TalentRef = TalentRef {
 };
 
 // Layer 5
-const DISARM: TalentRef = TalentRef {
+const BLADE_DANCE: TalentRef = TalentRef {
     layer: 5,
     mask: 0b0000_0010,
 };
@@ -129,25 +132,62 @@ const INTELLIGENCE_BOOST_2: TalentRef = TalentRef {
     mask: 0b0000_0001,
 };
 
-// Layer 12 — capstone
+// Layer 12 — capstone, one copy per path
 const ALL_SKILLS_BOOST_1: TalentRef = TalentRef {
     layer: 12,
     mask: 0b0000_0010,
 };
 
+const ALL_SKILLS_BOOST_1_L: TalentRef = TalentRef {
+    layer: 12,
+    mask: 0b0000_0001,
+};
+
+const CAPSTONE: TalentNode = TalentNode {
+    slot: ALL_SKILLS_BOOST_1,
+    name: "All Skills Boost I",
+    description: "Capstone: increase all of your attributes by 5%.",
+    cost: 1,
+    prereqs: &[STRENGTH_BOOST_2],
+    effect: TalentEffect::AttributesPercent {
+        attrs: &[Attribute::Braveness],
+        percents: &[25],
+    },
+};
+
 /// The full mercenary talent tree.
+///
+/// Two strictly linear paths: the right column (mask bit 1) starts at
+/// Gunpowder Flash and the left column (mask bit 0) starts at Parasite. Every
+/// node's only prerequisite is the node above it in the same column, so the
+/// first pick locks the player into that path.
 pub static MERCENARY_TREE: TalentTree = TalentTree {
     class: Class::Mercenary,
     nodes: &[
+        // Starting talents shape the character's archetype; extra perks for a
+        // path are bundled into its root node via `TalentEffect::Composite`.
         TalentNode {
             slot: GUNPOWDER_FLASH,
             name: "Gunpowder Flash",
-            description: "Blind attackers with a flash of powder, slowing their attacks and quickening your own attacks and movement.",
+            description: "Blind attackers with a flash of powder, slowing their attacks and quickening your own attacks and movement. Also teaches Surround Hit and lets you wield a dagger in your off-hand.",
             cost: 1,
             prereqs: &[],
-            effect: TalentEffect::GrantSkill {
-                skill: Skill::GunpowderFlash,
-                profile: TalentSkillProfile::DEFAULT_MERC,
+            effect: TalentEffect::Composite {
+                effects: &[
+                    TalentEffect::GrantSkill {
+                        skill: Skill::GunpowderFlash,
+                        profile: TalentSkillProfile::DEFAULT_MERC,
+                    },
+                    // Matches the Warrior template's native Surround Hit row
+                    // (max 105, difficulty 5) so arching costs nothing extra.
+                    TalentEffect::GrantSkill {
+                        skill: Skill::SurroundHit,
+                        profile: TalentSkillProfile::DEFAULT_MERC.with_difficulty(5),
+                    },
+                    TalentEffect::OffHandWeapons {
+                        weapons: ItemFlags::IF_WP_DAGGER,
+                    },
+                ],
             },
         },
         TalentNode {
@@ -166,7 +206,7 @@ pub static MERCENARY_TREE: TalentTree = TalentTree {
             name: "Dodge Boost I",
             description: "Increase your dodge chance by 5%.",
             cost: 1,
-            prereqs: &[GUNPOWDER_FLASH, PARASITE],
+            prereqs: &[GUNPOWDER_FLASH],
             effect: TalentEffect::DodgeChancePercent { percent: 5 },
         },
         TalentNode {
@@ -174,7 +214,7 @@ pub static MERCENARY_TREE: TalentTree = TalentTree {
             name: "Spell Boost I",
             description: "Increase the potency of your offensive spells by 5%.",
             cost: 1,
-            prereqs: &[GUNPOWDER_FLASH, PARASITE],
+            prereqs: &[PARASITE],
             effect: TalentEffect::AttributesPercent {
                 attrs: &[Attribute::Willpower],
                 percents: &[10],
@@ -219,13 +259,13 @@ pub static MERCENARY_TREE: TalentTree = TalentTree {
             },
         },
         TalentNode {
-            slot: DISARM,
-            name: "Disarm",
-            description: "Chance on hit to disarm your opponent.",
+            slot: BLADE_DANCE,
+            name: "Blade Dance",
+            description: "Surround Hit secondary strikes deal amplified damage.",
             cost: 1,
             prereqs: &[ATTACK_SPEED_BOOST_1],
             effect: TalentEffect::GrantSkill {
-                skill: Skill::Disarm,
+                skill: Skill::BladeDance,
                 profile: TalentSkillProfile::DEFAULT_MERC,
             },
         },
@@ -245,7 +285,7 @@ pub static MERCENARY_TREE: TalentTree = TalentTree {
             name: "Attack Speed Boost II",
             description: "Further increase your attack speed by 5%.",
             cost: 1,
-            prereqs: &[DISARM],
+            prereqs: &[BLADE_DANCE],
             effect: TalentEffect::AttackSpeedPercent { percent: 15 },
         },
         TalentNode {
@@ -370,16 +410,7 @@ pub static MERCENARY_TREE: TalentTree = TalentTree {
                 percents: &[10],
             },
         },
-        TalentNode {
-            slot: ALL_SKILLS_BOOST_1,
-            name: "All Skills Boost I",
-            description: "Capstone: increase all of your attributes by 5%.",
-            cost: 1,
-            prereqs: &[STRENGTH_BOOST_2, INTELLIGENCE_BOOST_2],
-            effect: TalentEffect::AttributesPercent {
-                attrs: &[Attribute::Braveness],
-                percents: &[25],
-            },
-        },
+        CAPSTONE,
+        CAPSTONE.at(ALL_SKILLS_BOOST_1_L, &[INTELLIGENCE_BOOST_2]),
     ],
 };
