@@ -32,6 +32,9 @@ pub(in crate::scenes::game) type Rgb = [f32; 3];
 /// Time constant of the exponential fade of ambient light (seconds).
 const FADE_SECS: f32 = 0.12;
 
+/// Colour of the light itself: a subtle warm white applied to every lit pixel.
+const LIGHT_TINT: Rgb = [1.0, 0.8, 0.5];
+
 /// Colour multiplier for underwater tiles.
 const UWATER_TINT: Rgb = [0.70, 0.88, 1.0];
 
@@ -695,9 +698,9 @@ impl LightField {
         let k = (light * (BRIGHTNESS_LUT_LEN - 1) as f32 / max + 0.5) as usize;
         let b = self.lut[k.min(BRIGHTNESS_LUT_LEN - 1)].max(p[4]);
         [
-            (p[1] * b).clamp(0.0, 1.0),
-            (p[2] * b).clamp(0.0, 1.0),
-            (p[3] * b).clamp(0.0, 1.0),
+            (p[1] * b * LIGHT_TINT[0]).clamp(0.0, 1.0),
+            (p[2] * b * LIGHT_TINT[1]).clamp(0.0, 1.0),
+            (p[3] * b * LIGHT_TINT[2]).clamp(0.0, 1.0),
         ]
     }
 
@@ -886,7 +889,10 @@ mod tests {
         assert!(infra[0] >= INFRARED_MIN_BRIGHTNESS - 1e-6 && infra[1] < infra[0]);
         let water = f.sample(30.0, 30.0);
         assert!(water[0] < water[2]);
-        assert_eq!(f.sample(50.0, 50.0), [brightness(15.0); 3]);
+        assert_eq!(
+            f.sample(50.0, 50.0),
+            LIGHT_TINT.map(|c| brightness(15.0) * c)
+        );
     }
 
     #[test]
