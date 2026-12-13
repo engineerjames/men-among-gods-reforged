@@ -1,5 +1,8 @@
 # NPC System
 
+For scripted greetings, quest rewards, action gates and repeatable objectives,
+see [Quest and dialogue authoring](QUESTS.md).
+
 ## `text[]` Slot Reference
 
 Each character (NPC and player alike) has 10 `text[]` slots. Their meaning is **context-dependent**: NPC and player characters reuse the same slots for entirely different purposes.
@@ -10,7 +13,7 @@ Each character (NPC and player alike) has 10 `text[]` slots. Their meaning is **
 |-------|-----------------------|
 | `text[0]` | **Kill cry** — said when the NPC kills an enemy (`npc_didkill`). `%s` is replaced with the victim's name. |
 | `text[1]` | **Battle cry** — said when the NPC first spots/engages an enemy, retaliates after being attacked, or witnesses an ally being attacked. `%s` is replaced with the enemy's name. |
-| `text[2]` | **Friendly greeting** — said when a passing player is spotted. Can contain special tokens `#stunspec` or `#cursespec` to trigger quest-giver dialogue instead of a literal greeting. `%s` is replaced with the player's name. |
+| `text[2]` | **Fallback greeting** for NPCs without embedded dialogue. `%s` is replaced with the player's name. |
 | `text[3]` | **Death cry** — said by the NPC itself when it dies. Only fires with a random chance controlled by `data[48]`. `%s` is replaced with the killer's name. |
 | `text[4]` | **Help shout** — said when the NPC is low on HP and broadcasts a shout for allies (`npc_gotattack`, `npc_cityguard_see`). `%s` is replaced with the attacker's name. |
 | `text[5]` | **Shout response** — said when the NPC hears a shout notification from a nearby ally (`npc_shout`). `%s` is replaced with the reported enemy's name. |
@@ -113,19 +116,17 @@ the main "unprovoked aggression" path and layers several independent triggers:
   freshly spawned NPC to `DX_DOWN`.
 - **Zoetje's tutorial** (`data[25] == 4`) keeps per-player progress in the *player's*
   `future3[5]` (step) and `future3[6]` (earliest tick for the next line). Each step
-  carries a `ZoetjeGate` the player must clear before the line is delivered: `Pause`
+  carries a shared `Gate` the player must clear before the line is delivered: `Pause`
   (only the inter-line delay), `Look` (a deliberate Ctrl + right-click, delivered via
-  `NT_LOOK`), `Equipped` (`worn[WN_BODY]` and `worn[WN_RHAND]` both set), or `Flower`
-  (a carried item named like a flower). While a gate is unmet she repeats a nudge on a
+  `NT_LOOK`), `Equipped` (`worn[WN_BODY]` and `worn[WN_RHAND]` both set), `Potion`
+  (a carried flask potion), or `Slain` (practice enemy killed). While a gate is unmet she repeats a nudge on a
   slower timer instead of advancing. The `Equipped` step also hands over a flask
   (item template `100`); if the player's inventory is full she asks them to make room
   and stays on that step.
 - **City-guard hook** (`data[26]` non-zero, values `1`/`3`) additionally runs
   `npc_cityguard_see` before the group/territory checks.
-- If none of the above fire and the seen character is a player the NPC hasn't
-  talked to recently (`data[37..41]`), it instead just greets them with `text[2]`
-  (or a quest-hint reply for `#stunspec`/`#cursespec`) — this is the non-hostile
-  fallback.
+- Scripted greetings use per-player conversation state. Only unscripted NPCs
+  use the recent-contact list (`data[37..41]`) and the `text[2]` fallback.
 
 ### 2. Being attacked — `npc_gotattack` / `npc_gothit` / `npc_gotmiss`
 

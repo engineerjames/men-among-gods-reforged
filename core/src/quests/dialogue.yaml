@@ -1,0 +1,322 @@
+# Quest IDs are stable journal bits, not NPC template IDs. Each event is an
+# ordered sequence. Replace an alias with a list for a custom response.
+
+- quest: 0 # Cityguard, repeatable
+  introduction:
+    - text: "Welcome to the Cityguard barracks, {player}. We need HELP fighting the monsters from the Black Stronghold. Bring us any Black Candles you find."
+  reminder:
+    - text: "Still on the lookout for Black Candles, {player}? We'll take every one you find."
+  ready_to_complete:
+    - text: "Is that a Black Candle? Hand it over and I'll see to it."
+  completion:
+    - text: "Ah, a Black Candle! Great work, {player}! Now we will have peace for a while..."
+  completed:
+    - text: "The Cityguard can always use another Black Candle."
+  wrong_item:
+    - text: "It's Black Candles we're collecting, {player}."
+
+- quest: 1 # Jamil
+  introduction:
+    - text: >-
+        Is there no honor left in this world? My grandmother passed away recently and left me
+        a gold necklace. Thieves broke in and stole it, and I want it back. They hide in plain
+        sight, just down the street- they think no one is brave enough to fight them. Please,
+        help me.
+  reminder:
+    - text: "Have you found my grandmother's necklace yet, {player}? The thieves hide in plain sight, just down the street."
+  ready_to_complete:
+    - text: "I'd know that necklace anywhere. Please, let me have it back!"
+  completion:
+    - text: >-
+        Thank you, truly. I will display this necklace in a place of honor in my home...
+        and perhaps more securely this time.
+  completed:
+    - text: "Good to see you, {player}. I hope you've been putting those lessons to good use."
+  wrong_item:
+    - text: "That isn't my grandmother's necklace. The thieves hide just down the street."
+
+- quest: 2 # Sirjan
+  introduction:
+    - text: >-
+        I once had vast wealth I acquired by sharpening weapons through a magic item. There
+        was... a fire at my home. I lost my entire family and almost all my wealth. Now the
+        spirits of my home won't let me return. Retrieve my most precious possession- the
+        golden belt- and I will teach you what I know.
+  reminder:
+    - text: "Remember the belt from the Haunted Castle? I still need it."
+  ready_to_complete: &ready
+    - text: "That's just what I need, {player}. Hand it over and we can start your lesson."
+  completion:
+    - text: >-
+        Thank you- the belt was a gift from my wife, which brought us our great fortune.
+        Eventually, I learned how to cast a spell to sharpen weapons, without the runes
+        inscribed on the belt. Now it will serve as a memory of her, all I have left.
+  completed: &trained
+    - text: "Welcome back, {player}. I've already taught you all I know about {skill}."
+  wrong_item: &wrong
+    - text: "That's not what I'm looking for, {player}. Ask me again if you need a reminder."
+
+- quest: 3 # Inga
+  introduction:
+    - text: >-
+        I've heard rumor of a ruby, big as a man's fist- nevermind why I want it. Bring it to
+        me, and I'll give you something better in return- a way to use magic to pull you to
+        safety in an instant.
+    - text: "I've heard skeletons love to tuck things away in hidden catacombs inside their buildings..."
+  reminder:
+    - text: "I'm still waiting for that ruby from the Cursed Tomb, {player}."
+  ready_to_complete: *ready
+  completion:
+    - text: >-
+        The ruby! I can't believe you found it, by Kwai it's as large as they said. Repeat
+        this phrase after me to Recall to safety...
+  completed: *trained
+  wrong_item: *wrong
+
+- quest: 4 # Jefferson
+  introduction:
+    - text: >-
+        I've been repairing armor almost as long as breathin'. As a reward for my work, had a
+        gift from a nobleman. Beautiful bronze armor, inlaid with a ruby. Joe and his goons
+        charged in the place, stole it, and made a swift retreat before I could call for help.
+        Get it back, I'll teach you what I know about fixing equipment.
+  reminder:
+    - text: "Bring me Joe's Bronze Armor and we'll get to work."
+  ready_to_complete: *ready
+  completion:
+    - text: >-
+        My armor! Aston is headed toward bad days friend. Probably good for an adventurer like
+        you, but I imagine it's time I cut my losses and leave this town for good, soon.
+        Here's a few tricks to repair that ding in your armor...
+  completed: *trained
+  wrong_item: *wrong
+
+- quest: 5 # Ingrid
+  seyan_first_lesson:
+    - text: "Thank you, {player}. I'll teach you {skill} now. Bring me the potion again to learn Immunity!"
+  introduction:
+    - text: >-
+        The self proclaimed "Skeleton Lord"- a Spiritwalker who lived for thousands of years,
+        and now still lives as a skeleton. It's said the potion of greater healing he carries
+        is the secret to his long life. Retrieve it for me, and I'll share what I learn with
+        you.
+  reminder:
+    - text: "I need the Skeleton Lord's Greater Healing Potion before we can begin your {skill} lesson."
+  ready_to_complete: *ready
+  completion:
+    - text: >-
+        I see- this potion empowers those who drink it with a complete revitalization. I... am
+        not a powerful harakim, but allow me to share how to freeze an opponent in place- the
+        Skeleton Lord likely wished he knew this spell to save himself, in his final moments.
+  alternate_completion:
+    - text: >-
+        I see- this potion grants immunity at a cost. To drink it, you would have total
+        immunity but become the undead. I believe I've found a way to weaken the benefits,
+        and eliminate the negative effects.
+  completed: *trained
+  wrong_item: *wrong
+
+- quest: 6 # Steven
+  introduction:
+    - text: >-
+        The Templar are largely either complete savages, or holy warriors as you may or may
+        not know. However, there is a small offshoot of their group that has put their roots
+        here, in Aston. Their leader has a sword I'm most fascinated by. However, I'm a thief-
+        not a fighter. Get the sword for me, and I'll teach you how to get past almost any
+        door in Aston.
+  reminder:
+    - text: "Have you found the Templar Outlaws yet? I'm looking for their Barbarian Sword."
+  ready_to_complete: *ready
+  completion:
+    - text: >-
+        Looks like you're as tough as I thought you were! I would've stolen the blasted thing
+        myself, but there are so many of them and I abhor the sight of blood. Good lad.
+  completed: *trained
+  wrong_item: *wrong
+
+- quest: 7 # Cirrus
+  introduction:
+    - text: >-
+        Turns out the thieves near the Temple of Skua aren't the only ones in the city and not
+        even the only ones in that building! This gang has a further reach than first thought.
+        Kill them for me, would you? Sometimes doing the right thing is its own reward, but
+        I'll also teach you how to make yourself stronger, faster, and much more.
+  reminder:
+    - text: "Still looking for the Ruby Amulet? Try a lock pick from Gina."
+  ready_to_complete: *ready
+  completion:
+    - text: >-
+        There are many gods, each with their own blessings. I can teach you to ask for
+        blessings from your preferred deity. Repeat this magical phrase after me...
+  completed: *trained
+  wrong_item: *wrong
+
+- quest: 8 # Nasir
+  introduction:
+    - text: >-
+        Some blasted harakim sorceress who thinks herself clever constructed a "maze" to keep a
+        greater mana potion from me. Hmph, hardly. Look at the tiles on the floor, and watch
+        your step- show her the folly of her "wisdom", preferably with some real magic. I'll
+        reward you well, I promise you that.
+  reminder:
+    - text: "It's the Greater Mana Potion I need, {player}. Search the Magic Maze."
+  ready_to_complete: *ready
+  completion:
+    - text: >-
+        Hah! I can't believe you actually grabbed it! I'll teach you a little something about
+        research, and uncovering hidden details about the world around you, people AND items!
+  completed: *trained
+  wrong_item: *wrong
+
+- quest: 9 # Serena
+  introduction:
+    - text: >-
+        My grandfather is going to kill me when he gets back! He told me 100 times not to put
+        the sword into the stone, but my curiosity got the better of me. Now, of course, I
+        can't get it back out. Insult to injury, I'm not even a fighter, I'm an apprentice
+        spellcaster! I know much more about mental defense. I'm in so much trouble.
+  reminder:
+    - text: "My offer still stands. A Sword of Stealth for a lesson in {skill}."
+  ready_to_complete: *ready
+  completion:
+    - text: >-
+        What an incredible show of strength, how did you do that?? Truth be told, you don't
+        look that strong. I'm sorry, I'm not trying to insult you, you've done me a huge
+        favor. Let me show you some things I've picked up about self defense...
+  completed: *trained
+  wrong_item: *wrong
+
+- quest: 10 # Gordon
+  seyan_first_lesson:
+    - text: "Thank you, {player}. I'll teach you {skill} now. Bring me the potion again to learn Surround Hit!"
+  introduction:
+    - text: >-
+        As you help others, perhaps you've realized there are many powerful potions in this
+        land. Ratling potions, Greenling potions, greater mana and healing, potions that grant
+        unparalleled strength for a time. There is one more powerful than them all- said to
+        unlock true potential at the right moment- the potion of life. I don't have the time
+        to gather all the flowers myself. Please, aid me?
+  reminder:
+    - text: "Have you brewed that Potion of Life yet? You'll need yellow, green and blue flowers."
+  ready_to_complete: *ready
+  completion:
+    - text: >-
+        It was more guesswork than anything, but obviously I'm pleased you were able to finish
+        the potion! I have a spell I can teach you that is... in essence, the opposite of the
+        potion of life.
+  alternate_completion:
+    - text: >-
+        It was more guesswork than anything, but obviously I'm pleased you were able to finish
+        the potion!
+  completed: *trained
+  wrong_item: *wrong
+
+- quest: 11 # Manfred
+  introduction:
+    - text: >-
+        So many who need help, so many good causes. I simply wish to marry my lady love,
+        though I don't have much money and it is customary to provide a ring. You seem a kind
+        soul, may I ask for your help? My love, she deserves so much more but if you could
+        bring me even a silver ring, with a small ruby. That should be enough, yes?
+  reminder:
+    - text: "You'll need both silver and a small ruby to make the ring I want."
+  ready_to_complete: *ready
+  completion:
+    - text: >-
+        As I said, I truly don't have much. For an adventurer such as yourself, surely it
+        would be good to know when someone approaches you with ill intent, or when magical
+        items are nearby, yes? I can teach you how to be more sensitive to these things!
+  completed: *trained
+  wrong_item: *wrong
+
+- quest: 12 # Leopold
+  introduction:
+    - text: >-
+        It's not commonly known, but there are sewers that run under the whole of Aston. There
+        are all manner of goodies to find in those sewers for those strong enough to go
+        searching, which is why I need a strapping young adventurer such as yourself to get me
+        a Ratling Fighters Eye. While I'm not a fighter, I do know meditative techniques that
+        would be invaluable to help you regain your strength quickly.
+  reminder:
+    - text: "Still looking for a Ratling Fighter's Eye? I'll be here when you find one."
+  ready_to_complete: *ready
+  completion:
+    - text: >-
+        Well that is... stickier than I expected. Thank you for the Ratling Eye. I thought I
+        could make a Ratling potion with it, only to learn that apparently I need eyes from all
+        of the Ratlings, and a special dispenser! A promise is a promise, here is the technique
+        to restore your health quickly without magic...
+  completed: *trained
+  wrong_item: *wrong
+
+- quest: 13 # Gunther
+  introduction:
+    - text: >-
+        I don't claim to be a good man. A former... associate stole an amulet from me, and set
+        himself up with an outlaw group to defend him and his goods. The amulet has tremendous
+        sentimental value. I won't appeal to your good nature- get me the amulet, and I'll
+        teach you the magic that saved my life after I was almost killed.
+  reminder:
+    - text: "Remember, {player}, it's the Amulet of Resistance in the Dungeon of Doors."
+  ready_to_complete: *ready
+  completion:
+    - text: >-
+        I can see those fighters took their pound of flesh. The magic you need to seal wounds
+        and repair yourself goes as follows...
+  completed: *trained
+  wrong_item: *wrong
+
+# Repeatable exchanges and riddle invitations have no Journal bit. They can
+# use the same paced lines without inventing permanent completion state.
+- npc: 159
+  introduction:
+    - text: "Hello, {player}! I would give my key to the first door to Gorge III for a Lizard's Teeth Necklace!"
+- npc: 160
+  introduction:
+    - text: "Hello, {player}! I will give you my key to the second door to Gorge III for a Potion of Superior Agility."
+- npc: 161
+  introduction:
+    - text: "Hello, {player}! I'd gladly exchange my key to the third door to Gorge III for a nice, juicy coconut."
+- npc: 180
+  introduction:
+    - text: "Welcome to the Temple of the Purple One, {player}! Do you want to join our order?"
+  completed:
+    - text: "Greetings, {player}!"
+- npc: 246
+  introduction:
+    - text: "May you pass the last gate, {player}. I'm collecting Ratling's Eyes. You don't happen to have some?"
+- npc: 615
+  introduction:
+    - text: "May you pass the last gate, {player}. I need a rare gargoyle's ice egg. I would be willing to trade an ice cloak for it."
+- npc: 899
+  introduction:
+    - text: "Mayest thou pass the last gate, {player}. If you bring me the Book of Wisdom, Volume 1, I will tell you a riddle."
+- npc: 905
+  introduction:
+    - text: "Mayest thou pass the last gate, {player}. If you bring me the Book of Wisdom, Volume 2, I will tell you a riddle."
+- npc: 911
+  introduction:
+    - text: "Mayest thou pass the last gate, {player}. If you bring me the Book of Wisdom, Volume 3, I will tell you a riddle."
+- npc: 912
+  introduction:
+    - text: "Mayest thou pass the last gate, {player}. If you bring me the Book of Wisdom, Volume 4, I will tell you a riddle."
+- npc: 913
+  introduction:
+    - text: "Mayest thou pass the last gate, {player}. If you bring me the Book of Wisdom, Volume 5, I will tell you a riddle."
+- npc: 1067
+  introduction: &tower
+    - text: "Welcome to the tower, {player}. Are you brave enough to continue?"
+- npc: 1068
+  introduction: *tower
+- npc: 1069
+  introduction: *tower
+- npc: 1070
+  introduction: *tower
+- npc: 1071
+  introduction: *tower
+- npc: 1097
+  introduction:
+    - text: "Greetings, {player}. I have a favor to ask you. Bring me the Soul of the Ghost King and I will reward you greatly!"
+- npc: 1145
+  introduction:
+    - text: "Greetings, {player}. The Spider Queen wishes to kill me. I will offer you a reward if you bring me her head."

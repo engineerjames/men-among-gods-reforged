@@ -47,7 +47,7 @@ pub const SK_DELIVER_DEATH: usize = 39;
 pub const SK_DISARM: usize = 40;
 /// Contagion: upgraded Curse with longer duration and a DoT that spreads on the target's death.
 pub const SK_CONTAGION: usize = 41;
-/// Blade Dance: passive amplifier that multiplies Surround Hit secondary damage by 6x.
+/// Blade Dance: (has active component too) passive amplifier that multiplies Surround Hit secondary damage by 6x.
 pub const SK_BLADE_DANCE: usize = 42;
 
 // ---- Templar talent-granted skills (reserved slots 43..=48) ----
