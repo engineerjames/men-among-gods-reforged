@@ -2,7 +2,7 @@
 
 use crate::{game_state::GameState, helpers, quest_completion};
 use core::constants::{
-    CharacterFlags, MAXTCHARS, POTION_TEMPLATE_IDS, TICKS, USE_ACTIVE, WN_BODY, WN_RHAND,
+    CharacterFlags, MAXTCHARS, POTION_TEMPLATE_IDS, TICKS, USE_ACTIVE, USE_EMPTY, WN_BODY, WN_RHAND,
 };
 use core::quests::{QUEST_DEFS, QuestDef};
 use core::{skills, traits, types::Character};
@@ -293,6 +293,75 @@ pub(crate) fn validate() -> Result<(), String> {
         .as_ref()
         .map(|_| ())
         .map_err(|e| format!("core/src/quests/dialogue.yaml: {e}"))
+}
+
+/// Check that every template the dialogue and quest catalog rely on exists in the loaded world.
+///
+/// The YAML and catalog are embedded, but templates come from KeyDB or a snapshot, so a
+/// custom world can lack a speaker or item that would otherwise silently break a quest.
+///
+/// # Arguments
+/// * `character_templates` - Loaded character templates.
+/// * `item_templates` - Loaded item templates.
+///
+/// # Returns
+/// * An error listing every missing template.
+pub(crate) fn validate_world(
+    character_templates: &[Character],
+    item_templates: &[core::types::Item],
+) -> Result<(), String> {
+    use crate::driver::special::{ZOETJE_FLASK_TEMPLATE, ZOETJE_PRACTICE_ENEMY_TEMPLATE};
+    let character_template_used = |t: usize| {
+        character_templates
+            .get(t)
+            .is_some_and(|ch| ch.used != USE_EMPTY)
+    };
+    let item_template_used =
+        |t: usize| item_templates.get(t).is_some_and(|it| it.used != USE_EMPTY);
+    let mut missing = Vec::new();
+    let mut speakers: Vec<u16> = SCRIPTS
+        .as_ref()
+        .map_err(Clone::clone)?
+        .keys()
+        .copied()
+        .collect();
+    speakers.sort_unstable();
+    for npc in speakers {
+        if !character_template_used(usize::from(npc)) {
+            missing.push(format!("speaker character template {npc}"));
+        }
+    }
+    for quest in QUEST_DEFS {
+        if let Some(turn) = quest.turn_in
+            && !item_template_used(usize::from(turn.item))
+        {
+            let name = quest.chain.name;
+            missing.push(format!("item template {} wanted by {name}", turn.item));
+        }
+    }
+    for sub in core::quests::QUEST_SUBITEMS {
+        if !item_template_used(usize::from(sub.item_temp)) {
+            missing.push(format!("quest ingredient item template {}", sub.item_temp));
+        }
+    }
+    if !item_template_used(ZOETJE_FLASK_TEMPLATE) {
+        missing.push(format!(
+            "Zoetje's flask item template {ZOETJE_FLASK_TEMPLATE}"
+        ));
+    }
+    if !character_template_used(ZOETJE_PRACTICE_ENEMY_TEMPLATE) {
+        missing.push(format!(
+            "Zoetje's practice enemy character template {ZOETJE_PRACTICE_ENEMY_TEMPLATE}"
+        ));
+    }
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "world is missing templates used by quests: {}",
+            missing.join(", ")
+        ))
+    }
 }
 
 /// Check whether an NPC uses per-player rather than template greeting suppression.
@@ -625,6 +694,20 @@ mod tests {
         ] {
             assert!(parse(&source.replacen(from, to, 1)).is_err(), "{to}");
         }
+    }
+
+    #[test]
+    fn seed_world_has_every_template_quests_need() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/world_seed.wsnap");
+        let seed = server::keydb::snapshot::WorldSnapshot::from_file(&path).unwrap();
+        validate_world(&seed.character_templates, &seed.item_templates).unwrap();
+
+        let mut items = seed.item_templates.clone();
+        items[crate::driver::special::ZOETJE_FLASK_TEMPLATE].used = USE_EMPTY;
+        let without_jamil = &seed.character_templates[..25];
+        let error = validate_world(without_jamil, &items).unwrap_err();
+        assert!(error.contains("Zoetje's flask"), "{error}");
+        assert!(error.contains("speaker character template 25"), "{error}");
     }
 
     #[test]

@@ -1069,7 +1069,7 @@ const ZOETJE_TUTORIAL_DONE_STEP: i32 = 8;
 /// Tutorial step whose line also hands the player a flask.
 const ZOETJE_FLASK_STEP: i32 = 4;
 /// Item template Zoetje hands out for potion brewing.
-const ZOETJE_FLASK_TEMPLATE: usize = 100;
+pub(crate) const ZOETJE_FLASK_TEMPLATE: usize = 100;
 /// Tutorial step whose line sends the player to fight the practice enemy.
 const ZOETJE_POTION_STEP: i32 = 6;
 /// Tutorial step delivered once the practice enemy is slain.
@@ -1083,7 +1083,7 @@ const ZOETJE_PRACTICE_ROOM_RADIUS: i32 = 3;
 /// Zoetje's room, where the player returns to find the exit portal.
 const ZOETJE_START_ROOM_POS: (usize, usize) = (HOME_START_X as usize, HOME_START_Y as usize);
 /// Character template spawned beside the player as a practice enemy.
-const ZOETJE_PRACTICE_ENEMY_TEMPLATE: usize = 12;
+pub(crate) const ZOETJE_PRACTICE_ENEMY_TEMPLATE: usize = 12;
 /// Relative `data[64]` self-destruct delay so an ignored practice enemy despawns.
 const ZOETJE_PRACTICE_ENEMY_LIFETIME: i32 = TICKS * 60 * 10;
 /// Fallback destination (Aston's Temple of Skua) when the tutorial cannot continue.
@@ -1136,13 +1136,15 @@ static ZOETJE: LazyLock<ZoetjeDialogue> = LazyLock::new(|| {
         .expect("invalid core/src/quests/zoetje.yaml")
 });
 
-/// Load Zoetje's embedded tutorial before gameplay starts.
+/// Check Zoetje's embedded tutorial before gameplay starts.
 ///
-/// # Panics
+/// # Returns
 ///
-/// * If the embedded dialogue is invalid.
-pub fn validate_zoetje_dialogue() {
-    LazyLock::force(&ZOETJE);
+/// * A file-qualified error when the embedded dialogue is invalid.
+pub fn validate_zoetje_dialogue() -> Result<(), String> {
+    ZoetjeDialogue::parse(core::quests::ZOETJE_DIALOGUE_YAML)
+        .map(|_| ())
+        .map_err(|e| format!("core/src/quests/zoetje.yaml: {e}"))
 }
 
 impl ZoetjeDialogue {

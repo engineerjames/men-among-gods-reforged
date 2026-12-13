@@ -39,7 +39,7 @@ use crate::game_state::GameState;
 
 fn main() -> Result<(), String> {
     dialogue::validate()?;
-    driver::special::validate_zoetje_dialogue();
+    driver::special::validate_zoetje_dialogue()?;
     let _: Vec<String> = env::args().collect();
 
     let log_dir = env::var_os("MAG_LOG_DIR")
@@ -109,6 +109,11 @@ fn main() -> Result<(), String> {
         log::error!("Failed to initialize game state: {}. Exiting.", e);
         process::exit(1);
     });
+
+    if let Err(e) = dialogue::validate_world(&gs.character_templates, &gs.item_templates) {
+        log::error!("{e}. Exiting.");
+        process::exit(1);
+    }
 
     if env::var("MAG_PLAYTEST")
         .map(|v| !v.is_empty())

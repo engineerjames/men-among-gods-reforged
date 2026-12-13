@@ -218,8 +218,23 @@ responses above are shared.
   the riddle engine, special drivers or keyword answers. Zoetje still owns
   persistent advancement, flask grants, room transfers and practice events.
 - One journal quest per speaker. The existing 32-bit masks, delivery buffers
-  and journal protocol are unchanged. Validation checks structure and bindings,
-  not that every referenced item or coordinate exists in a custom live world.
+  and journal protocol are unchanged.
+
+## Validation
+
+The server refuses to start, logging the reason, when any of these fail:
+
+1. **Before the world loads:** both YAML files parse, use only known keys,
+   and pass the structural rules in the [YAML reference](#yaml-reference).
+2. **After the world loads (KeyDB):** every scripted speaker's character
+   template, every turn-in item and quest ingredient, Zoetje's flask item
+   template and her practice enemy character template exist. All missing
+   templates are listed in one error.
+
+Journal and repeatable-quest compass coordinates are checked against the map
+size by `cargo test -p core --lib quests::`; the server tests also run check 2
+against `server/assets/world_seed.wsnap`. NPC *instances* are not checked: a
+speaker whose template exists but who is dead or unspawned is not an error.
 
 ## Checks
 

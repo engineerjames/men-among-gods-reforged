@@ -1055,6 +1055,22 @@ mod tests {
     }
 
     #[test]
+    fn compass_targets_are_on_the_map() {
+        let on_map = |x: u16, y: u16| {
+            i32::from(x) < constants::SERVER_MAPX && i32::from(y) < constants::SERVER_MAPY
+        };
+        for step in quest_chains().flat_map(|chain| chain.steps) {
+            assert!(on_map(step.x, step.y), "{}", step.description);
+            for task in step.subtasks {
+                assert!(on_map(task.x, task.y), "{}", task.description);
+            }
+        }
+        for quest in REPEATABLE_QUESTS {
+            assert!(on_map(quest.x, quest.y), "{}", quest.name);
+        }
+    }
+
+    #[test]
     fn catalog_matches_journal_steps() {
         let mut speakers = std::collections::HashSet::new();
         for quest in QUEST_DEFS {
