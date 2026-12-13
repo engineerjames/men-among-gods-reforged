@@ -45,11 +45,17 @@ const BTN_GAP: i32 = 6;
 /// Extra gap before the destructive delete action.
 const DELETE_BTN_GAP: i32 = 12;
 
-/// Side length of the square "+" (create character) button. Odd so the
-/// 5px-wide "+" glyph can sit exactly centered.
-const CREATE_BTN_SIZE: u32 = 15;
+/// Label of the create-character button.
+const CREATE_BTN_LABEL: &str = "Create New Character";
 
-/// Returns the top-left of the "+" button for a given "Characters" label row.
+/// Width of the create-character button (label plus 6px padding each side).
+const CREATE_BTN_W: u32 =
+    CREATE_BTN_LABEL.len() as u32 * font_cache::BITMAP_GLYPH_ADVANCE + 12;
+
+/// Height of the create-character button.
+const CREATE_BTN_H: u32 = 15;
+
+/// Returns the top-left of the create button for a given "Characters" label row.
 ///
 /// The button is right-aligned with the character list and vertically
 /// centered on the label text.
@@ -64,8 +70,8 @@ const CREATE_BTN_SIZE: u32 = 15;
 /// * `(x, y)` of the button's top-left corner.
 fn create_button_pos(panel_x: i32, label_y: i32) -> (i32, i32) {
     (
-        panel_x + PANEL_W as i32 - PAD_X - CREATE_BTN_SIZE as i32,
-        label_y + (font_cache::BITMAP_GLYPH_H as i32 - CREATE_BTN_SIZE as i32) / 2,
+        panel_x + PANEL_W as i32 - PAD_X - CREATE_BTN_W as i32,
+        label_y + (font_cache::BITMAP_GLYPH_H as i32 - CREATE_BTN_H as i32) / 2,
     )
 }
 
@@ -108,7 +114,7 @@ pub struct CharacterSelectionForm {
     character_list: ScrollableList,
     /// "Play" button (enters the game with the selected character).
     play_button: RectButton,
-    /// Square "+" button beside the "Characters" label (create new character).
+    /// "Create New Character" button beside the "Characters" label.
     create_button: RectButton,
     /// "Log out" button.
     logout_button: RectButton,
@@ -125,7 +131,7 @@ pub struct CharacterSelectionForm {
     /// Cached character names keyed by ID (for delete dialog).
     character_names: Vec<(u64, String)>,
     /// Controller focus index, if any.
-    /// Slots 0..N = list rows, N..N+4 = play/logout/delete/create. The "+"
+    /// Slots 0..N = list rows, N..N+4 = play/logout/delete/create. Create
     /// sits above the list, so wrapping from delete to it follows screen order.
     controller_focused: Option<usize>,
 }
@@ -183,13 +189,11 @@ impl CharacterSelectionForm {
         let (create_x, create_y) =
             create_button_pos(panel_x, list_y - font_cache::BITMAP_GLYPH_H as i32 - 4);
         let create_button = RectButton::new(
-            Bounds::new(create_x, create_y, CREATE_BTN_SIZE, CREATE_BTN_SIZE),
+            Bounds::new(create_x, create_y, CREATE_BTN_W, CREATE_BTN_H),
             btn_bg,
         )
         .with_border(btn_border)
-        .with_label("+", FONT)
-        // The "+" glyph's ink sits 1px left of and 2px above its cell center.
-        .with_label_offset(1, 2);
+        .with_label(CREATE_BTN_LABEL, FONT);
         // The create button's old slot between Play and Log out is left empty.
         btn_y += BTN_H as i32 + BTN_GAP;
 
@@ -651,7 +655,7 @@ mod tests {
         let (items, names) = sample_items();
         form.set_characters(items, names);
 
-        // 6 presses: row 0, row 1, play, logout, delete, then "+".
+        // 6 presses: row 0, row 1, play, logout, delete, then create.
         for _ in 0..6 {
             form.handle_event(&UiEvent::NavNext);
         }

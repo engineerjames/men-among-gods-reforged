@@ -17,11 +17,11 @@ Live KeyDB mode intentionally does not write back while the server is running. T
 
 **Usage:**
 ```bash
-# Default: connect to live KeyDB in read-only mode
+# Default: opens the checked-in server/assets/world_seed.wsnap
 cargo run --package server-utils --bin template_viewer
 
-# Open an editable world snapshot backup
-cargo run --package server-utils --bin template_viewer -- --snapshot server/assets/world_seed.wsnap
+# Open a different editable world snapshot backup
+cargo run --package server-utils --bin template_viewer -- --snapshot path/to/backup.wsnap
 ```
 
 **Features:**

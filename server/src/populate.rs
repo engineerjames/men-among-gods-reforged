@@ -1251,8 +1251,6 @@ pub fn pop_skill(gs: &mut GameState) {
         let template_skills = gs.character_templates[t].skill;
 
         player::talent_trees::apply_template_skills(&mut gs.characters[cn], &template_skills, true);
-
-        helpers::sync_weapon_skill(&mut gs.characters[cn].skill);
     }
     log::info!("Changed Skills.");
 }

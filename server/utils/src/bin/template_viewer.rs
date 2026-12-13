@@ -19,21 +19,15 @@ fn main() -> Result<(), eframe::Error> {
         "Template Viewer",
         options,
         Box::new(|_cc| {
-            let data_source = server_utils::data_source_from_args();
+            let data_source = match server_utils::data_source_from_args() {
+                server_utils::DataSource::NotLoaded => server_utils::default_snapshot_path()
+                    .map(server_utils::DataSource::SnapshotFile)
+                    .unwrap_or_default(),
+                source => source,
+            };
             Ok(Box::new(TemplateViewerApp::new(data_source)))
         }),
     )
-}
-
-fn write_c_string(dst: &mut [u8], src: &str) {
-    dst.fill(0);
-    if dst.is_empty() {
-        return;
-    }
-
-    let bytes = src.as_bytes();
-    let limit = bytes.len().min(dst.len().saturating_sub(1));
-    dst[..limit].copy_from_slice(&bytes[..limit]);
 }
 
 // Helper function to format currency as gold and silver

@@ -526,7 +526,7 @@ pub static QUEST_CHAINS: &[QuestChain] = &[
         name: "Clan House (Gorn)",
         min_rank: Rank::Corporal,
         steps: &[QuestStep {
-            description: "Explore the Clan House",
+            description: "Explore the Gorn Clan House",
             x: 500,
             y: 572,
             done_when: StepDone::Completed(17),
@@ -537,7 +537,7 @@ pub static QUEST_CHAINS: &[QuestChain] = &[
         name: "Clan House (Kwai)",
         min_rank: Rank::Sergeant,
         steps: &[QuestStep {
-            description: "Explore the Clan House",
+            description: "Explore the Kwai Clan House",
             x: 507,
             y: 423,
             done_when: StepDone::Completed(18),

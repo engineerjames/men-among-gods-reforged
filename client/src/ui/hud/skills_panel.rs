@@ -12,7 +12,6 @@ use sdl2::render::BlendMode;
 
 use mag_core::skills::{
     MAX_SKILLS, attribute_desc, get_skill_desc, get_skill_name, get_skill_nr, get_skill_sortkey,
-    is_legacy_weapon_skill,
 };
 
 use crate::font_cache;
@@ -789,9 +788,7 @@ impl SkillsPanel {
     ///
     /// A vector of visible skill indices sorted for display.
     pub fn build_sorted_skills(skill: &[[u16; 6]; 100]) -> Vec<usize> {
-        let mut out: Vec<usize> = (0..MAX_SKILLS)
-            .filter(|&skill_id| !is_legacy_weapon_skill(skill_id))
-            .collect();
+        let mut out: Vec<usize> = (0..MAX_SKILLS).collect();
         out.sort_by(|&a, &b| {
             let a_unused = get_skill_sortkey(a) == 'Z' || get_skill_name(a).is_empty();
             let b_unused = get_skill_sortkey(b) == 'Z' || get_skill_name(b).is_empty();
@@ -1626,11 +1623,7 @@ mod tests {
     fn build_sorted_skills_handles_empty() {
         let skill = [[0u16; 6]; 100];
         let sorted = SkillsPanel::build_sorted_skills(&skill);
-        assert_eq!(
-            sorted.len(),
-            MAX_SKILLS - mag_core::skills::LEGACY_WEAPON_SKILLS.len()
-        );
+        assert_eq!(sorted.len(), MAX_SKILLS);
         assert!(sorted.contains(&mag_core::skills::SK_WEAPON));
-        assert!(!sorted.contains(&mag_core::skills::SK_SWORD));
     }
 }

@@ -23,7 +23,9 @@
 //!
 //! Character templates can also be edited (`--chars` plus `--clear-worn`,
 //! `--set-armor-bonus`, `--set-weapon-bonus`). Edits apply to every matched
-//! template and are only reported unless `--write` is given.
+//! template and are only reported unless `--write` is given. Item templates
+//! picked by `--ids` can be edited with `--set-wv`, `--set-min-rank`, `--copy-active-attribs`
+//! and `--copy-attrib FROM=TO`.
 //!
 //! `--ops FILE.yaml` runs a list of operations against one loaded snapshot and
 //! saves once at the end (with `--write`). Each operation is a map of the flags
@@ -145,6 +147,21 @@ struct Cli {
     /// Edit: set the base weapon value (`weapon[0]`) on the item templates picked by `--ids`.
     #[arg(long, value_parser = clap::value_parser!(i8).range(0..))]
     set_wv: Option<i8>,
+
+    /// Edit: make each non-zero activated attribute modifier (`attrib[n][1]`) the passive one
+    /// (`attrib[n][0]`) too, on the item templates picked by `--ids`.
+    #[arg(long)]
+    copy_active_attribs: bool,
+
+    /// Edit: copy an attribute's modifiers (passive, activated, min) onto another attribute,
+    /// as `FROM=TO` (e.g. `WILL=INT`; repeatable), on the item templates picked by `--ids`.
+    /// Names: `BRAVE WILL INT AGIL STREN`.
+    #[arg(long = "copy-attrib")]
+    copy_attrib: Vec<String>,
+
+    /// Edit: set `min_rank` (rank index, e.g. 8 = Sergeant Major) on the item templates picked by `--ids`.
+    #[arg(long, value_parser = clap::value_parser!(i8).range(0..24))]
+    set_min_rank: Option<i8>,
 
     /// Save edits to disk; without it edits are only reported (dry run).
     #[arg(long)]
@@ -310,11 +327,54 @@ fn parse_cap(raw: &str, is_skill: bool) -> Option<(usize, u16)> {
             .ok()
             .filter(|&i| i < mag_core::skills::MAX_SKILLS)?
     } else {
-        ["BRAVE", "WILL", "INT", "AGIL", "STREN"]
-            .iter()
-            .position(|a| a.eq_ignore_ascii_case(name.trim()))?
+        parse_attrib(name)?
     };
     Some((idx, cap))
+}
+
+/// Resolve an attribute short name to its index.
+///
+/// # Arguments
+///
+/// * `name` - One of `BRAVE WILL INT AGIL STREN` (case-insensitive).
+///
+/// # Returns
+///
+/// * `Some(index)` into `attrib`, or `None` for an unknown name.
+fn parse_attrib(name: &str) -> Option<usize> {
+    ["BRAVE", "WILL", "INT", "AGIL", "STREN"]
+        .iter()
+        .position(|a| a.eq_ignore_ascii_case(name.trim()))
+}
+
+/// Apply the `--copy-active-attribs` / `--copy-attrib` edits to one item template.
+///
+/// The active-to-passive copy runs first, so `--copy-attrib` sees its result.
+///
+/// # Arguments
+///
+/// * `item`        - Item template to edit in place.
+/// * `copy_active` - Copy each non-zero `attrib[n][1]` into `attrib[n][0]`.
+/// * `copies`      - `(from, to)` attribute index pairs whose full modifier triple is copied.
+///
+/// # Returns
+///
+/// * `true` if the template changed.
+fn apply_attrib_edits(
+    item: &mut mag_core::types::Item,
+    copy_active: bool,
+    copies: &[(usize, usize)],
+) -> bool {
+    let before = item.attrib;
+    if copy_active {
+        for m in item.attrib.iter_mut().filter(|m| m[1] != 0) {
+            m[0] = m[1];
+        }
+    }
+    for &(from, to) in copies {
+        item.attrib[to] = item.attrib[from];
+    }
+    item.attrib != before
 }
 
 /// Resolve a user-supplied flag name or bit index to an [`ItemFlags`] value.
@@ -465,10 +525,26 @@ fn run(cli: &Cli, snapshot: &mut WorldSnapshot) -> Option<usize> {
         eprintln!("edits require --chars and a selector (--ids or --name)");
         std::process::exit(2);
     }
-    if cli.set_wv.is_some() && (cli.chars || cli.ids.is_empty()) {
-        eprintln!("--set-wv edits item templates: use --ids and not --chars");
+    let item_editing = cli.set_wv.is_some()
+        || cli.set_min_rank.is_some()
+        || cli.copy_active_attribs
+        || !cli.copy_attrib.is_empty();
+    if item_editing && (cli.chars || cli.ids.is_empty()) {
+        eprintln!("item edits (--set-wv, --set-min-rank, --copy-*) need --ids and not --chars");
         std::process::exit(2);
     }
+    let attrib_copies: Vec<(usize, usize)> = cli
+        .copy_attrib
+        .iter()
+        .map(|raw| {
+            raw.split_once('=')
+                .and_then(|(from, to)| Some((parse_attrib(from)?, parse_attrib(to)?)))
+                .unwrap_or_else(|| {
+                    eprintln!("bad --copy-attrib (expected FROM=TO): {raw}");
+                    std::process::exit(2);
+                })
+        })
+        .collect();
     if cli.area.is_some() && !cli.chars {
         eprintln!("--area requires --chars");
         std::process::exit(2);
@@ -736,15 +812,29 @@ fn run(cli: &Cli, snapshot: &mut WorldSnapshot) -> Option<usize> {
         if cli.verbose {
             println!("      {description}");
         }
+        let mut changed = false;
         if let Some(v) = cli.set_wv
             && item.weapon[0] != v
         {
             println!("      edit: weapon[0] {} -> {v}", item.weapon[0]);
             item.weapon[0] = v;
-            edited += 1;
+            changed = true;
         }
+        if let Some(r) = cli.set_min_rank
+            && item.min_rank != r
+        {
+            println!("      edit: min_rank {} -> {r}", item.min_rank);
+            item.min_rank = r;
+            changed = true;
+        }
+        let before = item.attrib;
+        if apply_attrib_edits(item, cli.copy_active_attribs, &attrib_copies) {
+            println!("      edit: attrib {before:?} -> {:?}", item.attrib);
+            changed = true;
+        }
+        edited += usize::from(changed);
     }
-    cli.set_wv.is_some().then_some(edited)
+    item_editing.then_some(edited)
 }
 
 /// Report the edit count and, with `--write`, save the snapshot.
@@ -799,13 +889,27 @@ mod tests {
     fn caps_resolve_attribs_and_skills() {
         assert_eq!(parse_cap("stren=65", false), Some((4, 65)));
         assert_eq!(parse_cap("AGIL=65", false), Some((3, 65)));
-        assert_eq!(parse_cap("hand=90", true), Some((0, 90)));
+        assert_eq!(
+            parse_cap("stealth=90", true),
+            Some((mag_core::skills::SK_STEALTH, 90))
+        );
         assert_eq!(
             parse_cap("weapon=90", true),
             Some((mag_core::skills::SK_WEAPON, 90))
         );
         assert_eq!(parse_cap("bogus=1", false), None);
         assert_eq!(parse_cap("stren", false), None);
+    }
+
+    #[test]
+    fn attrib_edits_copy_active_then_attrib() {
+        let mut item = mag_core::types::Item::default();
+        item.attrib[1] = [0, 6, 0];
+        assert!(apply_attrib_edits(&mut item, true, &[(1, 2)]));
+        assert_eq!(item.attrib[1], [6, 6, 0]);
+        assert_eq!(item.attrib[2], [6, 6, 0]);
+        assert!(!apply_attrib_edits(&mut item, true, &[(1, 2)]));
+        assert_eq!(parse_attrib("int"), Some(2));
     }
 
     #[test]

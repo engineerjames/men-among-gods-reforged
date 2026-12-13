@@ -1997,7 +1997,8 @@ pub fn plr_cmd_learn_talent(gs: &mut GameState, nr: usize) {
 /// Fully reverses every learned talent: talent-granted skills are removed and
 /// the experience spent raising them is refunded, recomputed stat bonuses drop
 /// off via `really_update_char`, spent talent points are returned to the
-/// unspent pool, and a fresh snapshot is broadcast (see
+/// unspent pool, all active spells are stripped, and a fresh snapshot is
+/// broadcast (see
 /// [`crate::player::talent_trees::reset_talents`]).
 ///
 /// # Arguments

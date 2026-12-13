@@ -1,0 +1,14 @@
+# template-search --ops file; run via buff_rings.sh.
+# Silver rings (348-356): the activated attribute bonus also applies passively while worn
+# (activating still adds light and wears the ring out).
+- {ids: 348-356, copy-active-attribs: true}
+
+# Golden rings: ruby (362-364, 490) also grants Intuition equal to its Willpower bonus,
+# emerald (365-367, 491) also grants Agility equal to its Strength bonus (passive and activated).
+# Golden sapphire rings (368-370, 492) keep their bonuses; soulstone support for them is in
+# server/src/driver/use_item/crafting.rs (template-ID list), not template data.
+- {ids: "362-364,490", copy-attrib: WILL=INT}
+- {ids: "365-367,491", copy-attrib: STREN=AGIL}
+
+# Golden Huge Emerald Ring had no rank requirement; match the other Huge rings (Sergeant Major).
+- {ids: 491, set-min-rank: 8}
