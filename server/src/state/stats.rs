@@ -921,13 +921,12 @@ impl GameState {
                 // Magic Shield spell - update armor based on remaining duration
                 if item_temp == skills::SK_MSHIELD as u16 {
                     let old_armor = self.items[spell_item as usize].armor[1];
-                    let new_armor = active / 1024 + 1;
-                    let new_power = active / 256;
+                    let (new_armor, new_power) = driver::skill::mshield_strength(active);
 
-                    self.items[spell_item as usize].armor[1] = new_armor as i8;
+                    self.items[spell_item as usize].armor[1] = new_armor;
                     self.items[spell_item as usize].power = new_power;
 
-                    if old_armor != new_armor as i8 {
+                    if old_armor != new_armor {
                         self.characters[cn].set_do_update_flags();
                     }
                 }
@@ -1106,7 +1105,7 @@ impl GameState {
             let is_immortal = self.characters[cn].flags & CharacterFlags::Immortal.bits() != 0;
 
             if is_player && !is_immortal {
-                self.characters[cn].a_hp -= 250 + gothp;
+                self.characters[cn].a_hp -= scale(250) + gothp;
 
                 let is_dead = self.characters[cn].a_hp < 500;
                 if is_dead {
@@ -1600,8 +1599,11 @@ impl GameState {
 
             if item_temp == skills::SK_MSHIELD as u16 {
                 let active = item_active as i32;
-                let mut tmp = active / 1024 + 1;
-                tmp = (dam + tmp - i32::from(co_armor)) * 5;
+                let (shield_armor, _) = driver::skill::mshield_strength(item_active);
+                // Each point of damage drains 5 legacy (18 TPS) ticks of shield.
+                let tmp = core::constants::scale_legacy_ticks(
+                    (dam + i32::from(shield_armor) - i32::from(co_armor)) * 5,
+                );
 
                 if tmp > 0 {
                     if tmp >= active {
@@ -1625,8 +1627,8 @@ impl GameState {
                 } else {
                     if in_idx < self.items.len() {
                         self.items[in_idx].active = new_active as u32;
-                        self.items[in_idx].armor[1] = (self.items[in_idx].active / 1024 + 1) as i8;
-                        self.items[in_idx].power = self.items[in_idx].active / 256;
+                        (self.items[in_idx].armor[1], self.items[in_idx].power) =
+                            driver::skill::mshield_strength(new_active as u32);
                     }
                     self.do_update_char(co);
                 }

@@ -801,7 +801,8 @@ fn step_firefloor(gs: &mut GameState, cn: usize, item_idx: usize) -> i32 {
     gs.items[in2].name[..4].copy_from_slice(b"Fire");
     gs.items[in2].reference[..4].copy_from_slice(b"fire");
     gs.items[in2].description[..5].copy_from_slice(b"Fire.");
-    gs.items[in2].hp[0] = -5000;
+    // Permanent-spell drains apply every tick; legacy was -5 HP per 18 TPS tick.
+    gs.items[in2].hp[0] = (-5000 * core::constants::LEGACY_TICKS / core::constants::TICKS) as i16;
     gs.items[in2].active = 1;
     gs.items[in2].duration = 1;
     gs.items[in2].flags = ItemFlags::IF_SPELL.bits() | ItemFlags::IF_PERMSPELL.bits();
@@ -964,7 +965,8 @@ mod tests {
             assert_eq!(gs.items[spell_idx].carried, cn as u16);
             assert_eq!(gs.items[spell_idx].temp, 444);
             assert_eq!(gs.items[spell_idx].sprite[1], 77);
-            assert_eq!(gs.items[spell_idx].hp[0], -5000);
+            // -5 HP per legacy tick = -2.5 HP per 36 TPS tick.
+            assert_eq!(gs.items[spell_idx].hp[0], -2500);
 
             step_driver_remove(gs, cn, item_idx);
 
