@@ -879,6 +879,24 @@ pub fn skill_wimp(gs: &mut GameState, cn: usize) {
     );
 }
 
+/// Magic Shield armor bonus and power for its remaining duration.
+///
+/// The legacy formulas (`active / 1024 + 1` armor, `active / 256` power) count
+/// 18 TPS ticks, so `active` is converted back to legacy ticks first.
+///
+/// # Arguments
+///
+/// * `active` - Remaining shield duration in current server ticks.
+///
+/// # Returns
+///
+/// * `(armor, power)` for the shield spell item.
+pub(crate) fn mshield_strength(active: u32) -> (i8, u32) {
+    let legacy = u64::from(active) * core::constants::LEGACY_TICKS as u64
+        / core::constants::TICKS as u64;
+    ((legacy / 1024 + 1) as i8, (legacy / 256) as u32)
+}
+
 /// Applies the Magic Shield spell to a target character.
 ///
 /// # Arguments
@@ -911,12 +929,15 @@ pub fn spell_mshield(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bo
         gs.items[in_].name = name_bytes;
         gs.items[in_].flags |= ItemFlags::IF_SPELL.bits();
         gs.items[in_].sprite[1] = 95;
-        let dur = spell_race_mod(gs, power * 256, gs.characters[cn].kindred);
+        let dur = core::constants::scale_legacy_ticks(spell_race_mod(
+            gs,
+            power * 256,
+            gs.characters[cn].kindred,
+        ));
         gs.items[in_].duration = dur as u32;
         gs.items[in_].active = dur as u32;
-        gs.items[in_].armor[1] = (gs.items[in_].active / 1024) as i8 + 1;
+        (gs.items[in_].armor[1], gs.items[in_].power) = mshield_strength(dur as u32);
         gs.items[in_].temp = SK_MSHIELD as u16;
-        gs.items[in_].power = gs.items[in_].active / 256;
     }
 
     if cn != co {
@@ -1271,14 +1292,15 @@ mod tests {
     }
 
     #[test]
-    fn spell_mshield_derives_armor_and_power_from_duration() {
+    fn spell_mshield_lasts_legacy_wall_time_with_legacy_strength() {
         with_test_gs(|gs| {
             let cn = caster(gs);
 
             assert!(spell_mshield(gs, cn, cn, 40));
 
             let in_ = active_spell_item(gs, cn, SK_MSHIELD).expect("magic shield");
-            assert_eq!(gs.items[in_].active, 10240);
+            // 40 * 256 legacy ticks at 18 TPS ≈ 569 s; same wall time at 36 TPS.
+            assert_eq!(gs.items[in_].active, 20480);
             assert_eq!(gs.items[in_].armor[1], 11);
             assert_eq!(gs.items[in_].power, 40);
         });

@@ -508,7 +508,9 @@ pub fn spell_from_item(gs: &mut GameState, cn: usize, in2: usize) {
         } else {
             gs.items[in_].sprite[1] = 93;
         }
-        let duration = gs.items[in2].duration;
+        // Source items (eyes, potions, god weapons) aren't IF_SPELL, so the
+        // timer migration never touched them: their durations are 18 TPS ticks.
+        let duration = core::constants::scale_legacy_ticks_u32(gs.items[in2].duration);
         gs.items[in_].duration = duration;
         gs.items[in_].active = duration;
         let data1 = gs.items[in2].data[1];
@@ -1067,7 +1069,7 @@ mod tests {
             assert_eq!(gs.items[in_].sprite[1], 93);
             assert_eq!(gs.items[in_].armor[1], 4);
             assert_eq!(gs.items[in_].attrib[2][1], 3);
-            assert_eq!(gs.items[in_].active, 77);
+            assert_eq!(gs.items[in_].active, 154); // 77 legacy ticks at 36 TPS
             assert_eq!(gs.items[in_].power, 12);
         });
     }
