@@ -60,7 +60,7 @@ pub fn learn_talent(gs: &mut GameState, cn: usize, slot: TalentRef) -> Result<()
 
         if !talent_prereqs_met(talents, node) {
             return Err(format!(
-                "Talent '{}' requires a learned talent in a prerequisite layer",
+                "Talent '{}' requires one of its prerequisite talents",
                 node.name
             ));
         }

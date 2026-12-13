@@ -36,10 +36,10 @@ pub const TALENT_LAYER_COUNT: usize = TALENT_LAYER_END - TALENT_LAYER_START;
 
 /// A reference to a node by its packed `(layer, mask)` slot.
 ///
-/// Used in the `prereqs` slice on [`TalentNodeMeta`] to identify the
-/// prerequisite layer for a node. Talent progression allows one pick per
-/// layer, so any learned talent in the highest prerequisite layer satisfies
-/// the gate for the next layer.
+/// Used in the `prereqs` slice on [`TalentNode`] to identify the nodes that
+/// gate a node. Talent progression allows one pick per layer, and a node is
+/// only reachable from one of its listed prerequisites, which locks a player
+/// into the vertical path they chose.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct TalentRef {
     /// Layer index in `future1`, in `TALENT_LAYER_START..TALENT_LAYER_END`.
@@ -559,11 +559,12 @@ pub fn is_talent_layer_spent(talents: &[u8; 25], talent_layer: usize) -> bool {
     (TALENT_LAYER_START..TALENT_LAYER_END).contains(&talent_layer) && talents[talent_layer] != 0
 }
 
-/// Check whether a node's prerequisite layer is satisfied.
+/// Check whether a node's prerequisite edge is satisfied.
 ///
-/// The talent tree grants one pick per layer. A node with no prereqs is a
-/// root. A non-root node is available once any talent has been learned in the
-/// highest prerequisite layer listed on the node.
+/// A node with no prereqs is a root. A non-root node is available only once
+/// one of the specific nodes listed in its `prereqs` has been learned, so a
+/// player who picks one vertical path is locked into it and cannot hop to a
+/// sibling path's next node.
 ///
 /// # Arguments
 ///
@@ -572,14 +573,10 @@ pub fn is_talent_layer_spent(talents: &[u8; 25], talent_layer: usize) -> bool {
 ///
 /// # Returns
 ///
-/// * `true` if the node is a root or its prerequisite layer contains a learned
-///   talent.
+/// * `true` if the node is a root or any listed prerequisite is learned.
 /// * `false` otherwise.
 pub fn talent_prereqs_met(talents: &[u8; 25], node: &TalentNode) -> bool {
-    let Some(required_layer) = node.prereqs.iter().map(|p| p.layer as usize).max() else {
-        return true;
-    };
-    is_talent_layer_spent(talents, required_layer)
+    node.prereqs.is_empty() || node.prereqs.iter().any(|p| is_talent_slot_spent(talents, *p))
 }
 
 /// Spend a single talent point on one node in a specific slot.
@@ -1355,6 +1352,16 @@ mod tests {
         let dodge = named_node(tree, "Dodge Boost I");
         let t = [0u8; 25];
         assert!(!talent_prereqs_met(&t, dodge));
+    }
+
+    #[test]
+    fn talent_prereqs_met_locks_player_into_chosen_path() {
+        let tree = tree_for(Class::Mercenary).unwrap();
+        let mut t = [0u8; 25];
+        t[1] = named_node(tree, "Gunpowder Flash").slot.mask;
+        t[2] = named_node(tree, "Dodge Boost I").slot.mask;
+        assert!(talent_prereqs_met(&t, named_node(tree, "Dodge Boost II")));
+        assert!(!talent_prereqs_met(&t, named_node(tree, "Spell Boost II")));
     }
 
     #[test]
