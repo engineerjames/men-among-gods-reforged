@@ -892,8 +892,8 @@ pub fn skill_wimp(gs: &mut GameState, cn: usize) {
 ///
 /// * `(armor, power)` for the shield spell item.
 pub(crate) fn mshield_strength(active: u32) -> (i8, u32) {
-    let legacy = u64::from(active) * core::constants::LEGACY_TICKS as u64
-        / core::constants::TICKS as u64;
+    let legacy =
+        u64::from(active) * core::constants::LEGACY_TICKS as u64 / core::constants::TICKS as u64;
     ((legacy / 1024 + 1) as i8, (legacy / 256) as u32)
 }
 

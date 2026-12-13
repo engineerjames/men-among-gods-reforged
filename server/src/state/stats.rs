@@ -1102,7 +1102,7 @@ impl GameState {
             let is_immortal = self.characters[cn].flags & CharacterFlags::Immortal.bits() != 0;
 
             if is_player && !is_immortal {
-                self.characters[cn].a_hp -= 250 + gothp;
+                self.characters[cn].a_hp -= scale(250) + gothp;
 
                 let is_dead = self.characters[cn].a_hp < 500;
                 if is_dead {
