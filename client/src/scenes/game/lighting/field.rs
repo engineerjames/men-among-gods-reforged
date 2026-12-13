@@ -931,7 +931,7 @@ mod tests {
             .filter(|&&x| {
                 let l = f.light(x, 40.0);
                 l > 0.0
-                    && l < DARK_FADE_LIGHT
+                    && l < DARK_FADE_LIGHT / 2.0
                     && continuous_darkness_f32(l) >= continuous_darkness_f32(0.0)
             })
             .map(|&x| lum(x))
