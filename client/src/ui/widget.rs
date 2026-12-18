@@ -4,6 +4,7 @@ use std::fmt;
 use std::time::Duration;
 
 use sdl2::keyboard::Keycode;
+use sdl2::sys::KeyCode;
 use serde::{Deserialize, Serialize};
 
 use super::RenderContext;
@@ -421,11 +422,23 @@ pub enum GameAction {
     ToggleSkills,
     /// Open / close the inventory panel.
     ToggleInventory,
+    /// Open / close the minimap.
+    ToggleMinimap,
+    /// Open / close the journal panel.
+    ToggleJournal,
+    /// Open / close the talents panel.
+    ToggleTalents,
 }
 
 impl GameAction {
     /// All defined actions, in display order.
-    pub const ALL: &'static [GameAction] = &[GameAction::ToggleSkills, GameAction::ToggleInventory];
+    pub const ALL: &'static [GameAction] = &[
+        GameAction::ToggleSkills,
+        GameAction::ToggleInventory,
+        GameAction::ToggleMinimap,
+        GameAction::ToggleJournal,
+        GameAction::ToggleTalents,
+    ];
 
     /// Human-readable label for this action.
     ///
@@ -436,6 +449,9 @@ impl GameAction {
         match self {
             GameAction::ToggleSkills => "Toggle Skills Panel",
             GameAction::ToggleInventory => "Toggle Inventory Panel",
+            GameAction::ToggleMinimap => "Toggle Minimap",
+            GameAction::ToggleJournal => "Toggle Journal Panel",
+            GameAction::ToggleTalents => "Toggle Talents Panel",
         }
     }
 }
@@ -543,6 +559,18 @@ impl Default for KeyBindings {
                 (
                     GameAction::ToggleInventory,
                     KeyBinding::new(Keycode::I, KeyModifiers::default()),
+                ), // Journal, Talents, Map
+                (
+                    GameAction::ToggleMinimap,
+                    KeyBinding::new(Keycode::M, KeyModifiers::default()),
+                ),
+                (
+                    GameAction::ToggleJournal,
+                    KeyBinding::new(Keycode::J, KeyModifiers::default()),
+                ),
+                (
+                    GameAction::ToggleTalents,
+                    KeyBinding::new(Keycode::T, KeyModifiers::default()),
                 ),
             ],
         }

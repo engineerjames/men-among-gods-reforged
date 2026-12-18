@@ -2590,6 +2590,9 @@ impl Scene for GameScene {
                 match action {
                     GameAction::ToggleSkills => self.skills_panel.toggle(),
                     GameAction::ToggleInventory => self.inventory_panel.toggle(),
+                    GameAction::ToggleMinimap => self.minimap_widget.toggle(),
+                    GameAction::ToggleJournal => self.journal_panel.toggle(),
+                    GameAction::ToggleTalents => self.talent_panel.toggle(),
                 }
                 return None;
             }
