@@ -1,3 +1,8 @@
+// Never open a console window on Windows (e.g. when launched from Steam).
+// `platform::attach_console_if_launched_by_cargo` restores terminal output
+// for `cargo run`.
+#![windows_subsystem = "windows"]
+
 use std::path::Path;
 use std::process;
 use std::time::{Duration, Instant};
@@ -37,6 +42,8 @@ use mag_core::traits::KIN_PURPLE;
 /// `FPSManager` when vsync is off). Gameplay ticks are paced separately
 /// inside the game scene, which interpolates between them.
 fn main() -> Result<(), String> {
+    client::platform::attach_console_if_launched_by_cargo();
+
     // Build the log-file path relative to the executable so that the logger
     // resolves correctly inside a macOS .app bundle (where the OS sets CWD to
     // "/" rather than the MacOS/ directory).
