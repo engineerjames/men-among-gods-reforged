@@ -13,6 +13,7 @@ use core::{skills, traits};
 use crate::driver;
 use crate::game_state::GameState;
 use crate::helpers;
+use crate::state::communication::CharTargetKind;
 
 const MERCENARY_BASE_DODGE_PERCENT: i32 = 10;
 const MERCENARY_MAX_DODGE_CHANCE: i32 = 100;
@@ -157,32 +158,17 @@ impl GameState {
     /// # Arguments
     ///
     /// * `cn` - Character index of the caller issuing the command.
-    /// * `npc` - Textual character index for the NPC whose enemy list is being changed.
-    /// * `victim` - Textual character index for the target to add or remove.
+    /// * `npc` - Character id or partial name of the NPC whose enemy list is being changed.
+    /// * `victim` - Character id or partial name of the target to add or remove.
     pub(crate) fn do_enemy(&mut self, cn: usize, npc: &str, victim: &str) {
         if npc.is_empty() {
             self.do_character_log(cn, FontColor::Red, "Make whom the enemy of whom?\n");
             return;
         }
 
-        let co = npc.parse::<usize>().unwrap_or(0);
-        if co == 0 {
-            self.do_character_log(
-                cn,
-                FontColor::Red,
-                &format!("No such character: '{}'.\n", npc),
-            );
+        let Some(co) = self.resolve_char_target_or_log(cn, npc, CharTargetKind::Npc) else {
             return;
-        }
-
-        if !core::types::Character::is_sane_character(co) {
-            self.do_character_log(
-                cn,
-                FontColor::Red,
-                "That character is currently not in use.\n",
-            );
-            return;
-        }
+        };
 
         // Only works on NPCs
         let is_player = (self.characters[co].flags & CharacterFlags::Player.bits()) != 0;
@@ -202,24 +188,9 @@ impl GameState {
             return;
         }
 
-        let cv = victim.parse::<usize>().unwrap_or(0);
-        if cv == 0 {
-            self.do_character_log(
-                cn,
-                FontColor::Red,
-                &format!("No such character: '{}'.\n", victim),
-            );
+        let Some(cv) = self.resolve_char_target_or_log(cn, victim, CharTargetKind::Any) else {
             return;
-        }
-
-        if !core::types::Character::is_sane_character(cv) {
-            self.do_character_log(
-                cn,
-                FontColor::Red,
-                "That character is currently not in use.\n",
-            );
-            return;
-        }
+        };
 
         if driver::npc_is_enemy(&self.characters[co], &self.characters[cv], cv) {
             if !driver::npc_remove_enemy(self, co, cv) {

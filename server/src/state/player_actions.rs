@@ -1342,7 +1342,7 @@ impl GameState {
             self.do_character_log(
                 cn,
                 core::types::FontColor::Blue,
-                "#usurp <ID>            turn self into ID.\n",
+                "#usurp <char>          turn self into char.\n",
             );
             self.do_character_log(
                 cn,
@@ -1363,7 +1363,7 @@ impl GameState {
             self.do_character_log(
                 cn,
                 core::types::FontColor::Blue,
-                "#ggold <amount>         give money to a player.\n",
+                "#ggold <plr> <gold>     give money to a player.\n",
             );
             self.do_character_log(
                 cn,

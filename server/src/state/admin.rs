@@ -3,7 +3,9 @@ use core::{
     string_operations::c_string_to_str, types::FontColor,
 };
 
-use crate::{game_state::GameState, god::God, helpers, network_manager};
+use crate::{
+    game_state::GameState, god::God, helpers, network_manager, state::communication::CharTargetKind,
+};
 
 impl GameState {
     /// Port of `do_look_depot(int cn, int co)` from `svr_do.cpp`
@@ -367,20 +369,15 @@ impl GameState {
     ///
     /// # Arguments
     /// * `cn` - Character issuing the command (admin/god)
-    /// * `cv` - Character ID string to steal from
+    /// * `cv` - Character id or partial player name to steal from
     /// * `ci` - Item ID string to steal
     ///
     /// # Returns
     /// * `true` - Item was successfully stolen
     /// * `false` - Item not found or transfer failed
     pub fn do_steal_player(&mut self, cn: usize, cv: &str, ci: &str) -> bool {
-        // Parse character ID from string
-        let co = match cv.trim().parse::<usize>() {
-            Ok(id) => id,
-            Err(_) => {
-                self.do_character_log(cn, FontColor::Red, &format!("Bad character: {}!\n", cv));
-                return false;
-            }
+        let Some(co) = self.resolve_char_target_or_log(cn, cv, CharTargetKind::Player) else {
+            return false;
         };
 
         // Parse item ID from string
