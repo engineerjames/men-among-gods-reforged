@@ -56,8 +56,9 @@ fn vertex(x: f32, y: f32, color: Color, u: f32, v: f32) -> Vertex {
 
 /// Where the floor lightmap texture goes on screen.
 ///
-/// Texel `(i, j)` holds the light at the ground point under screen position
-/// [`LightmapLayout::texel_center`]`(i, j)`; drawing the texture into
+/// Texel `(i, j)` holds the light at the ground point
+/// [`LightmapLayout::texel_quarter`]`(i, j)`, which lies under the screen
+/// position `origin + (i · step_x, j · step_y)`; drawing the texture into
 /// [`LightmapLayout::dst_rect`] with linear filtering puts every texel centre
 /// exactly there and interpolates bilinearly in between.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -70,9 +71,32 @@ pub(in crate::scenes::game) struct LightmapLayout {
     origin_x: f32,
     /// Screen Y of texel `(0, 0)`'s centre (logical pixels).
     origin_y: f32,
+    /// Ground position of texel `(0, 0)` in quarter tiles (grid column, row).
+    quarter_origin: (i32, i32),
 }
 
 impl LightmapLayout {
+    /// Ground point sampled by texel `(i, j)`, in quarter tiles.
+    ///
+    /// One texel step right is `(+¼, +¼)` tile and one step down `(+¼, −¼)`,
+    /// so every texel lands exactly on the quarter-tile lattice; integer
+    /// coordinates keep that exact (see [`LitSource::add_row`]).
+    ///
+    /// [`LitSource::add_row`]: super::field::LitSource::add_row
+    ///
+    /// # Arguments
+    ///
+    /// * `i` - Texel column.
+    /// * `j` - Texel row.
+    ///
+    /// # Returns
+    ///
+    /// * `(qu, qv)`: the grid point `(qu / 4, qv / 4)`.
+    pub(in crate::scenes::game) fn texel_quarter(&self, i: usize, j: usize) -> (i32, i32) {
+        let (i, j) = (i as i32, j as i32);
+        (self.quarter_origin.0 + i + j, self.quarter_origin.1 + i - j)
+    }
+
     /// Screen position (logical pixels) of texel `(i, j)`'s centre.
     ///
     /// # Arguments
@@ -83,6 +107,7 @@ impl LightmapLayout {
     /// # Returns
     ///
     /// * `(x, y)` on screen.
+    #[cfg(test)]
     pub(in crate::scenes::game) fn texel_center(&self, i: usize, j: usize) -> (f32, f32) {
         (
             self.origin_x + i as f32 * LIGHTMAP_STEP_X,
@@ -116,7 +141,8 @@ impl LightmapLayout {
 /// texture and drawing a single quad is far cheaper for the renderer than an
 /// equivalent ~17k-vertex mesh. Each source is splatted only into the texels
 /// inside its radius, so the cost scales with lit area rather than
-/// `texels × sources`.
+/// `texels × sources`; texels sit on the quarter-tile ground lattice, where
+/// static sources are a lookup into their precomputed falloff pattern.
 ///
 /// # Arguments
 ///
@@ -159,11 +185,14 @@ pub(in crate::scenes::game) fn build_floor_lightmap(
         rows,
         origin_x: cx0 - kx as f32 * LIGHTMAP_STEP_X,
         origin_y: cy0 - ky as f32 * LIGHTMAP_STEP_Y,
+        // Texel (0, 0) is (-kx, -ky) steps of (¼ tile width, ¼ tile height)
+        // from the centre of grid tile (0, 0); see `screen_to_tile_delta`.
+        quarter_origin: (-(kx + ky), ky - kx),
     };
     let (ox, oy) = (layout.origin_x, layout.origin_y);
     let tile_at = |i: usize, j: usize| {
-        let (x, y) = layout.texel_center(i, j);
-        screen_to_tile_delta(x - cx0, y - cy0)
+        let (qu, qv) = layout.texel_quarter(i, j);
+        (qu as f32 * 0.25, qv as f32 * 0.25)
     };
 
     scratch.clear();
@@ -189,11 +218,8 @@ pub(in crate::scenes::game) fn build_floor_lightmap(
             continue;
         }
         for j in j0..=j1 {
-            let row = &mut scratch[j * cols..(j + 1) * cols];
-            for (i, acc) in row.iter_mut().enumerate().take(i1 + 1).skip(i0) {
-                let (u, v) = tile_at(i, j);
-                *acc += src.light_at(u, v);
-            }
+            let (qu, qv) = layout.texel_quarter(i0, j);
+            src.add_row(qu, qv, &mut scratch[j * cols + i0..=j * cols + i1]);
         }
     }
 
@@ -392,11 +418,9 @@ mod tests {
         assert!(texel(&pixels, &layout, ni, nj).r > texel(&pixels, &layout, 0, 0).r);
 
         // Splatting matches evaluating every source at every texel.
-        let (cx0, cy0) = GameScene::tile_ground_diamond_origin(0, 0, 0, 0);
-        let cy0 = cy0 + (FLOOR_TILE_HEIGHT / 2) as f32;
         for (i, j) in texels.step_by(97) {
-            let (x, y) = layout.texel_center(i, j);
-            let (u, v) = screen_to_tile_delta(x - cx0, y - cy0);
+            let (qu, qv) = layout.texel_quarter(i, j);
+            let (u, v) = (qu as f32 * 0.25, qv as f32 * 0.25);
             let vis = field.visibility(u, v);
             let expected = to_color(field.sample(u, v).map(|c| c * vis));
             assert_eq!(texel(&pixels, &layout, i, j), expected, "texel ({i}, {j})");
@@ -417,13 +441,17 @@ mod tests {
             let layout = build_floor_lightmap(&field, cam_x, cam_y, &mut pixels, &mut scratch);
             let (cx0, cy0) = GameScene::tile_ground_diamond_origin(0, 0, cam_x, cam_y);
             let cy0 = cy0 + (FLOOR_TILE_HEIGHT / 2) as f32;
-            // Every texel centre is a quarter-tile ground point; the first is
-            // a half-tile lattice point.
+            // Every texel centre is a quarter-tile ground point, exactly the
+            // one its integer lattice coordinates name; the first is a
+            // half-tile lattice point.
             for j in 0..layout.rows {
                 for i in 0..layout.cols {
                     let (x, y) = layout.texel_center(i, j);
                     let (u, v) = screen_to_tile_delta(x - cx0, y - cy0);
                     assert!(on_grid(u, 0.25) && on_grid(v, 0.25), "({u}, {v})");
+                    let (qu, qv) = layout.texel_quarter(i, j);
+                    assert!((qu as f32 * 0.25 - u).abs() < 1e-3, "({i}, {j}) u {u}");
+                    assert!((qv as f32 * 0.25 - v).abs() < 1e-3, "({i}, {j}) v {v}");
                 }
             }
             let (x0, y0) = layout.texel_center(0, 0);
