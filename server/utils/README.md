@@ -192,7 +192,7 @@ flag and `true` sets a switch:
 Run with `--help` for the full list of filters (`--desc`, `--not-flag`,
 `--driver`, `--placement`, `--area`, `--quest-items`, ...) and edits
 (`--set-armor-bonus`, `--set-weapon-bonus`, `--set-rank`, `--cap-attrib`,
-`--cap-skill`, `--restore-worn`, ...). Use `--output <path>` to write edits to
+`--cap-skill`, `--set-skill`, `--restore-worn`, ...). Use `--output <path>` to write edits to
 a new file instead of overwriting `--snapshot`.
 
 ### Template Sync

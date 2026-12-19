@@ -211,7 +211,7 @@ impl Widget for Checkbox {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::widget::KeyModifiers;
+    use crate::ui::KeyModifiers;
 
     #[test]
     fn starts_unchecked() {

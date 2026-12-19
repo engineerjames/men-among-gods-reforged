@@ -14,7 +14,8 @@ use crate::{
         self, RenderContext,
         controller_nav::ControllerNavState,
         forms::character_creation_form::{CharacterCreationForm, CharacterCreationFormAction},
-        widget::{KeyModifiers, UiEvent, Widget},
+        keymodifiers::KeyModifiers,
+        widget::{UiEvent, Widget},
         widgets::on_screen_keyboard::{OnScreenKeyboard, OnScreenKeyboardAction},
     },
 };

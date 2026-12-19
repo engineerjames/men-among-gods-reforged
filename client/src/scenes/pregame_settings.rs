@@ -14,7 +14,8 @@ use crate::{
         self, RenderContext,
         controller_nav::ControllerNavState,
         hud::settings_panel::{PREGAME_SETTINGS_PANEL_H, SettingsPanel, SettingsPanelData},
-        widget::{Bounds, EventResponse, KeyModifiers, UiEvent, Widget, WidgetAction},
+        keymodifiers::KeyModifiers,
+        widget::{Bounds, EventResponse, UiEvent, Widget, WidgetAction},
         widgets::button::CircleButton,
     },
 };

@@ -47,7 +47,7 @@ pub const SK_DELIVER_DEATH: usize = 39;
 pub const SK_DISARM: usize = 40;
 /// Contagion: upgraded Curse with longer duration and a DoT that spreads on the target's death.
 pub const SK_CONTAGION: usize = 41;
-/// Blade Dance: passive amplifier that multiplies Surround Hit secondary damage by 6x.
+/// Blade Dance: (has active component too) passive amplifier that multiplies Surround Hit secondary damage by 6x.
 pub const SK_BLADE_DANCE: usize = 42;
 
 // ---- Templar talent-granted skills (reserved slots 43..=48) ----
@@ -171,6 +171,22 @@ pub const fn is_hostile_skill(skill: usize) -> bool {
             | SK_AURA_CURSE
             | SK_SOUL_REFLECTION
     )
+}
+
+/// Returns whether `skill` is a toggled aura that the server re-applies every pulse.
+///
+/// Aura spell items share their skill number as the item temp, so this also
+/// identifies active aura effects on a character.
+///
+/// # Arguments
+///
+/// * `skill` - Skill index (or spell item temp) to inspect.
+///
+/// # Returns
+///
+/// * `true` for pulsed auras, `false` otherwise.
+pub const fn is_aura(skill: usize) -> bool {
+    matches!(skill, SK_AURA_CURSE | SK_AURA_WAR_BANNER)
 }
 
 #[repr(usize)]

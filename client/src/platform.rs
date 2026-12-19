@@ -173,6 +173,50 @@ pub fn open_url(url: &str) {
     }
 }
 
+/// Returns `true` when the process was launched by `cargo run`/`cargo test`.
+///
+/// Cargo sets the `CARGO` environment variable for every process it runs;
+/// Steam, Explorer, and shortcuts do not.
+///
+/// # Returns
+///
+/// * `true` if `CARGO` is set and non-empty.
+#[cfg(target_os = "windows")]
+fn launched_by_cargo() -> bool {
+    std::env::var_os("CARGO").is_some_and(|value| !value.is_empty())
+}
+
+/// Reattaches to the parent terminal on Windows when launched via cargo.
+///
+/// The client binary is built for the Windows GUI subsystem so packaged
+/// builds (Steam, Explorer) never open a console window. During development
+/// we still want log/panic output in the terminal that ran `cargo run`, so
+/// this attaches to the parent process's console in that case. It is a no-op
+/// on other platforms and when not launched by cargo.
+///
+/// Must be called before any logging is initialised.
+pub fn attach_console_if_launched_by_cargo() {
+    #[cfg(target_os = "windows")]
+    {
+        /// `ATTACH_PARENT_PROCESS` from `wincon.h` (`(DWORD)-1`).
+        const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+
+        unsafe extern "system" {
+            /// Win32 `AttachConsole` (kernel32).
+            fn AttachConsole(process_id: u32) -> i32;
+        }
+
+        if launched_by_cargo() {
+            // SAFETY: AttachConsole has no pointer arguments; failure (e.g.
+            // the parent has no console) is harmless and simply leaves the
+            // process without a console.
+            unsafe {
+                AttachConsole(ATTACH_PARENT_PROCESS);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

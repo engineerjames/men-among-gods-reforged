@@ -8,9 +8,8 @@ use serde::{Deserialize, Serialize};
 
 use mag_core::autoloot::AutolootConfig;
 
-use crate::types::controller::ControllerBindings;
 use crate::types::mouse::MouseModifierBindings;
-use crate::ui::widget::KeyBindings;
+use crate::{types::controller::ControllerBindings, ui::keybindings::KeyBindings};
 
 /// Number of skill-bar binding slots.
 pub const NUMBER_OF_KEYBINDS: usize = 10;
@@ -913,7 +912,6 @@ mod tests {
 
     #[test]
     fn character_settings_key_bindings_serde_roundtrip() {
-        use crate::ui::widget::KeyBindings;
         let mut cs = CharacterSettings::default();
         let bindings = KeyBindings::default();
         cs.key_bindings = bindings.clone();

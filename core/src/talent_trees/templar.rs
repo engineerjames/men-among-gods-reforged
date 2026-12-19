@@ -27,7 +27,7 @@ const FIRST_SERGEANT_MEDITATE: TalentRef = TalentRef {
     layer: 4,
     mask: 0b0000_0001,
 };
-const DIVINE_BLESSING: TalentRef = TalentRef {
+const SUNS_BLESSING: TalentRef = TalentRef {
     layer: 5,
     mask: 0b0000_0001,
 };
@@ -51,7 +51,7 @@ const BRIGADIER_GENERAL_VITALITY: TalentRef = TalentRef {
     layer: 8,
     mask: 0b0000_0001,
 };
-const HOLY_FURY: TalentRef = TalentRef {
+const THUNDEROUS_FURY: TalentRef = TalentRef {
     layer: 9,
     mask: 0b0000_0001,
 };
@@ -72,6 +72,39 @@ const WARLORD_ASCENDANCY: TalentRef = TalentRef {
     mask: 0b0000_0001,
 };
 
+const CORPORAL_STRENGTH_R: TalentRef = TalentRef {
+    layer: 2,
+    mask: 0b0000_0010,
+};
+const STAFF_SERGEANT_STRENGTH_R: TalentRef = TalentRef {
+    layer: 3,
+    mask: 0b0000_0010,
+};
+const FIRST_SERGEANT_MEDITATE_R: TalentRef = TalentRef {
+    layer: 4,
+    mask: 0b0000_0010,
+};
+const CAPTAIN_VITALITY_R: TalentRef = TalentRef {
+    layer: 6,
+    mask: 0b0000_0010,
+};
+const BRIGADIER_GENERAL_VITALITY_R: TalentRef = TalentRef {
+    layer: 8,
+    mask: 0b0000_0010,
+};
+const FIELD_MARSHAL_AGILITY_R: TalentRef = TalentRef {
+    layer: 10,
+    mask: 0b0000_0010,
+};
+const BARON_AGILITY_R: TalentRef = TalentRef {
+    layer: 11,
+    mask: 0b0000_0010,
+};
+const WARLORD_ASCENDANCY_R: TalentRef = TalentRef {
+    layer: 12,
+    mask: 0b0000_0010,
+};
+
 const WARLORD_EFFECTS: &[TalentEffect] = &[
     TalentEffect::AttributesPercent {
         attrs: &[Attribute::Strength, Attribute::Agility],
@@ -84,7 +117,110 @@ const WARLORD_EFFECTS: &[TalentEffect] = &[
     },
 ];
 
+const STRENGTH_BOOST_I: TalentNode = TalentNode {
+    slot: CORPORAL_STRENGTH,
+    name: "Strength Boost I",
+    description: "Increase Strength by 5%.",
+    cost: 1,
+    prereqs: &[RENEWAL],
+    effect: TalentEffect::AttributesPercent {
+        attrs: &[Attribute::Strength],
+        percents: &[5],
+    },
+};
+
+const STRENGTH_BOOST_II: TalentNode = TalentNode {
+    slot: STAFF_SERGEANT_STRENGTH,
+    name: "Strength Boost II",
+    description: "Increase Strength by an additional 5%.",
+    cost: 1,
+    prereqs: &[CORPORAL_STRENGTH],
+    effect: TalentEffect::AttributesPercent {
+        attrs: &[Attribute::Strength],
+        percents: &[5],
+    },
+};
+
+const MEDITATIVE_DISCIPLINE: TalentNode = TalentNode {
+    slot: FIRST_SERGEANT_MEDITATE,
+    name: "Meditative Discipline",
+    description: "Unlock Meditate at base level 5.",
+    cost: 1,
+    prereqs: &[STAFF_SERGEANT_STRENGTH],
+    effect: TalentEffect::GrantSkill {
+        skill: Skill::Meditate,
+        profile: TalentSkillProfile::TEMPLAR_MEDITATE,
+    },
+};
+
+const VITALITY_BOOST_I: TalentNode = TalentNode {
+    slot: CAPTAIN_VITALITY,
+    name: "Vitality Boost I",
+    description: "Increase maximum HP by 100 and endurance by 50.",
+    cost: 1,
+    prereqs: &[SUNS_BLESSING],
+    effect: TalentEffect::HpManaEndFlat {
+        hp: 100,
+        mana: 0,
+        end: 50,
+    },
+};
+
+const VITALITY_BOOST_II: TalentNode = TalentNode {
+    slot: BRIGADIER_GENERAL_VITALITY,
+    name: "Vitality Boost II",
+    description: "Increase maximum HP by 100 and endurance by 50.",
+    cost: 1,
+    prereqs: &[RENEWING_STRIKES],
+    effect: TalentEffect::HpManaEndFlat {
+        hp: 100,
+        mana: 0,
+        end: 50,
+    },
+};
+
+const AGILITY_BOOST_I: TalentNode = TalentNode {
+    slot: FIELD_MARSHAL_AGILITY,
+    name: "Agility Boost I",
+    description: "Increase Agility by 5%.",
+    cost: 1,
+    prereqs: &[THUNDEROUS_FURY],
+    effect: TalentEffect::AttributesPercent {
+        attrs: &[Attribute::Agility],
+        percents: &[5],
+    },
+};
+
+const AGILITY_BOOST_II: TalentNode = TalentNode {
+    slot: BARON_AGILITY,
+    name: "Agility Boost II",
+    description: "Increase Agility by an additional 5%.",
+    cost: 1,
+    prereqs: &[FIELD_MARSHAL_AGILITY],
+    effect: TalentEffect::AttributesPercent {
+        attrs: &[Attribute::Agility],
+        percents: &[5],
+    },
+};
+
+const WARLORD: TalentNode = TalentNode {
+    slot: WARLORD_ASCENDANCY,
+    name: "Warlord Ascendancy",
+    description: "Increase Strength and Agility by 10%, maximum HP by 100, and endurance by 100.",
+    cost: 1,
+    prereqs: &[BARON_AGILITY],
+    effect: TalentEffect::Composite {
+        effects: WARLORD_EFFECTS,
+    },
+};
+
 /// The full Templar talent tree.
+///
+/// Two strictly linear paths: the left column (mask bit 0) starts at Renewal
+/// and the right column (mask bit 1) starts at Gash. Every node's only
+/// prerequisite is the node above it in the same column, so the first pick
+/// locks the player into that path. Stat nodes shared by both paths are
+/// duplicated into each column via [`TalentNode::at`].
 pub static TEMPLAR_TREE: TalentTree = TalentTree {
     class: Class::Templar,
     nodes: &[
@@ -96,7 +232,7 @@ pub static TEMPLAR_TREE: TalentTree = TalentTree {
             prereqs: &[],
             effect: TalentEffect::GrantSkill {
                 skill: Skill::RainsOfRenewal,
-                profile: TalentSkillProfile::DEFAULT_NON_MERC,
+                profile: TalentSkillProfile::RAINS_OF_RENEWAL,
             },
         },
         TalentNode {
@@ -107,53 +243,24 @@ pub static TEMPLAR_TREE: TalentTree = TalentTree {
             prereqs: &[],
             effect: TalentEffect::GrantSkill {
                 skill: Skill::Gash,
-                profile: TalentSkillProfile::DEFAULT_NON_MERC,
+                profile: TalentSkillProfile::GASH,
             },
         },
+        STRENGTH_BOOST_I,
+        STRENGTH_BOOST_I.at(CORPORAL_STRENGTH_R, &[GASH]),
+        STRENGTH_BOOST_II,
+        STRENGTH_BOOST_II.at(STAFF_SERGEANT_STRENGTH_R, &[CORPORAL_STRENGTH_R]),
+        MEDITATIVE_DISCIPLINE,
+        MEDITATIVE_DISCIPLINE.at(FIRST_SERGEANT_MEDITATE_R, &[STAFF_SERGEANT_STRENGTH_R]),
         TalentNode {
-            slot: CORPORAL_STRENGTH,
-            name: "Strength Boost I",
-            description: "Increase Strength by 5%.",
-            cost: 1,
-            prereqs: &[RENEWAL, GASH],
-            effect: TalentEffect::AttributesPercent {
-                attrs: &[Attribute::Strength],
-                percents: &[5],
-            },
-        },
-        TalentNode {
-            slot: STAFF_SERGEANT_STRENGTH,
-            name: "Strength Boost II",
-            description: "Increase Strength by an additional 5%.",
-            cost: 1,
-            prereqs: &[CORPORAL_STRENGTH],
-            effect: TalentEffect::AttributesPercent {
-                attrs: &[Attribute::Strength],
-                percents: &[5],
-            },
-        },
-        TalentNode {
-            slot: FIRST_SERGEANT_MEDITATE,
-            name: "Meditative Discipline",
-            description: "Unlock Meditate at base level 5.",
-            cost: 1,
-            prereqs: &[STAFF_SERGEANT_STRENGTH],
-            effect: TalentEffect::GrantSkill {
-                skill: Skill::Meditate,
-                profile: TalentSkillProfile::DEFAULT_NON_MERC
-                    .with_base(5)
-                    .with_max(60),
-            },
-        },
-        TalentNode {
-            slot: DIVINE_BLESSING,
+            slot: SUNS_BLESSING,
             name: "Sun's Blessing",
             description: "Learn Sun's Blessing, a self-buff that raises every attribute plus your armor and weapon value.",
             cost: 1,
             prereqs: &[FIRST_SERGEANT_MEDITATE],
             effect: TalentEffect::GrantSkill {
                 skill: Skill::SunsBlessing,
-                profile: TalentSkillProfile::DEFAULT_NON_MERC,
+                profile: TalentSkillProfile::SUNS_BLESSING,
             },
         },
         TalentNode {
@@ -161,24 +268,14 @@ pub static TEMPLAR_TREE: TalentTree = TalentTree {
             name: "Seeing Red",
             description: "Learn Seeing Red, a self-buff that adds three times your weapon value to your weapon and blocks new stun, curse and disarm effects.",
             cost: 1,
-            prereqs: &[FIRST_SERGEANT_MEDITATE],
+            prereqs: &[FIRST_SERGEANT_MEDITATE_R],
             effect: TalentEffect::GrantSkill {
                 skill: Skill::SeeingRed,
-                profile: TalentSkillProfile::DEFAULT_NON_MERC,
+                profile: TalentSkillProfile::SEEING_RED,
             },
         },
-        TalentNode {
-            slot: CAPTAIN_VITALITY,
-            name: "Vitality Boost I",
-            description: "Increase maximum HP by 100 and endurance by 50.",
-            cost: 1,
-            prereqs: &[DIVINE_BLESSING, SEEING_RED],
-            effect: TalentEffect::HpManaEndFlat {
-                hp: 100,
-                mana: 0,
-                end: 50,
-            },
-        },
+        VITALITY_BOOST_I,
+        VITALITY_BOOST_I.at(CAPTAIN_VITALITY_R, &[SEEING_RED]),
         TalentNode {
             slot: RENEWING_STRIKES,
             name: "Renewing Strikes",
@@ -197,7 +294,7 @@ pub static TEMPLAR_TREE: TalentTree = TalentTree {
             name: "Judgment Strikes",
             description: "Every fifth landed primary attack deals 25 extra damage.",
             cost: 1,
-            prereqs: &[CAPTAIN_VITALITY],
+            prereqs: &[CAPTAIN_VITALITY_R],
             effect: TalentEffect::PrimaryHitProc {
                 proc: TalentPrimaryHitProc {
                     every_hits: 5,
@@ -205,20 +302,10 @@ pub static TEMPLAR_TREE: TalentTree = TalentTree {
                 },
             },
         },
+        VITALITY_BOOST_II,
+        VITALITY_BOOST_II.at(BRIGADIER_GENERAL_VITALITY_R, &[JUDGMENT_STRIKES]),
         TalentNode {
-            slot: BRIGADIER_GENERAL_VITALITY,
-            name: "Vitality Boost II",
-            description: "Increase maximum HP by 100 and endurance by 50.",
-            cost: 1,
-            prereqs: &[RENEWING_STRIKES, JUDGMENT_STRIKES],
-            effect: TalentEffect::HpManaEndFlat {
-                hp: 100,
-                mana: 0,
-                end: 50,
-            },
-        },
-        TalentNode {
-            slot: HOLY_FURY,
+            slot: THUNDEROUS_FURY,
             name: "Holy Fury",
             description: "Replaces Warcry with Thunderous Fury, which stuns and damages every nearby enemy.",
             cost: 1,
@@ -226,7 +313,7 @@ pub static TEMPLAR_TREE: TalentTree = TalentTree {
             effect: TalentEffect::ReplaceSkill {
                 from: Skill::Warcry,
                 to: Skill::ThunderousFury,
-                profile: TalentSkillProfile::DEFAULT_NON_MERC,
+                profile: TalentSkillProfile::THUNDEROUS_FURY,
             },
         },
         TalentNode {
@@ -234,44 +321,18 @@ pub static TEMPLAR_TREE: TalentTree = TalentTree {
             name: "Inner Strength",
             description: "Replaces Warcry with Inner Strength, which stuns nearby enemies and raises your weapon skill for a while.",
             cost: 1,
-            prereqs: &[BRIGADIER_GENERAL_VITALITY],
+            prereqs: &[BRIGADIER_GENERAL_VITALITY_R],
             effect: TalentEffect::ReplaceSkill {
                 from: Skill::Warcry,
                 to: Skill::InnerStrength,
-                profile: TalentSkillProfile::DEFAULT_NON_MERC,
+                profile: TalentSkillProfile::INNER_STRENGTH,
             },
         },
-        TalentNode {
-            slot: FIELD_MARSHAL_AGILITY,
-            name: "Agility Boost I",
-            description: "Increase Agility by 5%.",
-            cost: 1,
-            prereqs: &[HOLY_FURY, INNER_STRENGTH],
-            effect: TalentEffect::AttributesPercent {
-                attrs: &[Attribute::Agility],
-                percents: &[5],
-            },
-        },
-        TalentNode {
-            slot: BARON_AGILITY,
-            name: "Agility Boost II",
-            description: "Increase Agility by an additional 5%.",
-            cost: 1,
-            prereqs: &[FIELD_MARSHAL_AGILITY],
-            effect: TalentEffect::AttributesPercent {
-                attrs: &[Attribute::Agility],
-                percents: &[5],
-            },
-        },
-        TalentNode {
-            slot: WARLORD_ASCENDANCY,
-            name: "Warlord Ascendancy",
-            description: "Increase Strength and Agility by 10%, maximum HP by 100, and endurance by 100.",
-            cost: 1,
-            prereqs: &[BARON_AGILITY],
-            effect: TalentEffect::Composite {
-                effects: WARLORD_EFFECTS,
-            },
-        },
+        AGILITY_BOOST_I,
+        AGILITY_BOOST_I.at(FIELD_MARSHAL_AGILITY_R, &[INNER_STRENGTH]),
+        AGILITY_BOOST_II,
+        AGILITY_BOOST_II.at(BARON_AGILITY_R, &[FIELD_MARSHAL_AGILITY_R]),
+        WARLORD,
+        WARLORD.at(WARLORD_ASCENDANCY_R, &[BARON_AGILITY_R]),
     ],
 };

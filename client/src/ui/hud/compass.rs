@@ -324,7 +324,7 @@ mod tests {
 
     #[test]
     fn drag_moves_compass_and_clamps_to_viewport() {
-        use crate::ui::widget::KeyModifiers;
+        use crate::ui::KeyModifiers;
 
         let down = |x, y| UiEvent::MouseDown {
             x,

@@ -573,7 +573,7 @@ mod tests {
         popup.show(0, 0, 0, &all_skills_learned());
         let resp = popup.handle_event(&UiEvent::KeyDown {
             keycode: Keycode::Escape,
-            modifiers: crate::ui::widget::KeyModifiers::default(),
+            modifiers: crate::ui::KeyModifiers::default(),
         });
         assert_eq!(resp, EventResponse::Consumed);
         assert!(!popup.is_visible());
@@ -588,7 +588,7 @@ mod tests {
             x: 900,
             y: 500,
             button: MouseButton::Left,
-            modifiers: crate::ui::widget::KeyModifiers::default(),
+            modifiers: crate::ui::KeyModifiers::default(),
         });
         assert_eq!(resp, EventResponse::Consumed);
         assert!(!popup.is_visible());
@@ -604,7 +604,7 @@ mod tests {
             x: popup.bounds.x + 20,
             y: row_y,
             button: MouseButton::Left,
-            modifiers: crate::ui::widget::KeyModifiers::default(),
+            modifiers: crate::ui::KeyModifiers::default(),
         });
         assert_eq!(resp, EventResponse::Consumed);
         assert!(!popup.is_visible());
@@ -627,7 +627,7 @@ mod tests {
             x: 50,
             y: 50,
             button: MouseButton::Left,
-            modifiers: crate::ui::widget::KeyModifiers::default(),
+            modifiers: crate::ui::KeyModifiers::default(),
         });
         assert_eq!(resp, EventResponse::Ignored);
     }

@@ -1,16 +1,11 @@
-//! A toggleable minimap button + viewport widget.
-//!
-//! Displays a circular button near the top-right of the screen. When clicked
-//! the button opens a framed minimap viewport anchored to the left of the
-//! button. Clicking again hides the viewport.
+//! A toggleable minimap viewport widget.
 
 use sdl2::pixels::Color;
 
-use crate::filepaths;
 use crate::ui::RenderContext;
 use crate::ui::style::{Background, Border};
 use crate::ui::widget::{Bounds, EventResponse, UiEvent, Widget};
-use crate::ui::widgets::button::{CircularImageButton, RectButton};
+use crate::ui::widgets::button::RectButton;
 use crate::ui::widgets::title_bar::{TITLE_BAR_H, TitleBar, clamp_to_viewport};
 
 // ---------------------------------------------------------------------------
@@ -72,14 +67,11 @@ const PANEL_BG: Color = Color::RGBA(10, 10, 30, 200);
 /// Border color for the panel frame.
 const PANEL_BORDER_COLOR: Color = Color::RGBA(120, 120, 140, 220);
 
-/// Whole-button image filename for the minimap toggle.
-const BUTTON_IMAGE_FILE: &str = "map.png";
-
 // ---------------------------------------------------------------------------
 // MinimapWidget
 // ---------------------------------------------------------------------------
 
-/// A circular toggle button that reveals a framed minimap viewport when open.
+/// A framed minimap viewport that can be toggled by the HUD button bar.
 ///
 /// The heavy 1024×1024 xmap buffer lives on `GameScene`. Each frame the scene
 /// calls [`MinimapWidget::update_viewport`] to push the 128×128 (or whatever
@@ -87,8 +79,6 @@ const BUTTON_IMAGE_FILE: &str = "map.png";
 /// buffer. The widget then blits those pixels to the screen during
 /// [`Widget::render`].
 pub struct MinimapWidget {
-    /// The circular image toggle button.
-    button: CircularImageButton,
     /// Button that reduces the sampled world area, magnifying the minimap.
     zoom_in_button: RectButton,
     /// Button that increases the sampled world area, zooming the minimap out.
@@ -117,7 +107,7 @@ pub struct MinimapWidget {
     window_y: i32,
     /// Bounds enclosing the expanded window (for hit-testing).
     bounds_expanded: Bounds,
-    /// Bounds enclosing only the button when collapsed.
+    /// Bounds occupied by the button anchor when the map is collapsed.
     bounds_collapsed: Bounds,
     /// World tile X of the most recent viewport center, captured by
     /// `update_viewport`.
@@ -139,16 +129,6 @@ impl MinimapWidget {
     ///
     /// A new `MinimapWidget` with the viewport hidden.
     pub fn new(button_cx: i32, button_cy: i32, button_radius: u32) -> Self {
-        let button = CircularImageButton::new(
-            button_cx,
-            button_cy,
-            button_radius,
-            filepaths::get_asset_directory()
-                .join("gfx")
-                .join("buttons")
-                .join(BUTTON_IMAGE_FILE),
-        );
-
         let view = MINIMAP_WIDGET_VIEW_SIZE;
         let panel_w = view + 2 * (PANEL_PADDING + PANEL_BORDER);
         let panel_h = panel_w; // square
@@ -168,7 +148,6 @@ impl MinimapWidget {
         let window_y = panel_y - ZOOM_ROW_H - TITLE_BAR_H;
 
         let mut widget = Self {
-            button,
             zoom_in_button: Self::make_zoom_button("+"),
             zoom_out_button: Self::make_zoom_button("-"),
             title_bar: TitleBar::new_drag_only("Minimap", window_x, window_y, panel_w),
@@ -205,30 +184,6 @@ impl MinimapWidget {
     /// * `true` when `is_visible` succeeds or the condition is met, otherwise `false`.
     pub fn is_visible(&self) -> bool {
         self.visible
-    }
-
-    /// Returns `"Minimap"` when the toggle button is hovered, otherwise `None`.
-    ///
-    /// # Returns
-    ///
-    /// * `Some("Minimap")` when the button is hovered, or `None`.
-    pub fn hover_text(&self) -> Option<&'static str> {
-        if self.button.is_hovered() {
-            Some("Minimap")
-        } else {
-            None
-        }
-    }
-
-    /// Sets the draw opacity for the toggle button only.
-    ///
-    /// The minimap viewport panel itself is not affected.
-    ///
-    /// # Arguments
-    ///
-    /// * `alpha` - Opacity value (0 = invisible, 255 = fully opaque).
-    pub fn set_button_alpha(&mut self, alpha: u8) {
-        self.button.set_draw_alpha(alpha);
     }
 
     /// Returns the stable top-left position of the expanded minimap window.
@@ -293,7 +248,6 @@ impl MinimapWidget {
 
     /// Recomputes the minimap panel, zoom-button, and window hit-test bounds.
     fn recompute_layout(&mut self) {
-        let button_bounds = *self.button.bounds();
         self.title_bar
             .set_bar_bounds(self.window_x, self.window_y, self.panel_w);
         let zoom_y = self.window_y + TITLE_BAR_H + ZOOM_BUTTON_OFFSET_Y;
@@ -305,7 +259,6 @@ impl MinimapWidget {
 
         self.panel_x = self.window_x;
         self.panel_y = self.window_y + TITLE_BAR_H + ZOOM_ROW_H;
-        self.bounds_collapsed = button_bounds;
 
         self.bounds_expanded = Bounds::new(
             self.window_x,
@@ -379,7 +332,7 @@ impl MinimapWidget {
 
 impl Widget for MinimapWidget {
     /// Returns the bounding rectangle — expanded when the map is visible,
-    /// collapsed (button only) when hidden.
+    /// or the button anchor bounds when hidden.
     fn bounds(&self) -> &Bounds {
         if self.visible {
             &self.bounds_expanded
@@ -389,7 +342,8 @@ impl Widget for MinimapWidget {
     }
 
     fn set_position(&mut self, x: i32, y: i32) {
-        self.button.set_position(x, y);
+        self.bounds_collapsed.x = x;
+        self.bounds_collapsed.y = y;
         self.recompute_layout();
     }
 
@@ -404,22 +358,14 @@ impl Widget for MinimapWidget {
             }
         }
 
-        // Always delegate mouse-move to the button for hover tracking.
         if let UiEvent::MouseMove { .. } = event {
-            self.button.handle_event(event);
             if self.visible {
                 self.zoom_in_button.handle_event(event);
                 self.zoom_out_button.handle_event(event);
             }
         }
 
-        // Button click toggles visibility.
         if let UiEvent::MouseClick { .. } = event {
-            if self.button.handle_event(event) == EventResponse::Consumed {
-                self.toggle();
-                return EventResponse::Consumed;
-            }
-
             if self.visible {
                 if self.zoom_in_button.handle_event(event) == EventResponse::Consumed {
                     self.zoom_in();
@@ -460,9 +406,6 @@ impl Widget for MinimapWidget {
     }
 
     fn render(&mut self, ctx: &mut RenderContext<'_, '_>) -> Result<(), String> {
-        // Always draw the toggle button.
-        self.button.render(ctx)?;
-
         if !self.visible {
             return Ok(());
         }
@@ -593,12 +536,12 @@ mod tests {
     }
 
     #[test]
-    fn expanded_bounds_exclude_distant_toggle_button() {
+    fn expanded_bounds_exclude_button_anchor() {
         let mut w = MinimapWidget::new(930, 266, 14);
         w.set_expanded_position(0, 0);
         w.toggle();
 
-        let button = *w.button.bounds();
+        let button = w.bounds_collapsed;
         let expanded = *w.bounds();
         assert!(!expanded.contains_point(
             button.x + button.width as i32 / 2,
@@ -635,22 +578,6 @@ mod tests {
             modifiers: Default::default(),
         };
         assert_eq!(w.handle_event(&click), EventResponse::Ignored);
-    }
-
-    #[test]
-    fn click_on_button_toggles() {
-        let mut w = MinimapWidget::new(200, 30, 14);
-        assert!(!w.is_visible());
-        let click = UiEvent::MouseClick {
-            x: 200,
-            y: 30,
-            button: MouseButton::Left,
-            modifiers: Default::default(),
-        };
-        assert_eq!(w.handle_event(&click), EventResponse::Consumed);
-        assert!(w.is_visible());
-        assert_eq!(w.handle_event(&click), EventResponse::Consumed);
-        assert!(!w.is_visible());
     }
 
     #[test]
@@ -728,7 +655,7 @@ mod tests {
     fn dragging_expanded_window_does_not_move_toggle_button() {
         let mut w = MinimapWidget::new(930, 266, 14);
         w.toggle();
-        let button_before = *w.button.bounds();
+        let button_before = w.bounds_collapsed;
         let (window_x, window_y) = w.expanded_position();
 
         assert_eq!(
@@ -745,7 +672,7 @@ mod tests {
             EventResponse::Consumed
         );
         assert_ne!(w.expanded_position(), (window_x, window_y));
-        assert_eq!(*w.button.bounds(), button_before);
+        assert_eq!(w.bounds_collapsed, button_before);
         assert_eq!(w.panel_x, w.window_x);
         assert_eq!(w.panel_y, w.window_y + TITLE_BAR_H + ZOOM_ROW_H);
 

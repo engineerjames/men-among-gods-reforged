@@ -1287,7 +1287,8 @@ impl Widget for JournalPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::widget::{KeyModifiers, MouseButton};
+    use crate::ui::KeyModifiers;
+    use crate::ui::widget::MouseButton;
 
     fn make_panel() -> JournalPanel {
         JournalPanel::new(

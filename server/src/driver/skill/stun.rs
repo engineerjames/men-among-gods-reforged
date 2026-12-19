@@ -51,7 +51,9 @@ pub fn spell_stun(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool 
         gs.items[in_idx].name = name_bytes;
         gs.items[in_idx].flags |= ItemFlags::IF_SPELL.bits();
         gs.items[in_idx].sprite[1] = 91;
-        gs.items[in_idx].duration = (power + core::constants::TICKS) as u32;
+        // `power` counts legacy (18 TPS) ticks; the extra second is already current ticks.
+        gs.items[in_idx].duration =
+            (core::constants::scale_legacy_ticks(power) + core::constants::TICKS) as u32;
         gs.items[in_idx].active = gs.items[in_idx].duration;
         gs.items[in_idx].temp = SK_STUN as u16;
         gs.items[in_idx].power = power as u32;
@@ -280,7 +282,10 @@ mod tests {
 
             let in_ = active_spell_item(gs, co, SK_STUN).expect("stun");
             assert_eq!(gs.items[in_].power, 30);
-            assert_eq!(gs.items[in_].active, (30 + TICKS) as u32);
+            assert_eq!(
+                gs.items[in_].active,
+                (core::constants::scale_legacy_ticks(30) + TICKS) as u32
+            );
         });
     }
 
@@ -293,7 +298,10 @@ mod tests {
             assert!(spell_stun(gs, cn, co, 30));
 
             let in_ = active_spell_item(gs, co, SK_STUN).expect("stun");
-            assert_eq!(gs.items[in_].active, (20 + TICKS) as u32);
+            assert_eq!(
+                gs.items[in_].active,
+                (core::constants::scale_legacy_ticks(20) + TICKS) as u32
+            );
         });
     }
 

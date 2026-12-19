@@ -1023,6 +1023,8 @@ impl Widget for ChatBox {
 
 #[cfg(test)]
 mod tests {
+    use crate::ui::keymodifiers::KeyModifiers;
+
     use super::*;
 
     /// Helper to build a default test ChatBox.
@@ -1077,7 +1079,7 @@ mod tests {
         // PageUp scrolls toward older messages even when unfocused.
         let resp = cb.handle_event(&UiEvent::KeyDown {
             keycode: Keycode::PageUp,
-            modifiers: crate::ui::widget::KeyModifiers::default(),
+            modifiers: crate::ui::KeyModifiers::default(),
         });
         assert_eq!(resp, EventResponse::Consumed);
         assert_eq!(cb.scroll_offset, step);
@@ -1085,7 +1087,7 @@ mod tests {
         // PageDown scrolls back toward the newest messages.
         let resp = cb.handle_event(&UiEvent::KeyDown {
             keycode: Keycode::PageDown,
-            modifiers: crate::ui::widget::KeyModifiers::default(),
+            modifiers: crate::ui::KeyModifiers::default(),
         });
         assert_eq!(resp, EventResponse::Consumed);
         assert_eq!(cb.scroll_offset, 0);
@@ -1101,7 +1103,7 @@ mod tests {
         }
         let resp = cb.handle_event(&UiEvent::KeyDown {
             keycode: Keycode::PageUp,
-            modifiers: crate::ui::widget::KeyModifiers::default(),
+            modifiers: crate::ui::KeyModifiers::default(),
         });
         assert_eq!(resp, EventResponse::Consumed);
         assert_eq!(cb.scroll_offset, step);
@@ -1211,7 +1213,7 @@ mod tests {
             x: 50,
             y: 400,
             button: crate::ui::widget::MouseButton::Left,
-            modifiers: crate::ui::widget::KeyModifiers::default(),
+            modifiers: crate::ui::KeyModifiers::default(),
         };
         let resp = cb.handle_event(&event);
         assert_eq!(resp, EventResponse::Consumed);
@@ -1254,7 +1256,7 @@ mod tests {
                 x: grip.x + 1,
                 y: grip.y + 1,
                 button: MouseButton::Left,
-                modifiers: crate::ui::widget::KeyModifiers::default(),
+                modifiers: crate::ui::KeyModifiers::default(),
             }),
             EventResponse::Consumed
         );
@@ -1271,7 +1273,7 @@ mod tests {
                 x: 0,
                 y: 0,
                 button: MouseButton::Left,
-                modifiers: crate::ui::widget::KeyModifiers::default(),
+                modifiers: crate::ui::KeyModifiers::default(),
             }),
             EventResponse::Consumed
         );
@@ -1285,8 +1287,8 @@ mod tests {
         let event = UiEvent::MouseClick {
             x: 800,
             y: 100,
-            button: crate::ui::widget::MouseButton::Left,
-            modifiers: crate::ui::widget::KeyModifiers::default(),
+            button: MouseButton::Left,
+            modifiers: KeyModifiers::default(),
         };
         let resp = cb.handle_event(&event);
         assert_eq!(resp, EventResponse::Ignored);
@@ -1357,7 +1359,7 @@ mod tests {
         cb.input_cursor = cb.input_buf.len();
         let event = UiEvent::KeyDown {
             keycode: Keycode::Return,
-            modifiers: crate::ui::widget::KeyModifiers::default(),
+            modifiers: crate::ui::KeyModifiers::default(),
         };
         let resp = cb.handle_event(&event);
         assert_eq!(resp, EventResponse::Consumed);
@@ -1379,7 +1381,7 @@ mod tests {
         cb.focused = true;
         let event = UiEvent::KeyDown {
             keycode: Keycode::Return,
-            modifiers: crate::ui::widget::KeyModifiers::default(),
+            modifiers: crate::ui::KeyModifiers::default(),
         };
         cb.handle_event(&event);
         assert!(cb.take_actions().is_empty());
@@ -1397,13 +1399,13 @@ mod tests {
 
         cb.handle_event(&UiEvent::KeyDown {
             keycode: Keycode::Left,
-            modifiers: crate::ui::widget::KeyModifiers::default(),
+            modifiers: crate::ui::KeyModifiers::default(),
         });
         assert_eq!(cb.input_cursor, 2);
 
         cb.handle_event(&UiEvent::KeyDown {
             keycode: Keycode::Backspace,
-            modifiers: crate::ui::widget::KeyModifiers::default(),
+            modifiers: crate::ui::KeyModifiers::default(),
         });
         assert_eq!(cb.input_text(), "ac");
         assert_eq!(cb.input_cursor, 1);
@@ -1440,7 +1442,7 @@ mod tests {
         cb.input_buf = "half typed".to_owned();
         let event = UiEvent::KeyDown {
             keycode: Keycode::Escape,
-            modifiers: crate::ui::widget::KeyModifiers::default(),
+            modifiers: crate::ui::KeyModifiers::default(),
         };
         let resp = cb.handle_event(&event);
         assert_eq!(resp, EventResponse::Consumed);
@@ -1460,7 +1462,7 @@ mod tests {
 
         let event = UiEvent::KeyDown {
             keycode: Keycode::Up,
-            modifiers: crate::ui::widget::KeyModifiers::default(),
+            modifiers: crate::ui::KeyModifiers::default(),
         };
         let resp = cb.handle_event(&event);
 
@@ -1476,7 +1478,7 @@ mod tests {
 
         let event = UiEvent::KeyDown {
             keycode: Keycode::Up,
-            modifiers: crate::ui::widget::KeyModifiers::default(),
+            modifiers: crate::ui::KeyModifiers::default(),
         };
         let resp = cb.handle_event(&event);
 
@@ -1493,7 +1495,7 @@ mod tests {
 
         let event = UiEvent::KeyDown {
             keycode: Keycode::Return,
-            modifiers: crate::ui::widget::KeyModifiers::default(),
+            modifiers: crate::ui::KeyModifiers::default(),
         };
 
         let resp = cb.handle_event(&event);
@@ -1514,7 +1516,7 @@ mod tests {
         cb.input_cursor = cb.input_buf.len();
         let event = UiEvent::KeyDown {
             keycode: Keycode::Backspace,
-            modifiers: crate::ui::widget::KeyModifiers::default(),
+            modifiers: crate::ui::KeyModifiers::default(),
         };
         cb.handle_event(&event);
         assert_eq!(cb.input_text(), "ab");
@@ -1526,7 +1528,7 @@ mod tests {
         cb.focused = true;
         let event = UiEvent::KeyDown {
             keycode: Keycode::Backspace,
-            modifiers: crate::ui::widget::KeyModifiers::default(),
+            modifiers: crate::ui::KeyModifiers::default(),
         };
         cb.handle_event(&event);
         assert_eq!(cb.input_text(), "");
@@ -1550,7 +1552,7 @@ mod tests {
         // Press Up --> should load "msg2"
         let up = UiEvent::KeyDown {
             keycode: Keycode::Up,
-            modifiers: crate::ui::widget::KeyModifiers::default(),
+            modifiers: crate::ui::KeyModifiers::default(),
         };
         cb.handle_event(&up);
         assert_eq!(cb.input_text(), "msg2");
@@ -1572,14 +1574,14 @@ mod tests {
 
         let up = UiEvent::KeyDown {
             keycode: Keycode::Up,
-            modifiers: crate::ui::widget::KeyModifiers::default(),
+            modifiers: crate::ui::KeyModifiers::default(),
         };
         cb.handle_event(&up);
         assert_eq!(cb.input_text(), "sent");
 
         let down = UiEvent::KeyDown {
             keycode: Keycode::Down,
-            modifiers: crate::ui::widget::KeyModifiers::default(),
+            modifiers: crate::ui::KeyModifiers::default(),
         };
         cb.handle_event(&down);
         assert_eq!(cb.input_text(), "my draft");
@@ -1604,7 +1606,7 @@ mod tests {
 
         let tab = UiEvent::KeyDown {
             keycode: Keycode::Tab,
-            modifiers: crate::ui::widget::KeyModifiers::default(),
+            modifiers: crate::ui::KeyModifiers::default(),
         };
 
         assert_eq!(cb.handle_event(&tab), EventResponse::Consumed);
@@ -1631,7 +1633,7 @@ mod tests {
 
         let resp = cb.handle_event(&UiEvent::KeyDown {
             keycode: Keycode::Tab,
-            modifiers: crate::ui::widget::KeyModifiers::default(),
+            modifiers: crate::ui::KeyModifiers::default(),
         });
 
         assert_eq!(resp, EventResponse::Consumed);
@@ -1752,7 +1754,7 @@ mod tests {
             x: 50,
             y: 400,
             button: crate::ui::widget::MouseButton::Left,
-            modifiers: crate::ui::widget::KeyModifiers::default(),
+            modifiers: crate::ui::KeyModifiers::default(),
         });
         cb.update(Duration::ZERO);
         assert_eq!(cb.alpha, 0);
@@ -1767,7 +1769,7 @@ mod tests {
             x: cb.bounds.x + 10,
             y: cb.bounds.y + 10,
             button: crate::ui::widget::MouseButton::Left,
-            modifiers: crate::ui::widget::KeyModifiers::default(),
+            modifiers: crate::ui::KeyModifiers::default(),
         });
 
         assert_eq!(response, EventResponse::Ignored);

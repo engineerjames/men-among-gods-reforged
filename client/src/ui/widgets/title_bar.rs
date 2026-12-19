@@ -493,7 +493,7 @@ impl TitleBar {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::widget::KeyModifiers;
+    use crate::ui::KeyModifiers;
 
     #[test]
     fn new_title_bar_defaults() {
