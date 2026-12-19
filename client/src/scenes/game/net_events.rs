@@ -614,14 +614,6 @@ impl GameScene {
                         net.send(ClientCommand::new_inv_look(a, b, c));
                     }
                 }
-                WidgetAction::SendChat(text) => {
-                    if let Some(net) = app_state.network.as_ref() {
-                        self.play_click_sound(app_state);
-                        for pkt in ClientCommand::new_say_packets(text.as_bytes()) {
-                            net.send(pkt);
-                        }
-                    }
-                }
                 WidgetAction::TogglePanel(_) => {
                     // Panel was closed via its title bar X button.
                     self.save_active_profile(app_state);

@@ -832,6 +832,11 @@ pub fn plr_cmd_inv(gs: &mut GameState, nr: usize) {
         return;
     }
 
+    if what == core::constants::INV_SORT as usize {
+        gs.do_sort(cn, "");
+        return;
+    }
+
     log::warn!("Unknown CMD-INV-what {}", what);
 }
 
@@ -2885,6 +2890,26 @@ mod tests {
             assert_eq!(gs.characters[cn].citem, 0);
             assert_eq!(gs.items[10].used, core::constants::USE_EMPTY);
             assert!(logged_text(gs, nr).contains("You destroyed the Junk."));
+        });
+    }
+
+    #[test]
+    fn plr_cmd_inv_sort_compacts_backpack() {
+        with_test_gs(|gs| {
+            let (cn, nr) = add_test_player(gs);
+            configure_item(gs, 10, "A", "a", "A.", 0, 10, None);
+            configure_item(gs, 11, "B", "b", "B.", 0, 11, None);
+            gs.characters[cn].item[3] = 10;
+            gs.characters[cn].item[7] = 11;
+
+            let mut packet = [0u8; 13];
+            packet[1..5].copy_from_slice(&core::constants::INV_SORT.to_le_bytes());
+            write_inbuf(gs, nr, &packet);
+            plr_cmd_inv(gs, nr);
+
+            assert_ne!(gs.characters[cn].item[0], 0);
+            assert_ne!(gs.characters[cn].item[1], 0);
+            assert!(gs.characters[cn].item[2..].iter().all(|&it| it == 0));
         });
     }
 

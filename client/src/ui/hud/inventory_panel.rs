@@ -9,7 +9,7 @@ use sdl2::pixels::Color;
 use sdl2::render::BlendMode;
 
 use mag_core::constants::{
-    INV_DESTROY_CITEM, MONEY_CURSOR_SPRITES, PL_ARMS, PL_BELT, PL_BODY, PL_CLOAK, PL_FEET, PL_HEAD,
+    INV_DESTROY_CITEM, INV_SORT, MONEY_CURSOR_SPRITES, PL_ARMS, PL_BELT, PL_BODY, PL_CLOAK, PL_FEET, PL_HEAD,
     PL_LEGS, PL_NECK, PL_RING, PL_SHIELD, PL_TWOHAND, PL_WEAPON, WN_ARMS, WN_BELT, WN_BODY,
     WN_CLOAK, WN_FEET, WN_HEAD, WN_LEGS, WN_LHAND, WN_LRING, WN_NECK, WN_RHAND, WN_RRING,
 };
@@ -169,7 +169,7 @@ pub struct InventoryPanel {
     title_bar: TitleBar,
     /// Controller-selected slot (persisted across toggle cycles).
     controller_selected: Option<InvSlotKind>,
-    /// "Sort" button below the backpack grid (sends `/sort`).
+    /// "Sort" button below the backpack grid (sends the `INV_SORT` inventory command).
     sort_button: RectButton,
 }
 
@@ -861,8 +861,11 @@ impl Widget for InventoryPanel {
                 let selected_char = u32::from(data.selected_char);
 
                 if self.sort_button.handle_event(event) == EventResponse::Consumed {
-                    self.actions
-                        .push(WidgetAction::SendChat("/sort".to_owned()));
+                    self.actions.push(WidgetAction::InvAction {
+                        a: INV_SORT,
+                        b: 0,
+                        selected_char,
+                    });
                     return EventResponse::Consumed;
                 }
 
@@ -1447,6 +1450,9 @@ mod tests {
         let b = *panel.sort_button.bounds();
         panel.handle_event(&left_click(b.x + 1, b.y + 1, false));
         let actions = panel.take_actions();
-        assert!(matches!(actions.as_slice(), [WidgetAction::SendChat(t)] if t == "/sort"));
+        assert!(matches!(
+            actions.as_slice(),
+            [WidgetAction::InvAction { a: INV_SORT, .. }]
+        ));
     }
 }
