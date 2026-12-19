@@ -16,6 +16,7 @@ use server::keydb::tick_worker::{BanWriteAction, BanWriteRequest};
 
 use crate::{
     area, chlog, driver, effect::EffectManager, game_state::GameState, helpers, player, populate,
+    state::communication::CharTargetKind,
 };
 
 pub struct God {}
@@ -1155,24 +1156,17 @@ impl God {
         cx: &str,
         cy: &str,
     ) -> Option<(usize, usize)> {
-        if cx.chars().next().unwrap().is_numeric() || !cy.is_empty() {
+        if cx.chars().next().is_none_or(|c| c.is_numeric()) || !cy.is_empty() {
             log::debug!("Not a character name formatted goto command");
             return None;
         }
 
         let target_name = cx;
-        let co = gs.do_lookup_char(target_name);
-        if co <= 0 {
+        let Some(co) = gs.resolve_char_target(cn, target_name, CharTargetKind::Any) else {
             log::error!("Character name '{}' not found in goto command", target_name);
-            gs.do_character_log(
-                cn,
-                core::types::FontColor::Red,
-                &format!("No such character found with name '{}'.\n", target_name),
-            );
             return None;
-        }
+        };
 
-        let co = co as usize;
         Some((gs.characters[co].x as usize, gs.characters[co].y as usize))
     }
 
@@ -2227,12 +2221,27 @@ impl God {
         );
     }
 
-    /// Find the next matching character using an explicit game-state borrow.
-    fn find_next_char(gs: &mut GameState, start_index: usize, spec1: &str, spec2: &str) -> i32 {
+    /// Find the next living character after `start_after` whose name or
+    /// reference contains both `spec1` and `spec2` (case-insensitive).
+    ///
+    /// Port of the legacy `find_next_char(startafter, ...)`; the search is
+    /// exclusive of `start_after` so callers can iterate by feeding the last
+    /// hit back in (pass `0` to start from the first slot).
+    ///
+    /// # Arguments
+    ///
+    /// * `gs` - Active game state.
+    /// * `start_after` - Slot after which to begin searching.
+    /// * `spec1`, `spec2` - Substrings that must both match (empty = any).
+    ///
+    /// # Returns
+    ///
+    /// * Matching character id, or `0` when no further match exists.
+    fn find_next_char(gs: &GameState, start_after: usize, spec1: &str, spec2: &str) -> i32 {
         let spec1_lower = spec1.to_lowercase();
         let spec2_lower = spec2.to_lowercase();
 
-        for i in start_index..core::constants::MAXCHARS {
+        for i in (start_after + 1)..core::constants::MAXCHARS {
             let c = &gs.characters[i];
             if !c.is_living_character(i) {
                 continue;
@@ -2260,31 +2269,31 @@ impl God {
         0
     }
 
-    /// Determine effective invisibility level between `looker` and `target`.
+    /// Returns whether `target` is hidden from `looker` for god commands.
     ///
-    /// Returns an integer representing the invisibility relationship used
-    /// for access checks and hiding positional data.
+    /// Port of the legacy `invis()` helper: a target is hidden only when it
+    /// is flagged invisible *and* outranks the looker's privilege level (see
+    /// [`helpers::invis_level`]). Gods can therefore always find invisible
+    /// mortals, while greater-invisible gods stay hidden from lesser gods.
     ///
     /// # Arguments
     /// * `looker` - Character performing the check
     /// * `target` - Target character
-    fn invis(gs: &mut GameState, looker: usize, target: usize) -> bool {
+    ///
+    /// # Returns
+    ///
+    /// * `true` if `looker` must not be able to find `target`.
+    fn invis(gs: &GameState, looker: usize, target: usize) -> bool {
         if !Character::is_sane_character(looker) || !Character::is_sane_character(target) {
             return true;
         }
 
-        let looker_char = &gs.characters[looker];
         let target_char = &gs.characters[target];
-
-        // Check if target is invisible
-        if target_char.flags & CharacterFlags::Invisible.bits() != 0 {
-            // Check if looker can see invisible
-            if looker_char.flags & CharacterFlags::Infrared.bits() == 0 {
-                return true;
-            }
+        if target_char.flags & CharacterFlags::Invisible.bits() == 0 {
+            return false;
         }
 
-        false
+        helpers::invis_level(&gs.characters[looker]) < helpers::invis_level(target_char)
     }
 
     /// Summon another character to the caller's location.
@@ -2308,15 +2317,13 @@ impl God {
         let mut co: usize = 0;
 
         if spec2.is_empty() {
-            // single-arg: a character number, or a character/player name
-            // resolved with the same lookup `goto` uses.
-            co = if spec1.chars().all(|c| c.is_ascii_digit()) {
-                spec1.parse::<usize>().unwrap_or(0)
-            } else {
-                gs.do_lookup_char(spec1).max(0) as usize
+            // single-arg: a character number, or a (partial) character name.
+            let Some(found) = gs.resolve_char_target(cn, spec1, CharTargetKind::Any) else {
+                return;
             };
+            co = found;
 
-            if co == 0 || !Character::is_sane_character(co) || Self::invis(gs, cn, co) {
+            if Self::invis(gs, cn, co) {
                 gs.do_character_log(cn, core::types::FontColor::Red, "No such character.\n");
                 return;
             }
@@ -2367,38 +2374,42 @@ impl God {
             }
 
             let which = spec3.parse::<usize>().unwrap_or(1).max(1);
+            let mut cursor = 0usize;
 
             while count < which {
-                let found = Self::find_next_char(gs, co, spec1, spec2) as usize;
+                let found = Self::find_next_char(gs, cursor, spec1, spec2) as usize;
                 if found == 0 {
                     break;
                 }
-                co = found;
+                cursor = found;
 
                 // ignore self
-                if co == cn {
+                if found == cn {
                     continue;
                 }
 
                 // ignore bodies
-                let is_body = (gs.characters[co].flags & CharacterFlags::Body.bits()) != 0;
+                let is_body = (gs.characters[found].flags & CharacterFlags::Body.bits()) != 0;
                 if is_body {
                     continue;
                 }
 
                 // ignore sleeping players
-                let skip_sleeping = gs.characters[co].is_player()
-                    && gs.characters[co].used != core::constants::USE_ACTIVE;
+                let skip_sleeping = gs.characters[found].is_player()
+                    && gs.characters[found].used != core::constants::USE_ACTIVE;
                 if skip_sleeping {
                     continue;
                 }
 
                 // invisibility check: ignore whom we can't see
-                if Self::invis(gs, cn, co) {
+                if Self::invis(gs, cn, found) {
                     continue;
                 }
 
                 count += 1;
+                if count == which {
+                    co = found;
+                }
             }
 
             if co == 0 {
@@ -2496,23 +2507,17 @@ impl God {
         };
 
         // Parse character number or find by name
-        let co = if spec1.is_empty() {
+        if spec1.is_empty() {
             gs.do_character_log(
                 cn,
                 core::types::FontColor::Red,
                 "create mirror-enemy of whom?\n",
             );
             return;
-        } else if spec1.chars().all(|c| c.is_ascii_digit()) {
-            spec1.parse::<usize>().unwrap_or(0)
-        } else {
-            Self::find_next_char(gs, 1, spec1, "") as usize
-        };
-
-        if !Character::is_sane_character(co) {
-            gs.do_character_log(cn, core::types::FontColor::Red, "No such character.\n");
-            return;
         }
+        let Some(co) = gs.resolve_char_target(cn, spec1, CharTargetKind::Player) else {
+            return;
+        };
 
         if gs.characters[co].flags & CharacterFlags::Body.bits() != 0 {
             gs.do_character_log(
@@ -2661,13 +2666,10 @@ impl God {
         }
 
         let co = if spec2.is_empty() {
-            // Only one argument - parse character number
-            let co = spec1.parse::<usize>().unwrap_or(0);
-
-            if !Character::is_sane_character(co) {
-                gs.do_character_log(cn, core::types::FontColor::Red, "No such character.\n");
+            // Only one argument - a character number or (partial) NPC name
+            let Some(co) = gs.resolve_char_target(cn, spec1, CharTargetKind::Npc) else {
                 return 0;
-            }
+            };
 
             if gs.characters[co].flags & CharacterFlags::Body.bits() != 0 {
                 let corpse_owner = gs.characters[co].data[core::constants::CHD_COMPANION];
@@ -2947,17 +2949,10 @@ impl God {
             (arg1, arg2)
         };
 
-        let (co, name) =
-            if let Some((co, name)) = Self::find_character_by_name_or_id(gs, target_arg) {
-                (co, name)
-            } else {
-                gs.do_character_log(
-                    cn,
-                    core::types::FontColor::Red,
-                    &format!("No such character: {}\n", target_arg),
-                );
-                return;
-            };
+        let Some(co) = gs.resolve_char_target(cn, target_arg, CharTargetKind::Any) else {
+            return;
+        };
+        let name = gs.characters[co].get_name().to_owned();
 
         let value = match value_arg.parse::<i32>() {
             Ok(v) => v,
@@ -3041,17 +3036,10 @@ impl God {
             (arg1, arg2)
         };
 
-        let (co, name) =
-            if let Some((co, name)) = Self::find_character_by_name_or_id(gs, target_arg) {
-                (co, name)
-            } else {
-                gs.do_character_log(
-                    cn,
-                    core::types::FontColor::Red,
-                    &format!("No such character: {}\n", target_arg),
-                );
-                return;
-            };
+        let Some(co) = gs.resolve_char_target(cn, target_arg, CharTargetKind::Any) else {
+            return;
+        };
+        let name = gs.characters[co].get_name().to_owned();
 
         let value = match value_arg.parse::<i32>() {
             Ok(v) => v,
@@ -3135,17 +3123,10 @@ impl God {
             arg
         };
 
-        let (co, name) =
-            if let Some((co, name)) = Self::find_character_by_name_or_id(gs, target_arg) {
-                (co, name)
-            } else {
-                gs.do_character_log(
-                    cn,
-                    core::types::FontColor::Red,
-                    &format!("No such character: {}\n", target_arg),
-                );
-                return;
-            };
+        let Some(co) = gs.resolve_char_target(cn, target_arg, CharTargetKind::Any) else {
+            return;
+        };
+        let name = gs.characters[co].get_name().to_owned();
 
         let target = &mut gs.characters[co];
         target.gold = (target.gold + total_silver as i32).max(0);
@@ -3422,7 +3403,8 @@ impl God {
             arg1.to_owned()
         };
 
-        if let Some((co, name)) = Self::find_character_by_name_or_id(gs, &query) {
+        if let Some(co) = gs.resolve_char_target(cn, &query, CharTargetKind::Any) {
+            let name = gs.characters[co].get_name().to_owned();
             // Toggle the flag
             if gs.characters[co].flags & flag != 0 {
                 gs.characters[co].flags &= !flag;
@@ -3457,38 +3439,6 @@ impl God {
                 let y = i32::from(gs.characters[co].y);
                 EffectManager::fx_add_effect(gs, 12, 0, x, y, 0);
             }
-        } else {
-            gs.do_character_log(
-                cn,
-                core::types::FontColor::Red,
-                &format!("No such character (id or name): '{}'\n", arg1),
-            );
-        }
-    }
-
-    /// Find a character by name (case-insensitive).
-    ///
-    /// Returns the character index and name string if found, or None if not.
-    fn find_character_by_name_or_id(gs: &mut GameState, arg: &str) -> Option<(usize, String)> {
-        if arg.chars().all(|c| c.is_numeric()) {
-            // Search by character number
-            let co = arg.parse::<usize>().unwrap_or(0);
-            if Character::is_sane_character(co) {
-                let name_str = c_string_to_str(&gs.characters[co].name);
-                Some((co, name_str.to_owned()))
-            } else {
-                None
-            }
-        } else {
-            // Search by name
-            let arg_lower = arg.to_lowercase();
-            for (i, character) in gs.characters.iter().enumerate() {
-                let name_str = c_string_to_str(&character.name);
-                if name_str.to_lowercase() == arg_lower {
-                    return Some((i, name_str.to_owned()));
-                }
-            }
-            None
         }
     }
 
@@ -4326,14 +4276,9 @@ impl God {
         }
 
         // Find the character
-        let co = Self::find_next_char(gs, 1, whom, "");
-
-        if co <= 0 {
-            gs.do_character_log(cn, core::types::FontColor::Red, "No such character.\n");
+        let Some(co_usize) = gs.resolve_char_target(cn, whom, CharTargetKind::Any) else {
             return;
-        }
-
-        let co_usize = co as usize;
+        };
 
         // Check if character is used
         let is_used = gs.characters[co_usize].used == core::constants::USE_ACTIVE;
@@ -4375,7 +4320,13 @@ impl God {
 
         let name_str = c_string_to_str(&character_name);
 
-        log::info!("IMP: {} forced {} ({}) to \"{}\"", cn, name_str, co, text);
+        log::info!(
+            "IMP: {} forced {} ({}) to \"{}\"",
+            cn,
+            name_str,
+            co_usize,
+            text
+        );
 
         // Make the character say the text
         gs.do_sayx(co_usize, text);
@@ -4480,7 +4431,7 @@ impl God {
             return;
         }
 
-        let Some(target) = Self::parse_ban_target(gs, scope, target) else {
+        let Some(target) = Self::parse_ban_target(gs, cn, scope, target) else {
             gs.do_character_log(
                 cn,
                 core::types::FontColor::Red,
@@ -4511,7 +4462,7 @@ impl God {
             return;
         }
 
-        let Some(target) = Self::parse_ban_target(gs, scope, target) else {
+        let Some(target) = Self::parse_ban_target(gs, cn, scope, target) else {
             gs.do_character_log(
                 cn,
                 core::types::FontColor::Red,
@@ -4543,23 +4494,36 @@ impl God {
         }
     }
 
-    fn parse_ban_target(gs: &GameState, scope: &str, target: &str) -> Option<BanTarget> {
+    fn parse_ban_target(
+        gs: &mut GameState,
+        cn: usize,
+        scope: &str,
+        target: &str,
+    ) -> Option<BanTarget> {
         let scope = scope.trim().to_ascii_lowercase();
         let target = target.trim();
         if target.is_empty() {
             return None;
         }
 
+        let co = if target.bytes().all(|b| b.is_ascii_digit()) {
+            Self::online_character_from_text(target)
+        } else if parse_ipv4(target).is_ok() {
+            None
+        } else {
+            Some(gs.resolve_char_target(cn, target, CharTargetKind::Player)?)
+        };
+
         match scope.as_str() {
-            "account" | "acct" => Self::online_character_from_text(target)
+            "account" | "acct" => co
                 .and_then(|co| Self::online_account_for_character(gs, co))
                 .or_else(|| target.parse::<u64>().ok())
                 .map(|account_id| BanTarget::Account { account_id }),
-            "character" | "char" => Self::online_character_from_text(target)
+            "character" | "char" => co
                 .and_then(|co| Self::online_api_character_for_character(gs, co))
                 .or_else(|| target.parse::<u64>().ok())
                 .map(|character_id| BanTarget::Character { character_id }),
-            "ip" | "ipv4" | "addr" | "address" => Self::online_character_from_text(target)
+            "ip" | "ipv4" | "addr" | "address" => co
                 .and_then(|co| Self::online_ip_for_character(gs, co))
                 .or_else(|| parse_ipv4(target).ok())
                 .map(|address| BanTarget::Ipv4 { address }),
@@ -4762,66 +4726,15 @@ impl God {
             return;
         }
 
-        // Determine target character
+        // Determine target character (self when omitted)
         let target_cn = if target.is_empty() {
-            // No target specified, show info for self
             cn
-        } else if target.chars().all(|c| c.is_ascii_digit()) {
-            // Target is a number, parse it as character ID
-            match target.parse::<usize>() {
-                Ok(id) => id,
-                Err(_) => {
-                    gs.do_character_log(
-                        cn,
-                        core::types::FontColor::Red,
-                        "Invalid character number.\n",
-                    );
-                    return;
-                }
-            }
         } else {
-            // Target is a name, search for matching player
-            let target_lower = target.to_lowercase();
-            let found = {
-                let mut out = None;
-                for co in 1..core::constants::MAXCHARS {
-                    let ch = &gs.characters[co];
-                    if ch.used == core::constants::USE_EMPTY {
-                        continue;
-                    }
-                    if (ch.flags & CharacterFlags::Player.bits()) == 0 {
-                        continue;
-                    }
-                    let name = ch.get_name().to_lowercase();
-                    if name.contains(&target_lower) {
-                        out = Some(co);
-                        break;
-                    }
-                }
-                out
-            };
-
-            match found {
+            match gs.resolve_char_target(cn, target, CharTargetKind::Player) {
                 Some(co) => co,
-                None => {
-                    gs.do_character_log(
-                        cn,
-                        core::types::FontColor::Red,
-                        &format!("No player found matching '{}'.\n", target),
-                    );
-                    return;
-                }
+                None => return,
             }
         };
-
-        if !Character::is_sane_character(target_cn) {
-            gs.do_character_log(
-                cn,
-                core::types::FontColor::Red,
-                "Invalid character number.\n",
-            );
-            return;
-        }
 
         let target_name = gs.characters[target_cn].get_name().to_owned();
         let player_id = gs.characters[target_cn].player;
@@ -5058,23 +4971,17 @@ impl God {
                 }
             }
             other => {
-                if let Some((co, _name)) = Self::find_character_by_name_or_id(gs, other) {
-                    let pid = gs.characters[co].player as usize;
-                    if pid != 0 {
-                        targets.push(pid);
-                    } else {
-                        gs.do_character_log(
-                            cn,
-                            core::types::FontColor::Red,
-                            &format!("Target '{}' has no player connection.\n", other),
-                        );
-                        return;
-                    }
+                let Some(co) = gs.resolve_char_target(cn, other, CharTargetKind::Player) else {
+                    return;
+                };
+                let pid = gs.characters[co].player as usize;
+                if pid != 0 {
+                    targets.push(pid);
                 } else {
                     gs.do_character_log(
                         cn,
                         core::types::FontColor::Red,
-                        &format!("No such target '{}'.\n", other),
+                        &format!("Target '{}' has no player connection.\n", other),
                     );
                     return;
                 }

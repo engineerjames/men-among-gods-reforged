@@ -8,6 +8,7 @@ use crate::effect::EffectManager;
 use crate::game_state::GameState;
 use crate::god::God;
 use crate::helpers;
+use crate::state::communication::CharTargetKind;
 
 fn atoi_i32(s: &str) -> i32 {
     let bytes = s.as_bytes();
@@ -1142,7 +1143,9 @@ impl GameState {
             }
             Some("addban") if f_gi => {
                 log::debug!("Processing addban command for {}", cn);
-                God::add_ban(self, cn, parse_usize(arg_get(1)));
+                if let Some(co) = self.resolve_char_target(cn, arg_get(1), CharTargetKind::Player) {
+                    God::add_ban(self, cn, co);
+                }
                 return;
             }
             Some("ban") if f_gi => {
@@ -1273,7 +1276,9 @@ impl GameState {
             }
             Some("erase") if f_g => {
                 log::debug!("Processing erase command for {}", cn);
-                God::erase(self, cn, parse_usize(arg_get(1)), 0);
+                if let Some(co) = self.resolve_char_target(cn, arg_get(1), CharTargetKind::Any) {
+                    God::erase(self, cn, co, 0);
+                }
                 return;
             }
             Some("fightback") => {
@@ -1329,7 +1334,9 @@ impl GameState {
             }
             Some("give") if f_giu => {
                 log::debug!("Processing give command for {}", cn);
-                self.do_god_give(cn, parse_usize(arg_get(1)));
+                if let Some(co) = self.resolve_char_target(cn, arg_get(1), CharTargetKind::Any) {
+                    self.do_god_give(cn, co);
+                }
                 return;
             }
             Some("goto") if f_giu => {
@@ -1400,11 +1407,13 @@ impl GameState {
             Some("info") if f_gius => {
                 log::debug!("Processing info command for {}", cn);
                 let target = if arg_get(1).is_empty() {
-                    cn
+                    Some(cn)
                 } else {
-                    parse_usize(arg_get(1))
+                    self.resolve_char_target(cn, arg_get(1), CharTargetKind::Any)
                 };
-                God::info(self, cn, target);
+                if let Some(target) = target {
+                    God::info(self, cn, target);
+                }
                 return;
             }
             Some("infra") | Some("infrared") if f_giu => {
@@ -1419,7 +1428,9 @@ impl GameState {
             }
             Some("ipshow") if f_giu => {
                 log::debug!("Processing ipshow command for {}", cn);
-                self.do_list_net(cn, parse_usize(arg_get(1)));
+                if let Some(co) = self.resolve_char_target(cn, arg_get(1), CharTargetKind::Player) {
+                    self.do_list_net(cn, co);
+                }
                 return;
             }
             Some("itell") if f_giu => {
@@ -1429,7 +1440,9 @@ impl GameState {
             }
             Some("kick") if f_giu => {
                 log::debug!("Processing kick command for {}", cn);
-                God::kick(self, cn, parse_usize(arg_get(1)));
+                if let Some(co) = self.resolve_char_target(cn, arg_get(1), CharTargetKind::Player) {
+                    God::kick(self, cn, co);
+                }
                 return;
             }
             Some("lag") if !f_m => {
@@ -1445,22 +1458,30 @@ impl GameState {
             Some("look") if f_gius => {
                 log::debug!("Processing look command for {}", cn);
                 // do_look_char expects numbers in original; use parse
-                self.do_look_char(cn, parse_usize(arg_get(1)), 1, 0, 0);
+                if let Some(co) = self.resolve_char_target(cn, arg_get(1), CharTargetKind::Any) {
+                    self.do_look_char(cn, co, 1, 0, 0);
+                }
                 return;
             }
             Some("lookdepot") if f_gg => {
                 log::debug!("Processing lookdepot command for {}", cn);
-                self.do_look_player_depot(cn, parse_usize(arg_get(1)));
+                if let Some(co) = self.resolve_char_target(cn, arg_get(1), CharTargetKind::Player) {
+                    self.do_look_player_depot(cn, co);
+                }
                 return;
             }
             Some("lookinv") if f_gg => {
                 log::debug!("Processing lookinv command for {}", cn);
-                self.do_look_player_inventory(cn, parse_usize(arg_get(1)));
+                if let Some(co) = self.resolve_char_target(cn, arg_get(1), CharTargetKind::Player) {
+                    self.do_look_player_inventory(cn, co);
+                }
                 return;
             }
             Some("lookequip") if f_gg => {
                 log::debug!("Processing lookequip command for {}", cn);
-                self.do_look_player_equipment(cn, parse_usize(arg_get(1)));
+                if let Some(co) = self.resolve_char_target(cn, arg_get(1), CharTargetKind::Player) {
+                    self.do_look_player_equipment(cn, co);
+                }
                 return;
             }
             Some("lower") if f_g => {
@@ -1470,7 +1491,9 @@ impl GameState {
             }
             Some("luck") if f_giu => {
                 log::debug!("Processing luck command for {}", cn);
-                God::luck(self, cn, parse_usize(arg_get(1)), parse_i32(arg_get(2)));
+                if let Some(co) = self.resolve_char_target(cn, arg_get(1), CharTargetKind::Player) {
+                    God::luck(self, cn, co, parse_i32(arg_get(2)));
+                }
                 return;
             }
             Some("listban") if f_giu => {
@@ -1495,7 +1518,9 @@ impl GameState {
             }
             Some("mark") if f_giu => {
                 log::debug!("Processing mark command for {}", cn);
-                self.do_mark(cn, parse_usize(arg_get(1)), args_get(1));
+                if let Some(co) = self.resolve_char_target(cn, arg_get(1), CharTargetKind::Any) {
+                    self.do_mark(cn, co, args_get(1));
+                }
                 return;
             }
             Some("me") => {
@@ -1525,12 +1550,16 @@ impl GameState {
             }
             Some("name") if f_giu => {
                 log::debug!("Processing name command for {}", cn);
-                God::set_name(self, cn, parse_usize(arg_get(1)), args_get(1));
+                if let Some(co) = self.resolve_char_target(cn, arg_get(1), CharTargetKind::Any) {
+                    God::set_name(self, cn, co, args_get(1));
+                }
                 return;
             }
             Some("nodesc") if f_giu => {
                 log::debug!("Processing nodesc command for {}", cn);
-                God::reset_description(self, cn, parse_usize(arg_get(1)));
+                if let Some(co) = self.resolve_char_target(cn, arg_get(1), CharTargetKind::Any) {
+                    God::reset_description(self, cn, co);
+                }
                 return;
             }
             Some("nolist") if f_gi => {
@@ -1540,7 +1569,9 @@ impl GameState {
             }
             Some("noluck") if f_giu => {
                 log::debug!("Processing noluck command for {}", cn);
-                God::luck(self, cn, parse_usize(arg_get(1)), -parse_i32(arg_get(2)));
+                if let Some(co) = self.resolve_char_target(cn, arg_get(1), CharTargetKind::Player) {
+                    God::luck(self, cn, co, -parse_i32(arg_get(2)));
+                }
                 return;
             }
             Some("nowho") if f_gi => {
@@ -1557,7 +1588,11 @@ impl GameState {
                 if f_g {
                     log::debug!("Processing others-password command for {}", cn);
                     // change another's password
-                    God::change_pass(self, cn, parse_usize(arg_get(1)), arg_get(2));
+                    if let Some(co) =
+                        self.resolve_char_target(cn, arg_get(1), CharTargetKind::Player)
+                    {
+                        God::change_pass(self, cn, co, arg_get(2));
+                    }
                     return;
                 }
                 log::debug!("Processing own-password command for {}", cn);
@@ -1594,13 +1629,19 @@ impl GameState {
 
                 if f_g {
                     log::debug!("Processing set_purple command for {}", cn);
-                    God::set_purple(self, cn, parse_usize(arg_get(1)));
+                    if let Some(co) =
+                        self.resolve_char_target(cn, arg_get(1), CharTargetKind::Player)
+                    {
+                        God::set_purple(self, cn, co);
+                    }
                     return;
                 }
             }
             Some("perase") if f_g => {
                 log::debug!("Processing perase command for {}", cn);
-                God::erase(self, cn, parse_usize(arg_get(1)), 1);
+                if let Some(co) = self.resolve_char_target(cn, arg_get(1), CharTargetKind::Player) {
+                    God::erase(self, cn, co, 1);
+                }
                 return;
             }
             Some("rank") => {
@@ -1678,7 +1719,9 @@ impl GameState {
             }
             Some("save") if f_g => {
                 log::debug!("Processing save command for {}", cn);
-                God::save(self, cn, parse_usize(arg_get(1)));
+                if let Some(co) = self.resolve_char_target(cn, arg_get(1), CharTargetKind::Player) {
+                    God::save(self, cn, co);
+                }
                 return;
             }
             Some("seen") => {
@@ -1686,25 +1729,31 @@ impl GameState {
                 self.do_seen(cn, arg_get(1));
                 return;
             }
-            Some("send") => {
+            Some("send") if f_g => {
                 log::debug!("Processing send command for {}", cn);
-                God::goto(self, cn, parse_usize(arg_get(1)), arg_get(2), arg_get(3));
+                if let Some(co) = self.resolve_char_target(cn, arg_get(1), CharTargetKind::Any) {
+                    God::goto(self, cn, co, arg_get(2), arg_get(3));
+                }
                 return;
             }
             Some("shutup") if f_gius => {
                 log::debug!("Processing shutup command for {}", cn);
-                God::shutup(self, cn, parse_usize(arg_get(1)));
+                if let Some(co) = self.resolve_char_target(cn, arg_get(1), CharTargetKind::Player) {
+                    God::shutup(self, cn, co);
+                }
                 return;
             }
             Some("skill") if f_g => {
                 log::debug!("Processing skill command for {}", cn);
-                God::skill(
-                    self,
-                    cn,
-                    parse_usize(arg_get(1)),
-                    skills::skill_lookup(arg_get(2)),
-                    parse_i32(arg_get(3)),
-                );
+                if let Some(co) = self.resolve_char_target(cn, arg_get(1), CharTargetKind::Any) {
+                    God::skill(
+                        self,
+                        cn,
+                        co,
+                        skills::skill_lookup(arg_get(2)),
+                        parse_i32(arg_get(3)),
+                    );
+                }
                 return;
             }
             Some("skua") => {
@@ -1714,7 +1763,9 @@ impl GameState {
             }
             Some("slap") if f_giu => {
                 log::debug!("Processing slap command for {}", cn);
-                God::slap(self, cn, parse_usize(arg_get(1)));
+                if let Some(co) = self.resolve_char_target(cn, arg_get(1), CharTargetKind::Any) {
+                    God::slap(self, cn, co);
+                }
                 return;
             }
             Some("sort") => {
@@ -1734,7 +1785,9 @@ impl GameState {
             }
             Some("sprite") if f_giu => {
                 log::debug!("Processing sprite command for {}", cn);
-                God::spritechange(self, cn, parse_usize(arg_get(1)), parse_i32(arg_get(2)));
+                if let Some(co) = self.resolve_char_target(cn, arg_get(1), CharTargetKind::Any) {
+                    God::spritechange(self, cn, co, parse_i32(arg_get(2)));
+                }
                 return;
             }
             Some("stell") if f_giu => {
@@ -1814,7 +1867,9 @@ impl GameState {
             }
             Some("usurp") if f_giu => {
                 log::debug!("Processing usurp command for {}", cn);
-                God::usurp(self, cn, parse_usize(arg_get(1)));
+                if let Some(co) = self.resolve_char_target(cn, arg_get(1), CharTargetKind::Any) {
+                    God::usurp(self, cn, co);
+                }
                 return;
             }
             Some("who") => {
@@ -2404,5 +2459,165 @@ mod tests {
     fn match_command_quest_recognized() {
         assert_eq!(match_command("quest"), Some("quest"));
         assert_eq!(match_command("QUEST"), Some("quest"));
+    }
+
+    /// Turns the default test player into a god standing at (100, 100).
+    fn make_test_god(gs: &mut crate::game_state::GameState) -> (usize, usize) {
+        let (cn, nr) = add_test_player(gs);
+        attach_test_socket(gs, nr);
+        gs.characters[cn].flags |= core::constants::CharacterFlags::God.bits();
+        gs.characters[cn].x = 100;
+        gs.characters[cn].y = 100;
+        (cn, nr)
+    }
+
+    /// Places a living character named `name` in slot `co` at (200, 200).
+    fn put_char(gs: &mut crate::game_state::GameState, co: usize, name: &str, flags: u64) {
+        let ch = &mut gs.characters[co];
+        *ch = core::types::Character::default();
+        ch.used = core::constants::USE_ACTIVE;
+        ch.flags = flags;
+        ch.x = 200;
+        ch.y = 200;
+        ch.set_name(name);
+    }
+
+    #[test]
+    fn summon_finds_invisible_mortal_by_partial_name() {
+        use core::constants::CharacterFlags;
+        with_test_gs(|gs| {
+            let (cn, nr) = make_test_god(gs);
+            put_char(
+                gs,
+                2,
+                "Sneaky Pete",
+                CharacterFlags::Player.bits() | CharacterFlags::Invisible.bits(),
+            );
+
+            gs.do_command(cn, "summon sneak");
+
+            assert!(logged_text(gs, nr).contains("Sneaky Pete was summoned."));
+            let (x, y) = (gs.characters[2].x, gs.characters[2].y);
+            assert!((x - 100).abs() <= 4 && (y - 100).abs() <= 4);
+        });
+    }
+
+    #[test]
+    fn summon_by_name_and_rank_skips_self_without_hanging() {
+        with_test_gs(|gs| {
+            let (cn, nr) = make_test_god(gs);
+
+            gs.do_command(cn, "summon tes ter");
+
+            assert!(logged_text(gs, nr).contains("Couldn't find a tes ter."));
+        });
+    }
+
+    #[test]
+    fn god_commands_accept_partial_player_names() {
+        use core::constants::CharacterFlags;
+        with_test_gs(|gs| {
+            let (cn, nr) = make_test_god(gs);
+            put_char(gs, 2, "Aragorn", CharacterFlags::Player.bits());
+
+            gs.do_command(cn, "slap ara");
+            gs.do_command(cn, "nowho arag");
+            gs.do_command(cn, "raise ara 5");
+
+            let text = logged_text(gs, nr);
+            assert!(text.contains("Aragorn"), "{text}");
+            assert_ne!(gs.characters[2].flags & CharacterFlags::NoWho.bits(), 0);
+            assert_eq!(gs.characters[2].points_tot, 5);
+        });
+    }
+
+    #[test]
+    fn enemy_command_accepts_npc_and_victim_names() {
+        use core::constants::CharacterFlags;
+        with_test_gs(|gs| {
+            let (cn, _nr) = make_test_god(gs);
+            put_char(gs, 2, "Aragorn", CharacterFlags::Player.bits());
+            put_char(gs, 3, "Cave Troll", 0);
+            gs.characters[3].data[core::constants::CHD_GROUP] = 7;
+
+            gs.do_command(cn, "enemy troll ara");
+
+            assert!(crate::driver::npc_is_enemy(
+                &gs.characters[3],
+                &gs.characters[2],
+                2
+            ));
+        });
+    }
+
+    #[test]
+    fn send_command_is_god_only() {
+        with_test_gs(|gs| {
+            let (cn, _nr) = add_test_player(gs);
+            put_char(
+                gs,
+                2,
+                "Victim",
+                core::constants::CharacterFlags::Player.bits(),
+            );
+
+            gs.do_command(cn, "send victim 50 50");
+
+            assert_eq!((gs.characters[2].x, gs.characters[2].y), (200, 200));
+        });
+    }
+
+    #[test]
+    fn requested_commands_accept_partial_names() {
+        use core::constants::{CHD_ALLOW, CharacterFlags, USE_ACTIVE};
+        with_test_gs(|gs| {
+            let (cn, nr) = make_test_god(gs);
+            gs.characters[cn].flags |= CharacterFlags::GreaterGod.bits();
+            put_char(gs, 2, "Aragorn", CharacterFlags::Player.bits());
+            put_char(gs, 3, "Boromir", CharacterFlags::Player.bits());
+            put_char(gs, 4, "Cave Troll", 0);
+
+            gs.characters[2].points_tot = 100;
+            gs.do_command(cn, "lower ragorn 30");
+            assert_eq!(gs.characters[2].points_tot, 70);
+
+            gs.items[1].used = USE_ACTIVE;
+            gs.characters[cn].citem = 1;
+            gs.do_command(cn, "give ragorn");
+            assert!(gs.characters[2].item.contains(&1));
+
+            gs.do_command(cn, "force troll hello");
+            assert!(logged_text(gs, nr).contains("Cave Troll was forced."));
+
+            gs.do_command(cn, "follow ara");
+            assert_eq!(gs.characters[cn].data[10], 2);
+
+            gs.do_command(cn, "allow ara");
+            assert_eq!(gs.characters[cn].data[CHD_ALLOW], 2);
+
+            gs.do_command(cn, "goto ragorn");
+            let (x, y) = (gs.characters[cn].x, gs.characters[cn].y);
+            assert!((x - 200).abs() <= 4 && (y - 200).abs() <= 4);
+
+            for (cmd, flag) in [
+                ("invisible", CharacterFlags::Invisible),
+                ("infra", CharacterFlags::Infrared),
+                ("imp", CharacterFlags::Imp),
+                ("immortal", CharacterFlags::Immortal),
+                ("greaterinv", CharacterFlags::GreaterInv),
+                ("greatergod", CharacterFlags::GreaterGod),
+                ("god", CharacterFlags::God),
+                ("creator", CharacterFlags::Creator),
+            ] {
+                gs.do_command(cn, &format!("{cmd} romi"));
+                assert_ne!(gs.characters[3].flags & flag.bits(), 0, "/{cmd}");
+            }
+            gs.do_command(cn, "infrared romi");
+            assert_eq!(
+                gs.characters[3].flags & CharacterFlags::Infrared.bits(),
+                0,
+                "/infrared"
+            );
+        });
     }
 }
