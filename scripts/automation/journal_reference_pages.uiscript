@@ -1,7 +1,7 @@
 # journal_reference_pages.uiscript — UI test for the Journal reference pages.
 #
 # Registers a fresh account, creates a character, enters the world, opens the
-# Journal (J), and screenshots the Weapons, Ability Stats, and Commands pages,
+# Journal (J), and screenshots the Weapons, Ability Stats, Commands, and Labyrinth pages,
 # scrolling each to check the tables lay out and scroll correctly. Inspect the
 # screenshots: every category should fit in the left nav, the Weapons tables
 # should show a Weapon Skill column, and no table text should overflow.
@@ -10,10 +10,10 @@
 #   ./scripts/perf_client.sh --script scripts/automation/journal_reference_pages.uiscript --no-sample
 # Add --skip-stack --skip-server if KeyDB/API and a game server are already up.
 #
-# The Journal panel exposes no automation targets, so nav rows are clicked by
-# logical coordinates: the panel is centered at (220, 90), category rows start
-# at y=116 and are 18px tall (row center = 125 + 18 * index). Update the y
-# values below if categories are reordered in client/src/journal/catalog.rs.
+# While the Journal is open the game scene exposes @game.journal_<category>,
+# @game.journal_<category>_<subcategory> (for the shown subcategory column),
+# and @game.journal_content; slugs come from the nav labels in
+# client/src/journal/catalog.rs.
 #
 # Variables (provided by perf_client.sh): MAG_AUTO_USERNAME, MAG_AUTO_PASSWORD,
 # MAG_AUTO_EMAIL, MAG_AUTO_CHARACTER, MAG_AUTO_RUN_DIR.
@@ -59,30 +59,47 @@ key j
 wait 0.5
 screenshot ${MAG_AUTO_RUN_DIR}/screens/01-journal-open.png
 
-# Weapons (category index 9).
-click 290 287
+# Weapons.
+click @game.journal_weapons
 wait 0.5
 screenshot ${MAG_AUTO_RUN_DIR}/screens/02-weapons.png
-wheel -100 650 300
+# The journal scrolls one 24px step per wheel event.
+repeat 40
+  wheel -1 @game.journal_content
+end
 wait 0.5
 screenshot ${MAG_AUTO_RUN_DIR}/screens/03-weapons-bottom.png
 
-# Ability Stats (category index 12).
-click 290 341
+# Ability Stats.
+click @game.journal_ability_stats
 wait 0.5
 screenshot ${MAG_AUTO_RUN_DIR}/screens/04-ability-stats.png
-wheel -100 650 300
+repeat 40
+  wheel -1 @game.journal_content
+end
 wait 0.5
 screenshot ${MAG_AUTO_RUN_DIR}/screens/05-ability-stats-bottom.png
 
-# Commands (category index 14).
-click 290 377
+# Commands.
+click @game.journal_commands
 wait 0.5
 screenshot ${MAG_AUTO_RUN_DIR}/screens/06-commands.png
-wheel -10 650 300
+repeat 6
+  wheel -1 @game.journal_content
+end
 wait 0.5
 screenshot ${MAG_AUTO_RUN_DIR}/screens/07-commands-scrolled.png
-wheel -100 650 300
+repeat 40
+  wheel -1 @game.journal_content
+end
 wait 0.5
 screenshot ${MAG_AUTO_RUN_DIR}/screens/08-commands-bottom.png
+
+# Labyrinth overview + a subcategory row.
+click @game.journal_labyrinth
+wait 0.5
+screenshot ${MAG_AUTO_RUN_DIR}/screens/09-labyrinth-overview.png
+click @game.journal_labyrinth_the_gatekeeper
+wait 0.5
+screenshot ${MAG_AUTO_RUN_DIR}/screens/10-gatekeeper.png
 quit

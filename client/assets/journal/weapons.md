@@ -1,8 +1,10 @@
 **Weapons**
 
+Minimum requirements to wield each weapon. Skill = Weapon Skill, Agi = Agility, Str = Strength.
+
 **Daggers**
 
-| Weapon | Weapon Skill | Agility | Strength | Notes |
+| Weapon | Skill | Agi | Str | Notes |
 | --- | ---: | ---: | ---: | --- |
 | Bronze Dagger | 1 | 1 | 1 | |
 | Steel Dagger | 15 | 12 | 8 | |
@@ -12,7 +14,7 @@
 
 **Swords**
 
-| Weapon | Weapon Skill | Agility | Strength | Notes |
+| Weapon | Skill | Agi | Str | Notes |
 | --- | ---: | ---: | ---: | --- |
 | Bronze Sword | 1 | 8 | 8 | |
 | Bone Sword | 10 | 12 | 12 | |
@@ -25,7 +27,7 @@
 
 **Two-Handed Weapons**
 
-| Weapon | Weapon Skill | Agility | Strength | Notes |
+| Weapon | Skill | Agi | Str | Notes |
 | --- | ---: | ---: | ---: | --- |
 | Bronze Two-Handed | 1 | 10 | 10 | |
 | Steel Two-Handed | 15 | 20 | 24 | |
@@ -35,7 +37,7 @@
 
 **Axes**
 
-| Weapon | Weapon Skill | Agility | Strength | Notes |
+| Weapon | Skill | Agi | Str | Notes |
 | --- | ---: | ---: | ---: | --- |
 | Bronze Axe | 1 | 8 | 15 | |
 | Steel Axe | 15 | 12 | 30 | |
