@@ -875,15 +875,14 @@ pub struct GameScene {
     world_interpolator: WorldInterpolator,
     /// Smoothed per-tile light used by Smooth lighting.
     light_field: lighting::LightField,
-    /// Reused floor-lightmap vertex buffer.
-    lightmap_verts: Vec<sdl2::render::Vertex>,
-    /// Reused floor-lightmap index buffer.
-    lightmap_indices: Vec<u32>,
-    /// Reused per-vertex source-light accumulator for the floor lightmap.
+    /// Reused floor-lightmap texel buffer (`[r, g, b, a]` bytes).
+    lightmap_pixels: Vec<u8>,
+    /// Reused per-texel source-light accumulator for the floor lightmap.
     lightmap_scratch: Vec<f32>,
     /// When the light field was last updated (drives its fade).
     last_light_update: Option<Instant>,
-    /// Set when the renderer rejects geometry; forces Classic lighting.
+    /// Set when the renderer rejects geometry or the lightmap texture;
+    /// forces Classic lighting.
     smooth_lighting_failed: bool,
     /// Time origin for light-source flicker.
     light_epoch: Instant,
@@ -1095,8 +1094,7 @@ impl GameScene {
             tick_scheduler: TickScheduler::new(Instant::now()),
             world_interpolator: WorldInterpolator::new(),
             light_field: lighting::LightField::default(),
-            lightmap_verts: Vec::new(),
-            lightmap_indices: Vec::new(),
+            lightmap_pixels: Vec::new(),
             lightmap_scratch: Vec::new(),
             last_light_update: None,
             smooth_lighting_failed: false,

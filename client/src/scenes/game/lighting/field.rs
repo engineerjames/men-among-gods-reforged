@@ -23,6 +23,8 @@
 //! floor fades to black as source light drops below [`DARK_FADE_LIGHT`], so
 //! light pools in darkness have a soft edge.
 
+use std::rc::Rc;
+
 use mag_core::constants::{INFRARED, INVIS, MF_SIGHTBLOCK, TILEX, TILEY, UWATER};
 use mag_core::lighting::{LIGHT_MAX, LIGHT_RADIUS, brightness, continuous_darkness_f32};
 
@@ -63,6 +65,16 @@ const MASK_SIDE: usize = (2 * LIGHT_RADIUS + 1) as usize;
 
 /// Side length of the flood buffer (mask plus a one-tile border).
 const FLOOD_SIDE: usize = MASK_SIDE + 2;
+
+/// Half-width of a source's falloff pattern in lattice steps (see
+/// [`LitSource::pattern`]). A step is `(¼, ±¼)` tile, so a point `(s, t)`
+/// steps away is `(s² + t²) / 8` tiles² from the source; `HALF² ≥ 8 · CUTOFF`
+/// guarantees everything outside the pattern is beyond the light's reach.
+const PATTERN_HALF: i32 = 3 * LIGHT_RADIUS;
+const _: () = assert!(PATTERN_HALF * PATTERN_HALF >= 8 * (LIGHT_RADIUS * LIGHT_RADIUS + 1));
+
+/// Side length of a source's precomputed falloff pattern (lattice steps).
+const PATTERN_SIDE: usize = (2 * PATTERN_HALF + 1) as usize;
 
 /// Squared radius beyond which a source contributes nothing (server: `R² + 1`).
 const CUTOFF_R2: f32 = (LIGHT_RADIUS * LIGHT_RADIUS + 1) as f32;
@@ -190,7 +202,17 @@ pub(in crate::scenes::game) struct LitSource {
     input: SourceInput,
     /// `1.0` where the source reaches the tile, `0.0` where it is shadowed;
     /// indexed `(dx + R) + (dy + R) * MASK_SIDE` relative to the source tile.
-    mask: Vec<f32>,
+    /// Shared so a source that stays on its tile reuses last frame's mask.
+    mask: Rc<[f32]>,
+    /// Unit-strength light (occlusion × taper × falloff) at the floor
+    /// lightmap's texel positions around the source, laid out like the
+    /// texels themselves so a screen row is a contiguous slice: entry
+    /// `(s + PATTERN_HALF) + (t + PATTERN_HALF) * PATTERN_SIDE` is the ground
+    /// point `(s + t, s − t) / 4` tiles from the source (`s` steps one texel
+    /// right, `t` one texel down). Only present for a source standing exactly
+    /// on its tile centre (items, idle characters); walking characters sit
+    /// between lattice points and are evaluated directly.
+    pattern: Option<Rc<[f32]>>,
 }
 
 impl LitSource {
@@ -224,6 +246,22 @@ impl LitSource {
     /// * Light in tile-light units (`0.0` beyond the cutoff or in shadow).
     #[inline]
     pub(in crate::scenes::game) fn light_at(&self, u: f32, v: f32) -> f32 {
+        self.input.strength * self.unit_light_at(u, v)
+    }
+
+    /// Light a unit-strength copy of this source contributes at `(u, v)`:
+    /// occlusion × edge taper × distance falloff.
+    ///
+    /// # Arguments
+    ///
+    /// * `u` - Fractional grid column.
+    /// * `v` - Fractional grid row.
+    ///
+    /// # Returns
+    ///
+    /// * Multiplier in `0.0..=1.0` (`0.0` beyond the cutoff or in shadow).
+    #[inline]
+    fn unit_light_at(&self, u: f32, v: f32) -> f32 {
         let (du, dv) = (u - self.input.u, v - self.input.v);
         let r2 = du * du + dv * dv;
         if r2 >= CUTOFF_R2 {
@@ -241,7 +279,74 @@ impl LitSource {
         if m <= 0.0 {
             return 0.0;
         }
-        self.input.strength * m * edge_taper(r2) * falloff(r2)
+        m * edge_taper(r2) * falloff(r2)
+    }
+
+    /// Adds this source's light to a run of consecutive lightmap texels.
+    ///
+    /// Element `k` of `out` is the ground point `(qu + k, qv + k) / 4`, i.e.
+    /// one screen row of the floor lightmap starting at `(qu, qv) / 4`. The
+    /// result is bit-identical to adding [`LitSource::light_at`] at every
+    /// point, but a source with a precomputed pattern adds a contiguous slice
+    /// of it instead of evaluating each point.
+    ///
+    /// # Arguments
+    ///
+    /// * `qu` - Grid column of the first point, in quarter tiles.
+    /// * `qv` - Grid row of the first point, in quarter tiles.
+    /// * `out` - Per-texel light accumulators to add to.
+    pub(in crate::scenes::game) fn add_row(&self, qu: i32, qv: i32, out: &mut [f32]) {
+        let (ku, kv) = (qu - 4 * self.input.tile_x, qv - 4 * self.input.tile_y);
+        let pattern = match &self.pattern {
+            // Texel rows always have even `ku + kv`; anything else is off
+            // the pattern's lattice.
+            Some(p) if (ku + kv) % 2 == 0 => p,
+            _ => {
+                for (k, acc) in (0..).zip(out.iter_mut()) {
+                    *acc += self.light_at((qu + k) as f32 * 0.25, (qv + k) as f32 * 0.25);
+                }
+                return;
+            }
+        };
+        let (s0, t) = ((ku + kv) / 2, (ku - kv) / 2);
+        if t.abs() > PATTERN_HALF {
+            return;
+        }
+        let first = (-PATTERN_HALF - s0).max(0);
+        let last = (PATTERN_HALF - s0).min(out.len() as i32 - 1);
+        if first > last {
+            return;
+        }
+        let row = &pattern[(t + PATTERN_HALF) as usize * PATTERN_SIDE..][..PATTERN_SIDE];
+        let from = (s0 + first + PATTERN_HALF) as usize;
+        let n = (last - first + 1) as usize;
+        let strength = self.input.strength;
+        for (acc, &w) in out[first as usize..][..n]
+            .iter_mut()
+            .zip(&row[from..from + n])
+        {
+            *acc += strength * w;
+        }
+    }
+
+    /// Precomputes [`LitSource::pattern`] for a source on its tile centre.
+    ///
+    /// # Returns
+    ///
+    /// * The unit-strength pattern (see [`LitSource::pattern`]).
+    fn falloff_pattern(&self) -> Rc<[f32]> {
+        let (qx, qy) = (4 * self.input.tile_x, 4 * self.input.tile_y);
+        let mut pattern = vec![0.0f32; PATTERN_SIDE * PATTERN_SIDE];
+        for t in -PATTERN_HALF..=PATTERN_HALF {
+            for s in -PATTERN_HALF..=PATTERN_HALF {
+                // Same expressions as `add_row`'s direct path, so the lookup
+                // is bit-identical to evaluating the point.
+                let (u, v) = ((qx + s + t) as f32 * 0.25, (qy + s - t) as f32 * 0.25);
+                let idx = (s + PATTERN_HALF) as usize + (t + PATTERN_HALF) as usize * PATTERN_SIDE;
+                pattern[idx] = self.unit_light_at(u, v);
+            }
+        }
+        pattern.into()
     }
 }
 
@@ -262,6 +367,9 @@ pub(in crate::scenes::game) struct LightField {
     has_value: Vec<bool>,
     /// Sight/light-blocking tiles.
     blocked: Vec<bool>,
+    /// `blocked` as it was when the masks in `sources` were built; while it
+    /// is unchanged, a source on the same tile reuses its mask.
+    mask_blocked: Vec<bool>,
     /// This frame's sources with occlusion masks.
     sources: Vec<LitSource>,
     /// Per-tile `[ambient, r, g, b, min_brightness]` pre-multiplied by the
@@ -275,6 +383,10 @@ pub(in crate::scenes::game) struct LightField {
     vis_lattice: Vec<f32>,
     /// Scratch buffer for blurring `vis_lattice`.
     vis_scratch: Vec<f32>,
+    /// `visible` as it was when `vis_lattice` was built. The lattice only
+    /// depends on `visible`, which changes at most once per server tick, so
+    /// it is rebuilt only when this differs.
+    vis_built_from: Vec<bool>,
     /// World coordinate of grid tile `(0, 0)` at the last update.
     origin: Option<(i32, i32)>,
 }
@@ -306,6 +418,9 @@ impl LightField {
             self.weight = vec![0.0; total];
             self.vis_lattice = vec![0.0; VIS_W * VIS_H];
             self.vis_scratch = vec![0.0; VIS_W * VIS_H];
+            self.vis_built_from.clear();
+            self.mask_blocked.clear();
+            self.sources.clear();
             self.origin = None;
         }
         if self.lut.is_empty() {
@@ -356,7 +471,10 @@ impl LightField {
             self.visible[i] = vis;
         }
         self.fill_hidden();
-        self.build_visibility();
+        if self.vis_built_from != self.visible {
+            self.build_visibility();
+            self.vis_built_from.clone_from(&self.visible);
+        }
         for i in 0..total {
             let w = if self.has_value[i] { 1.0 } else { 0.0 };
             let [r, g, b] = self.tint[i];
@@ -370,10 +488,39 @@ impl LightField {
             self.weight[i] = w;
         }
 
-        self.sources.clear();
+        // A mask depends only on `blocked` and the source's tile, both of
+        // which change at most once per server tick, so carry masks (and the
+        // falloff patterns built from them) over between frames instead of
+        // re-running the flood for every source.
+        let reuse = self.mask_blocked == self.blocked;
+        let previous = std::mem::take(&mut self.sources);
+        self.sources.reserve(sources.len());
         for &input in sources {
-            let mask = self.occlusion_mask(input.tile_x, input.tile_y);
-            self.sources.push(LitSource { input, mask });
+            let cached = reuse
+                .then(|| {
+                    previous
+                        .iter()
+                        .find(|s| s.input.tile_x == input.tile_x && s.input.tile_y == input.tile_y)
+                })
+                .flatten();
+            let mask = cached.map_or_else(
+                || self.occlusion_mask(input.tile_x, input.tile_y).into(),
+                |s| Rc::clone(&s.mask),
+            );
+            let mut lit = LitSource {
+                input,
+                mask,
+                pattern: None,
+            };
+            let centred = input.u == input.tile_x as f32 && input.v == input.tile_y as f32;
+            if centred {
+                let shared = cached.and_then(|s| s.pattern.as_ref()).map(Rc::clone);
+                lit.pattern = Some(shared.unwrap_or_else(|| lit.falloff_pattern()));
+            }
+            self.sources.push(lit);
+        }
+        if !reuse {
+            self.mask_blocked.clone_from(&self.blocked);
         }
     }
 
@@ -968,6 +1115,105 @@ mod tests {
         assert!(f.visibility(39.0, 20.0) > 0.0 && f.visibility(39.0, 20.0) < 1.0);
         // Visibility only affects the floor lightmap, not sprite shading.
         assert_eq!(f.sample(39.0, 20.0), f.sample(30.0, 20.0));
+    }
+
+    #[test]
+    fn occlusion_masks_are_reused_until_walls_change() {
+        let mut map = dark_map();
+        let mut f = LightField::default();
+        let mut src = source_at(40, 40, 60.0);
+        f.update(&map, &[src], 0.0);
+        let first = Rc::clone(&f.sources()[0].mask);
+
+        // Same tile, new sub-tile position and flicker: the mask is shared.
+        src.u = 40.3;
+        src.strength = 55.0;
+        f.update(&map, &[src, source_at(45, 40, 30.0)], 0.0);
+        assert!(Rc::ptr_eq(&first, &f.sources()[0].mask));
+        assert_eq!(f.sources()[0].position(), (40.3, 40.0));
+
+        // A new wall invalidates every mask and its shadow shows up.
+        for y in 30..=50 {
+            let i = GameMap::tile_index(43, y).unwrap();
+            map.tile_at_index_mut(i).unwrap().flags2 = MF_SIGHTBLOCK;
+        }
+        f.update(&map, &[source_at(40, 40, 60.0)], 0.0);
+        assert!(!Rc::ptr_eq(&first, &f.sources()[0].mask));
+        assert_eq!(f.light(45.0, 40.0), 0.0);
+    }
+
+    #[test]
+    fn visibility_lattice_follows_newly_hidden_tiles() {
+        let mut map = dark_map();
+        let mut f = LightField::default();
+        f.update(&map, &[], 0.0);
+        f.update(&map, &[], 0.0);
+        assert_eq!(f.visibility(50.0, 20.0), 1.0);
+        for y in 0..TILEY {
+            for x in 40..TILEX {
+                let i = GameMap::tile_index(x, y).unwrap();
+                map.tile_at_index_mut(i).unwrap().flags = INVIS;
+            }
+        }
+        f.update(&map, &[], 0.0);
+        assert_eq!(f.visibility(50.0, 20.0), 0.0);
+        assert_eq!(f.visibility(30.0, 20.0), 1.0);
+    }
+
+    #[test]
+    fn falloff_pattern_rows_match_direct_evaluation() {
+        let mut map = dark_map();
+        for y in 30..=50 {
+            let i = GameMap::tile_index(43, y).unwrap();
+            map.tile_at_index_mut(i).unwrap().flags2 = MF_SIGHTBLOCK;
+        }
+        let mut walking = source_at(30, 40, 40.0);
+        walking.u = 30.37;
+        let mut f = LightField::default();
+        f.update(&map, &[source_at(40, 40, 57.3), walking], 0.0);
+        let (lit, moving) = (&f.sources()[0], &f.sources()[1]);
+        assert!(lit.pattern.is_some() && moving.pattern.is_none());
+
+        // `add_row` must equal summing `light_at` along the row, for rows on
+        // and off the pattern's lattice (odd `qu + qv`) and for rows that
+        // start before, inside or after the light's reach.
+        let row = |src: &LitSource, qu: i32, qv: i32, len: usize| {
+            let mut out = vec![0.5f32; len];
+            src.add_row(qu, qv, &mut out);
+            out
+        };
+        let direct = |src: &LitSource, qu: i32, qv: i32, len: usize| {
+            (0..len as i32)
+                .map(|k| 0.5 + src.light_at((qu + k) as f32 * 0.25, (qv + k) as f32 * 0.25))
+                .collect::<Vec<f32>>()
+        };
+        let reach = 4 * (LIGHT_RADIUS + 2);
+        for src in [lit, moving] {
+            let (cu, cv) = (4 * src.input.tile_x, 4 * src.input.tile_y);
+            for dt in -reach..=reach {
+                for start in [-2 * reach, -reach / 2, 0, 7, reach] {
+                    for len in [1, 13, 2 * reach as usize + 5] {
+                        let (qu, qv) = (cu + start + dt, cv + start - dt);
+                        assert_eq!(
+                            row(src, qu, qv, len),
+                            direct(src, qu, qv, len),
+                            "start ({qu}, {qv}) len {len}"
+                        );
+                        assert_eq!(row(src, qu + 1, qv, len), direct(src, qu + 1, qv, len));
+                    }
+                }
+            }
+        }
+        // The wall's shadow is baked into the pattern.
+        assert_eq!(row(lit, 4 * 45, 4 * 40, 1), vec![0.5]);
+        assert!(row(lit, 4 * 37, 4 * 40, 1)[0] > 0.5);
+
+        // Flicker changes the strength, not the shared pattern.
+        let first = Rc::clone(lit.pattern.as_ref().unwrap());
+        f.update(&map, &[source_at(40, 40, 61.0)], 0.0);
+        let lit = &f.sources()[0];
+        assert!(Rc::ptr_eq(&first, lit.pattern.as_ref().unwrap()));
+        assert_eq!(row(lit, 4 * 41, 4 * 40, 3), direct(lit, 4 * 41, 4 * 40, 3));
     }
 
     #[test]
