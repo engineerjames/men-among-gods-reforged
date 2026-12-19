@@ -36,6 +36,9 @@ pub struct GraphicsCache<'tc> {
     index_to_filename: HashMap<usize, String>,
     /// Streaming texture used for minimap rendering (128x128 RGBA).
     pub minimap_texture: Option<Texture<'tc>>,
+    /// Streaming texture for the smooth-lighting floor lightmap (see
+    /// [`GraphicsCache::lightmap_texture`]).
+    lightmap_texture: Option<Texture<'tc>>,
     /// Next synthetic sprite ID for textures loaded from the filesystem.
     next_custom_id: usize,
 }
@@ -99,6 +102,7 @@ impl<'tc> GraphicsCache<'tc> {
             archive,
             index_to_filename,
             minimap_texture: None,
+            lightmap_texture: None,
             next_custom_id: 100_000,
         }
     }
@@ -148,6 +152,43 @@ impl<'tc> GraphicsCache<'tc> {
                 }
             }
         }
+    }
+
+    /// Returns the floor lightmap streaming texture, (re)creating it when it
+    /// does not exist yet or has a different size.
+    ///
+    /// The texture is ABGR8888 (`[r, g, b, a]` bytes in memory), multiplies
+    /// whatever it is drawn over (`BlendMode::Mod`) and is linearly filtered so
+    /// the light is interpolated smoothly between texels when it is stretched.
+    ///
+    /// # Arguments
+    /// * `width` - Width in texels.
+    /// * `height` - Height in texels.
+    ///
+    /// # Returns
+    /// * The texture, or the SDL error if it cannot be created.
+    pub fn lightmap_texture(
+        &mut self,
+        width: u32,
+        height: u32,
+    ) -> Result<&mut Texture<'tc>, String> {
+        let size_ok = self.lightmap_texture.as_ref().is_some_and(|t| {
+            let q = t.query();
+            q.width == width && q.height == height
+        });
+        if !size_ok {
+            let mut tex = self
+                .creator
+                .create_texture_streaming(Some(PixelFormatEnum::ABGR8888), width, height)
+                .map_err(|e| e.to_string())?;
+            tex.set_blend_mode(sdl2::render::BlendMode::Mod);
+            tex.set_scale_mode(sdl2::render::ScaleMode::Linear);
+            self.lightmap_texture = Some(tex);
+        }
+        Ok(self
+            .lightmap_texture
+            .as_mut()
+            .expect("lightmap texture was just created"))
     }
 
     /// Returns a mutable reference to the GPU texture for the given sprite ID.

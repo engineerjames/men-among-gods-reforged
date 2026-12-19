@@ -1277,8 +1277,7 @@ impl CharacterCreationForm {
         let previous_clip = ctx.canvas.clip_rect();
         ctx.canvas.set_clip_rect(view);
         let line_h = font_cache::BITMAP_GLYPH_H as i32;
-        let text_center_x =
-            text_box.x + (text_box.width as i32 - INFO_SCROLLBAR_W as i32 - 3) / 2;
+        let text_center_x = text_box.x + (text_box.width as i32 - INFO_SCROLLBAR_W as i32 - 3) / 2;
         for (i, line) in self.more_info_lines().iter().enumerate() {
             let y = view.y() + i as i32 * line_h - self.info_scroll;
             if y + line_h < view.y() || y > view.bottom() {
@@ -1492,10 +1491,18 @@ mod tests {
         assert_eq!(lines[0].text, "Abilities");
         assert_eq!(lines[1].text, "- Blast: a very long");
         assert!(lines[2].text.starts_with("  "));
-        assert!(lines[1..].iter().take_while(|l| !l.text.is_empty()).all(|l| {
-            l.kind == InfoLineKind::Ability && font_cache::text_width(&l.text) <= width
-        }));
-        let path = lines.iter().position(|l| l.kind == InfoLineKind::Path).unwrap();
+        assert!(
+            lines[1..]
+                .iter()
+                .take_while(|l| !l.text.is_empty())
+                .all(|l| {
+                    l.kind == InfoLineKind::Ability && font_cache::text_width(&l.text) <= width
+                })
+        );
+        let path = lines
+            .iter()
+            .position(|l| l.kind == InfoLineKind::Path)
+            .unwrap();
         assert!(lines[path - 1].text.is_empty());
         assert_eq!(lines[path].text, "Path");
         assert_eq!(lines.last().unwrap().kind, InfoLineKind::Body);
