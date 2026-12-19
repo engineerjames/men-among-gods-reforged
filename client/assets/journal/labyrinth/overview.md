@@ -1,17 +1,18 @@
 **Labyrinth Overview**
 
-The labyrinth is a single shared teleport sequence. Completing a gorge unlocks
-the next; all gorges at or below your current progress are considered done.
+The Labyrinths are a gauntlet laid down by the gods themselves - a series of trials meant to measure the wits, strength, and resolve of any adventurer who seeks a greater power. Each Labyrinth holds its own lesson, and none may be skipped. Only by completing one does the way to the next open.
+
+A Magic Portal will carry you to the next Labyrinth you have yet to complete. The tenth and final trial belongs to the Gatekeeper, keeper of the path to the Seyan Du'.
 
 ```completion_checklist:labyrinth_overview
-1: Gorge 1
-2: Gorge 2
-3: Gorge 3
-4: Gorge 4
-5: Gorge 5
-6: Gorge 6
-7: Gorge 7
-8: Gorge 8
-9: Gorge 9
-10: Gorge 10
+1: Labyrinth I
+2: Labyrinth II
+3: Labyrinth III
+4: Labyrinth IV
+5: Labyrinth V
+6: Labyrinth VI
+7: Labyrinth VII
+8: Labyrinth VIII
+9: Labyrinth IX
+10: Labyrinth X
 ```
