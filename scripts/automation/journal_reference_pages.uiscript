@@ -1,0 +1,88 @@
+# journal_reference_pages.uiscript — UI test for the Journal reference pages.
+#
+# Registers a fresh account, creates a character, enters the world, opens the
+# Journal (J), and screenshots the Weapons, Ability Stats, and Commands pages,
+# scrolling each to check the tables lay out and scroll correctly. Inspect the
+# screenshots: every category should fit in the left nav, the Weapons tables
+# should show a Weapon Skill column, and no table text should overflow.
+#
+# Run (screens land in perf-runs/client-*/screens):
+#   ./scripts/perf_client.sh --script scripts/automation/journal_reference_pages.uiscript --no-sample
+# Add --skip-stack --skip-server if KeyDB/API and a game server are already up.
+#
+# The Journal panel exposes no automation targets, so nav rows are clicked by
+# logical coordinates: the panel is centered at (220, 90), category rows start
+# at y=116 and are 18px tall (row center = 125 + 18 * index). Update the y
+# values below if categories are reordered in client/src/journal/catalog.rs.
+#
+# Variables (provided by perf_client.sh): MAG_AUTO_USERNAME, MAG_AUTO_PASSWORD,
+# MAG_AUTO_EMAIL, MAG_AUTO_CHARACTER, MAG_AUTO_RUN_DIR.
+
+wait_scene login 30
+wait 1
+
+# --- Register + log in --------------------------------------------------------
+click @login.new_account
+wait_scene new_account
+click @new_account.email
+type ${MAG_AUTO_EMAIL}
+click @new_account.username
+type ${MAG_AUTO_USERNAME}
+click @new_account.password
+type ${MAG_AUTO_PASSWORD}
+click @new_account.confirm_password
+type ${MAG_AUTO_PASSWORD}
+click @new_account.create
+wait_scene login 90
+click @login.username
+type ${MAG_AUTO_USERNAME}
+click @login.password
+type ${MAG_AUTO_PASSWORD}
+click @login.login
+wait_scene char_select 90
+wait 2
+
+# --- Create a character and enter the world -----------------------------------
+click @char_select.create
+wait_scene char_create
+click @char_create.name
+type ${MAG_AUTO_CHARACTER}
+click @char_create.create
+wait_scene char_select 90
+wait 3
+click @char_select.play
+wait_scene game 90
+wait 5
+
+# --- Journal reference pages --------------------------------------------------
+key j
+wait 0.5
+screenshot ${MAG_AUTO_RUN_DIR}/screens/01-journal-open.png
+
+# Weapons (category index 9).
+click 290 287
+wait 0.5
+screenshot ${MAG_AUTO_RUN_DIR}/screens/02-weapons.png
+wheel -100 650 300
+wait 0.5
+screenshot ${MAG_AUTO_RUN_DIR}/screens/03-weapons-bottom.png
+
+# Ability Stats (category index 12).
+click 290 341
+wait 0.5
+screenshot ${MAG_AUTO_RUN_DIR}/screens/04-ability-stats.png
+wheel -100 650 300
+wait 0.5
+screenshot ${MAG_AUTO_RUN_DIR}/screens/05-ability-stats-bottom.png
+
+# Commands (category index 14).
+click 290 377
+wait 0.5
+screenshot ${MAG_AUTO_RUN_DIR}/screens/06-commands.png
+wheel -10 650 300
+wait 0.5
+screenshot ${MAG_AUTO_RUN_DIR}/screens/07-commands-scrolled.png
+wheel -100 650 300
+wait 0.5
+screenshot ${MAG_AUTO_RUN_DIR}/screens/08-commands-bottom.png
+quit

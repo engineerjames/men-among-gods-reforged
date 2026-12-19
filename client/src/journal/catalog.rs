@@ -138,8 +138,18 @@ pub static JOURNAL_CATALOG: &[JournalCategory] = &[
         subcategories: &[],
     },
     JournalCategory {
+        label: "Ability Stats",
+        content_file: Some("ability_stats.md"),
+        subcategories: &[],
+    },
+    JournalCategory {
         label: "Classes",
         content_file: Some("classes.md"),
+        subcategories: &[],
+    },
+    JournalCategory {
+        label: "Commands",
+        content_file: Some("commands.md"),
         subcategories: &[],
     },
 ];
@@ -185,6 +195,31 @@ mod tests {
             );
         }
         assert_eq!(labels.last(), Some(&"The Gatekeeper"));
+    }
+
+    /// Every named skill must have an Ability Stats row whose stats match the
+    /// three attributes that actually govern it, so new skills or rebalanced
+    /// stat triples can't silently drift from the journal.
+    #[test]
+    fn ability_stats_page_covers_every_skill() {
+        const ABBREV: [&str; 5] = ["Brave", "Will", "Int", "Agi", "Str"];
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("assets/journal/ability_stats.md");
+        let page = std::fs::read_to_string(path).expect("ability_stats.md should exist");
+        for n in 0..mag_core::skills::MAX_SKILLS {
+            let name = mag_core::skills::get_skill_name(n);
+            if name.is_empty() {
+                continue;
+            }
+            let mut attribs = mag_core::skills::get_skill_attribs(n);
+            attribs.sort_unstable();
+            let stats = attribs.map(|a| ABBREV[a]).join(" + ");
+            let row = format!("| {name} | {stats} |");
+            assert!(
+                page.lines().any(|l| l.trim() == row),
+                "ability_stats.md is missing or wrong for {name:?}: expected {row:?}"
+            );
+        }
     }
 
     #[test]
