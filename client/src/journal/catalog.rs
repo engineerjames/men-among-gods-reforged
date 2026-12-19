@@ -165,15 +165,26 @@ mod tests {
     }
 
     #[test]
-    fn labyrinth_has_overview_plus_four_lab_subcategories() {
+    fn labyrinth_has_a_page_for_every_lab_and_the_gatekeeper() {
         let labyrinth = JOURNAL_CATALOG
             .iter()
             .find(|c| c.label == "Labyrinth")
             .expect("Labyrinth category should exist");
-        assert_eq!(labyrinth.subcategories.len(), 5);
-        assert_eq!(labyrinth.subcategories[0].label, "Overview");
-        assert_eq!(labyrinth.subcategories[3].label, "Lab Three: Wizards");
-        assert_eq!(labyrinth.subcategories[4].label, "Lab Four");
+        let labels: Vec<&str> = labyrinth.subcategories.iter().map(|s| s.label).collect();
+        let numerals = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX"];
+
+        assert_eq!(labels.len(), numerals.len() + 2, "labels: {labels:?}");
+        assert_eq!(labels[0], "Overview");
+        for (i, numeral) in numerals.iter().enumerate() {
+            let prefix = format!("Lab {numeral}: ");
+            assert!(
+                labels[i + 1].starts_with(&prefix),
+                "expected {prefix:?} at position {}, found {:?}",
+                i + 1,
+                labels[i + 1]
+            );
+        }
+        assert_eq!(labels.last(), Some(&"The Gatekeeper"));
     }
 
     #[test]
