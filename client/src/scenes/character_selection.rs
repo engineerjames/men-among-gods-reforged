@@ -13,9 +13,12 @@ use crate::{
     ui::{
         self, RenderContext,
         controller_nav::ControllerNavState,
-        forms::character_selection_form::{CharacterSelectionForm, CharacterSelectionFormAction},
-        forms::delete_character_dialog::{DeleteCharacterDialog, DeleteCharacterDialogAction},
-        widget::{KeyModifiers, Widget},
+        forms::{
+            character_selection_form::{CharacterSelectionForm, CharacterSelectionFormAction},
+            delete_character_dialog::{DeleteCharacterDialog, DeleteCharacterDialogAction},
+        },
+        keymodifiers::KeyModifiers,
+        widget::Widget,
         widgets::scrollable_list::ListItem,
     },
 };

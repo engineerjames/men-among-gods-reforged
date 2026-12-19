@@ -331,7 +331,7 @@ impl Widget for CertDialog {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::widget::{KeyModifiers, MouseButton};
+    use crate::ui::{keymodifiers::KeyModifiers, widget::MouseButton};
 
     fn make_dialog() -> CertDialog {
         CertDialog::new("example.com", "AA:BB:CC:DD:EE:FF", "11:22:33:44:55:66")

@@ -434,7 +434,7 @@ impl Widget for DeleteCharacterDialog {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::widget::KeyModifiers;
+    use crate::ui::KeyModifiers;
 
     fn make_dialog() -> DeleteCharacterDialog {
         DeleteCharacterDialog::new()

@@ -619,7 +619,7 @@ impl Widget for EnterResetCodeForm {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::widget::KeyModifiers;
+    use crate::ui::KeyModifiers;
 
     fn make_form() -> EnterResetCodeForm {
         EnterResetCodeForm::new()

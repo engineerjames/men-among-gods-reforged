@@ -871,7 +871,7 @@ impl Widget for CharacterCreationForm {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::widget::KeyModifiers;
+    use crate::ui::KeyModifiers;
 
     fn make_form() -> CharacterCreationForm {
         CharacterCreationForm::new()

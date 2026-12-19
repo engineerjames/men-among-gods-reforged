@@ -194,7 +194,8 @@ impl Widget for ModeButton {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::widget::{KeyModifiers, MouseButton};
+    use crate::ui::KeyModifiers;
+    use crate::ui::widget::MouseButton;
 
     #[test]
     fn defaults_to_normal_mode() {

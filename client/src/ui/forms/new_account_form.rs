@@ -669,7 +669,7 @@ impl Widget for NewAccountForm {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::widget::KeyModifiers;
+    use crate::ui::KeyModifiers;
 
     fn make_form() -> NewAccountForm {
         NewAccountForm::new()

@@ -50,6 +50,8 @@ use mag_core::{
     types::api::{MAX_SYSTEM_INFO_BYTES, NetworkTestSummary},
 };
 
+use crate::ui::keybindings::{KeyBindings, KeybindAction};
+use crate::ui::keymodifiers::KeyModifiers;
 use crate::{
     account_api, cert_trust,
     constants::{TARGET_HEIGHT_INT, TARGET_WIDTH_INT},
@@ -89,7 +91,7 @@ use crate::{
         visuals::rank_sigil::RankSigil,
         visuals::spell_effect_icons::SpellEffectIcons,
         visuals::vitality_bars::VitalityChevrons,
-        widget::{Bounds, GameAction, KeyBindings, KeyModifiers, UiEvent, Widget, WidgetAction},
+        widget::{Bounds, UiEvent, Widget, WidgetAction},
         widgets::on_screen_keyboard::OnScreenKeyboard,
     },
 };
@@ -2588,11 +2590,11 @@ impl Scene for GameScene {
                     .action_for_key(*kc, mods)
             {
                 match action {
-                    GameAction::ToggleSkills => self.skills_panel.toggle(),
-                    GameAction::ToggleInventory => self.inventory_panel.toggle(),
-                    GameAction::ToggleMinimap => self.minimap_widget.toggle(),
-                    GameAction::ToggleJournal => self.journal_panel.toggle(),
-                    GameAction::ToggleTalents => self.talent_panel.toggle(),
+                    KeybindAction::ToggleSkills => self.skills_panel.toggle(),
+                    KeybindAction::ToggleInventory => self.inventory_panel.toggle(),
+                    KeybindAction::ToggleMinimap => self.minimap_widget.toggle(),
+                    KeybindAction::ToggleJournal => self.journal_panel.toggle(),
+                    KeybindAction::ToggleTalents => self.talent_panel.toggle(),
                 }
                 return None;
             }

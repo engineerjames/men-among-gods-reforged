@@ -25,6 +25,7 @@
 
 use std::time::{Duration, Instant};
 
+use client::ui::keymodifiers::KeyModifiers;
 use sdl2::gfx::framerate::FPSManager;
 use sdl2::image::InitFlag;
 use sdl2::keyboard::Keycode;
@@ -496,7 +497,7 @@ fn main() -> Result<(), String> {
             }
 
             // Convert to UiEvent and dispatch to all widgets.
-            let modifiers = client::ui::widget::KeyModifiers {
+            let modifiers = KeyModifiers {
                 ctrl: ctrl_held,
                 shift: shift_held,
                 alt: alt_held,
