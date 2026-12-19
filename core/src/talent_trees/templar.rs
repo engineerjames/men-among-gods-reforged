@@ -27,7 +27,7 @@ const FIRST_SERGEANT_MEDITATE: TalentRef = TalentRef {
     layer: 4,
     mask: 0b0000_0001,
 };
-const DIVINE_BLESSING: TalentRef = TalentRef {
+const SUNS_BLESSING: TalentRef = TalentRef {
     layer: 5,
     mask: 0b0000_0001,
 };
@@ -51,7 +51,7 @@ const BRIGADIER_GENERAL_VITALITY: TalentRef = TalentRef {
     layer: 8,
     mask: 0b0000_0001,
 };
-const HOLY_FURY: TalentRef = TalentRef {
+const THUNDEROUS_FURY: TalentRef = TalentRef {
     layer: 9,
     mask: 0b0000_0001,
 };
@@ -149,9 +149,7 @@ const MEDITATIVE_DISCIPLINE: TalentNode = TalentNode {
     prereqs: &[STAFF_SERGEANT_STRENGTH],
     effect: TalentEffect::GrantSkill {
         skill: Skill::Meditate,
-        profile: TalentSkillProfile::DEFAULT_NON_MERC
-            .with_base(5)
-            .with_max(60),
+        profile: TalentSkillProfile::TEMPLAR_MEDITATE,
     },
 };
 
@@ -160,7 +158,7 @@ const VITALITY_BOOST_I: TalentNode = TalentNode {
     name: "Vitality Boost I",
     description: "Increase maximum HP by 100 and endurance by 50.",
     cost: 1,
-    prereqs: &[DIVINE_BLESSING],
+    prereqs: &[SUNS_BLESSING],
     effect: TalentEffect::HpManaEndFlat {
         hp: 100,
         mana: 0,
@@ -186,7 +184,7 @@ const AGILITY_BOOST_I: TalentNode = TalentNode {
     name: "Agility Boost I",
     description: "Increase Agility by 5%.",
     cost: 1,
-    prereqs: &[HOLY_FURY],
+    prereqs: &[THUNDEROUS_FURY],
     effect: TalentEffect::AttributesPercent {
         attrs: &[Attribute::Agility],
         percents: &[5],
@@ -234,7 +232,7 @@ pub static TEMPLAR_TREE: TalentTree = TalentTree {
             prereqs: &[],
             effect: TalentEffect::GrantSkill {
                 skill: Skill::RainsOfRenewal,
-                profile: TalentSkillProfile::DEFAULT_NON_MERC,
+                profile: TalentSkillProfile::RAINS_OF_RENEWAL,
             },
         },
         TalentNode {
@@ -245,7 +243,7 @@ pub static TEMPLAR_TREE: TalentTree = TalentTree {
             prereqs: &[],
             effect: TalentEffect::GrantSkill {
                 skill: Skill::Gash,
-                profile: TalentSkillProfile::DEFAULT_NON_MERC,
+                profile: TalentSkillProfile::GASH,
             },
         },
         STRENGTH_BOOST_I,
@@ -255,14 +253,14 @@ pub static TEMPLAR_TREE: TalentTree = TalentTree {
         MEDITATIVE_DISCIPLINE,
         MEDITATIVE_DISCIPLINE.at(FIRST_SERGEANT_MEDITATE_R, &[STAFF_SERGEANT_STRENGTH_R]),
         TalentNode {
-            slot: DIVINE_BLESSING,
+            slot: SUNS_BLESSING,
             name: "Sun's Blessing",
             description: "Learn Sun's Blessing, a self-buff that raises every attribute plus your armor and weapon value.",
             cost: 1,
             prereqs: &[FIRST_SERGEANT_MEDITATE],
             effect: TalentEffect::GrantSkill {
                 skill: Skill::SunsBlessing,
-                profile: TalentSkillProfile::DEFAULT_NON_MERC,
+                profile: TalentSkillProfile::SUNS_BLESSING,
             },
         },
         TalentNode {
@@ -273,7 +271,7 @@ pub static TEMPLAR_TREE: TalentTree = TalentTree {
             prereqs: &[FIRST_SERGEANT_MEDITATE_R],
             effect: TalentEffect::GrantSkill {
                 skill: Skill::SeeingRed,
-                profile: TalentSkillProfile::DEFAULT_NON_MERC,
+                profile: TalentSkillProfile::SEEING_RED,
             },
         },
         VITALITY_BOOST_I,
@@ -307,7 +305,7 @@ pub static TEMPLAR_TREE: TalentTree = TalentTree {
         VITALITY_BOOST_II,
         VITALITY_BOOST_II.at(BRIGADIER_GENERAL_VITALITY_R, &[JUDGMENT_STRIKES]),
         TalentNode {
-            slot: HOLY_FURY,
+            slot: THUNDEROUS_FURY,
             name: "Holy Fury",
             description: "Replaces Warcry with Thunderous Fury, which stuns and damages every nearby enemy.",
             cost: 1,
@@ -315,7 +313,7 @@ pub static TEMPLAR_TREE: TalentTree = TalentTree {
             effect: TalentEffect::ReplaceSkill {
                 from: Skill::Warcry,
                 to: Skill::ThunderousFury,
-                profile: TalentSkillProfile::DEFAULT_NON_MERC,
+                profile: TalentSkillProfile::THUNDEROUS_FURY,
             },
         },
         TalentNode {
@@ -327,7 +325,7 @@ pub static TEMPLAR_TREE: TalentTree = TalentTree {
             effect: TalentEffect::ReplaceSkill {
                 from: Skill::Warcry,
                 to: Skill::InnerStrength,
-                profile: TalentSkillProfile::DEFAULT_NON_MERC,
+                profile: TalentSkillProfile::INNER_STRENGTH,
             },
         },
         AGILITY_BOOST_I,

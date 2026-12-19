@@ -391,6 +391,10 @@ impl PlayerState {
     }
 
     fn push_log_message(&mut self, text: String, font: u8) {
+        // Scripted UI tests assert on server replies; never echo chat outside automation.
+        if std::env::var_os(crate::automation::SCRIPT_ENV_VAR).is_some() {
+            log::info!("AUTOMATION_CHAT {}", text);
+        }
         let msg = LogMessage {
             message: text,
             color: Self::log_color_from_font(font),
