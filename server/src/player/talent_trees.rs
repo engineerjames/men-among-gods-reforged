@@ -1311,11 +1311,11 @@ mod tests {
             );
             assert_eq!(
                 gs.characters[cn].skill[SK_CONTAGION][SkillIndex::MaxValue as usize],
-                TalentSkillProfile::DEFAULT_MERC.max_value
+                TalentSkillProfile::CONTAGION.max_value
             );
             assert_eq!(
                 gs.characters[cn].skill[SK_CONTAGION][SkillIndex::RaiseDifficulty as usize],
-                TalentSkillProfile::DEFAULT_MERC.raise_difficulty
+                TalentSkillProfile::CONTAGION.raise_difficulty
             );
         });
     }
@@ -1409,11 +1409,11 @@ mod tests {
             );
             assert_eq!(
                 gs.characters[cn].skill[SK_LAVA_BLAST][SkillIndex::MaxValue as usize],
-                TalentSkillProfile::DEFAULT_NON_MERC.max_value
+                TalentSkillProfile::LAVA_BLAST.max_value
             );
             assert_eq!(
                 gs.characters[cn].skill[SK_LAVA_BLAST][SkillIndex::RaiseDifficulty as usize],
-                TalentSkillProfile::DEFAULT_NON_MERC.raise_difficulty
+                TalentSkillProfile::LAVA_BLAST.raise_difficulty
             );
         });
     }
@@ -1432,11 +1432,11 @@ mod tests {
             );
             assert_eq!(
                 gs.characters[cn].skill[SK_LAVA_BLAST][SkillIndex::MaxValue as usize],
-                TalentSkillProfile::DEFAULT_NON_MERC.max_value
+                TalentSkillProfile::LAVA_BLAST.max_value
             );
             assert_eq!(
                 gs.characters[cn].skill[SK_LAVA_BLAST][SkillIndex::RaiseDifficulty as usize],
-                TalentSkillProfile::DEFAULT_NON_MERC.raise_difficulty
+                TalentSkillProfile::LAVA_BLAST.raise_difficulty
             );
         });
     }
@@ -1449,7 +1449,7 @@ mod tests {
             gs.characters[cn].skill[SK_BLAST][SkillIndex::BaseValue as usize] = 4;
             // Deliberately unlike the Lava Blast node's profile.
             gs.characters[cn].skill[SK_BLAST][SkillIndex::MaxValue as usize] = 250;
-            gs.characters[cn].skill[SK_BLAST][SkillIndex::RaiseDifficulty as usize] = 9;
+            gs.characters[cn].skill[SK_BLAST][SkillIndex::RaiseDifficulty as usize] = 3;
 
             learn_talent(gs, cn, harakim_slot("Lava Blast")).unwrap();
 
@@ -1460,12 +1460,12 @@ mod tests {
             );
             assert_eq!(
                 gs.characters[cn].skill[SK_LAVA_BLAST][SkillIndex::MaxValue as usize],
-                TalentSkillProfile::DEFAULT_NON_MERC.max_value,
+                TalentSkillProfile::LAVA_BLAST.max_value,
                 "replacement max value must come from the node profile, not the source skill"
             );
             assert_eq!(
                 gs.characters[cn].skill[SK_LAVA_BLAST][SkillIndex::RaiseDifficulty as usize],
-                TalentSkillProfile::DEFAULT_NON_MERC.raise_difficulty,
+                TalentSkillProfile::LAVA_BLAST.raise_difficulty,
                 "replacement difficulty must come from the node profile, not the source skill"
             );
         });
@@ -1560,12 +1560,12 @@ mod tests {
             );
             assert_eq!(
                 gs.characters[cn].skill[SK_BLAST][SkillIndex::MaxValue as usize],
-                TalentSkillProfile::DEFAULT_NON_MERC.max_value,
+                TalentSkillProfile::LAVA_BLAST.max_value,
                 "without a template row the replacement's own tuning is reused"
             );
             assert_eq!(
                 gs.characters[cn].skill[SK_BLAST][SkillIndex::RaiseDifficulty as usize],
-                TalentSkillProfile::DEFAULT_NON_MERC.raise_difficulty
+                TalentSkillProfile::LAVA_BLAST.raise_difficulty
             );
             assert_eq!(
                 gs.characters[cn].skill[SK_LAVA_BLAST][SkillIndex::BaseValue as usize],
@@ -1584,7 +1584,7 @@ mod tests {
             }
             gs.characters[cn].skill[Skill::Stun as usize][SkillIndex::BaseValue as usize] = 12;
             gs.characters[cn].skill[Skill::Stun as usize][SkillIndex::MaxValue as usize] = 100;
-            gs.characters[cn].skill[Skill::Stun as usize][SkillIndex::RaiseDifficulty as usize] = 5;
+            gs.characters[cn].skill[Skill::Stun as usize][SkillIndex::RaiseDifficulty as usize] = 3;
 
             learn_talent(gs, cn, harakim_slot("Ice Stun")).unwrap();
 
@@ -1599,11 +1599,11 @@ mod tests {
             );
             assert_eq!(
                 gs.characters[cn].skill[SK_ICE_STUN][SkillIndex::MaxValue as usize],
-                TalentSkillProfile::DEFAULT_NON_MERC.max_value
+                TalentSkillProfile::ICE_STUN.max_value
             );
             assert_eq!(
                 gs.characters[cn].skill[SK_ICE_STUN][SkillIndex::RaiseDifficulty as usize],
-                TalentSkillProfile::DEFAULT_NON_MERC.raise_difficulty
+                TalentSkillProfile::ICE_STUN.raise_difficulty
             );
             assert!(core::talent_trees::harakim::has_ice_stun(
                 &gs.characters[cn].future1
