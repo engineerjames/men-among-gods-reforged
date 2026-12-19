@@ -92,63 +92,108 @@ const INFO_SCROLLBAR_W: u32 = 4;
 /// Pixels scrolled per mouse-wheel notch in the More Info text box.
 const INFO_SCROLL_STEP_PX: i32 = 3 * font_cache::BITMAP_GLYPH_H as i32;
 
-/// Placeholder body shared by the per-class More Info texts until real
-/// descriptions are written. Paragraphs are separated by blank lines.
-// TODO: replace with real class / ability descriptions, then delete this macro.
-macro_rules! more_info_placeholder {
+/// Shared "Seyan Du'" path description appended to every class's More Info
+/// text (see [`wrap_info_text`] for the markup).
+macro_rules! seyan_du_info {
     () => {
-        "Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut \
-labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco \
-laboris nisi ut aliquip ex ea commodo consequat. Duis aute irure dolor in reprehenderit in \
-voluptate velit esse cillum dolore eu fugiat nulla pariatur.
-
-Excepteur sint occaecat cupidatat non proident, sunt in culpa qui officia deserunt mollit anim \
-id est laborum. Sed ut perspiciatis unde omnis iste natus error sit voluptatem accusantium \
-doloremque laudantium, totam rem aperiam, eaque ipsa quae ab illo inventore veritatis et quasi \
-architecto beatae vitae dicta sunt explicabo.
-
-Nemo enim ipsam voluptatem quia voluptas sit aspernatur aut odit aut fugit, sed quia \
-consequuntur magni dolores eos qui ratione voluptatem sequi nesciunt. Neque porro quisquam est, \
-qui dolorem ipsum quia dolor sit amet, consectetur, adipisci velit, sed quia non numquam eius \
-modi tempora incidunt ut labore et dolore magnam aliquam quaerat voluptatem.
-
-Ut enim ad minima veniam, quis nostrum exercitationem ullam corporis suscipit laboriosam, nisi \
-ut aliquid ex ea commodi consequatur. Quis autem vel eum iure reprehenderit qui in ea voluptate \
-velit esse quam nihil molestiae consequatur, vel illum qui dolorem eum fugiat quo voluptas \
-nulla pariatur.
-
-At vero eos et accusamus et iusto odio dignissimos ducimus qui blanditiis praesentium \
-voluptatum deleniti atque corrupti quos dolores et quas molestias excepturi sint occaecati \
-cupiditate non provident, similique sunt in culpa qui officia deserunt mollitia animi, id est \
-laborum et dolorum fuga.
-
-Et harum quidem rerum facilis est et expedita distinctio. Nam libero tempore, cum soluta nobis \
-est eligendi optio cumque nihil impedit quo minus id quod maxime placeat facere possimus, omnis \
-voluptas assumenda est, omnis dolor repellendus.
-
-Temporibus autem quibusdam et aut officiis debitis aut rerum necessitatibus saepe eveniet ut et \
-voluptates repudiandae sint et molestiae non recusandae. Itaque earum rerum hic tenetur a \
-sapiente delectus, ut aut reiciendis voluptatibus maiores alias consequatur aut perferendis \
-doloribus asperiores repellat."
+        "# Seyan Du'\n\
+Anyone who has not made the ultimate commitment to their chosen path may choose the way of \
+the Seyan Du'. Tied to the elements and spirits in a way the Harakim can never quite \
+understand, they fight with the fluid grace of a Warrior and rage of a Forsworn, and are hardy \
+like the Faithful. They represent balance in all things, and are perhaps most unique in their \
+choice of weapon- each is gifted a sword, infused with the power of their mysterious demi-god \
+Ishtar."
     };
 }
 
 /// More Info panel text shown when Harakim is selected.
 const MORE_INFO_HARAKIM: &str = concat!(
-    "Harakim - TBD: detailed ability descriptions will go here.\n\n",
-    more_info_placeholder!()
+    "## Abilities\n",
+    "- Blast: A concussive wave of mental energy to damage enemies.\n",
+    "- Magic Shield: A secondary ward of protection, glancing away blows from even the \
+deadliest weapons.\n",
+    "\n",
+    "## Further Grows Into\n",
+    "\n",
+    "# Elemental Harakim\n",
+    "While only interested in the path of the elements and peace, all know a Warlord \
+Arch-Harakim is to be feared. The Harakim who ascend are able to raise their skills to levels \
+that are only spoken of in legend. The mountains tremble, and oceans call to the Elemental as \
+an arbiter of their strength.\n",
+    "- Elemental Anguish: Uses the elements to wreak havoc on enemies, changing magic based on \
+element.\n",
+    "\n",
+    "# Spiritwalker Harakim\n",
+    "The Spiritwalkers are not necromancers, though it is a common misconception. They allow \
+the perception of dark wizards; the truth could not be further- their harmonious alliance \
+with the earth results in the ability to draw on spirits, willing to help them in their \
+quests. The Spiritwalkers raise fallen Forsworn willing to do their bidding, a fact hidden \
+from the Arch-Templar Faithful and celebrated by Forsworn, who relish the chance at fighting \
+even beyond death.\n",
+    "- Kindred Spirit: Utilize the might of not one terrifying armored ghost, but two- \
+leveraging unique powers to destroy your enemies.\n",
+    "\n",
+    seyan_du_info!()
 );
 
 /// More Info panel text shown when Templar is selected.
 const MORE_INFO_TEMPLAR: &str = concat!(
-    "Templar - TBD: detailed ability descriptions will go here.\n\n",
-    more_info_placeholder!()
+    "## Abilities\n",
+    "- Weapon Skill: The Templar use a broad variety of weapons, this skill being the primary \
+driver for their abilities with a blade.\n",
+    "- Surround Hit: Strike at multiple enemies at once through practiced movement over the \
+years.\n",
+    "\n",
+    "## Further Grows Into\n",
+    "\n",
+    "# Faithful Arch-Templar\n",
+    "The Arch-Templar Faithful are descendants of the original mountain clans, who placed their \
+faith in the god of thunder and the sky- they don't look to the earth for their power but \
+life-giving rains and the lightning of Skua. They can survive even the most desperate of \
+situations.\n",
+    "- Rains of Renewal: Healing energies course through strained muscles, restoring health at \
+the cost of endurance.\n",
+    "\n",
+    "# Forsworn Arch-Templar\n",
+    "The Forsworn are simply that- those who reject and abandon the Skua. The clan swore an \
+oath of blood-soaked revenge against the Faithful and Skua after a betrayal. They refuse to \
+rely on faith or the elements, and instead channeled their efforts inward. Forsworn are \
+capable of pushing themselves beyond the abilities of mortal men, and in the frenzy of battle \
+are compared to demi-gods.\n",
+    "- Seeing Red: Unstoppable, you plow ahead doing additional damage to enemies, at the risk \
+of your own health.\n",
+    "\n",
+    seyan_du_info!()
 );
 
 /// More Info panel text shown when Mercenary is selected.
 const MORE_INFO_MERCENARY: &str = concat!(
-    "Mercenary - TBD: detailed ability descriptions will go here.\n\n",
-    more_info_placeholder!()
+    "## Abilities\n",
+    "- Curse: Weaken your enemies, lowering their capabilities in combat.\n",
+    "- Stun: Immobilizes a foe, rendering them harmless... for a time.\n",
+    "\n",
+    "## Further Grows Into\n",
+    "\n",
+    "# Sorcerer\n",
+    "Having more interest in raw power than study of the earth, sorcerers draw their magic \
+from pestilence, disease, and rot. They embrace magics they've learned as a mercenary, to \
+manipulate the blood of their enemies to drain them of their strength while restoring \
+themselves, and while not as versatile as Spiritwalkers or Elementals have an intense \
+strength in their own right.\n",
+    "- Parasite: Infests enemies with a magic parasite, siphoning health from victim to \
+caster.\n",
+    "\n",
+    "# Warrior\n",
+    "While not as furious as the Forsworn, pious as the Faithful, or mysterious as the Seyan \
+Du', the Warrior is a skilled fighter in their own right. Warriors align most strongly with a \
+Mercenary lifestyle, masters of twin blades that can leave an enemy bleeding dry before they \
+realize they've been wounded. However, only the most ignorant would assume a Warrior \
+incapable of taking up a spear and shield as well. Versatile and deadly, underestimating the \
+Warrior has sent many to an early grave.\n",
+    "- Gunpowder Flash: An improvised explosive slows your enemy, providing a window to speed \
+up your attack in the confusion.\n",
+    "\n",
+    seyan_du_info!()
 );
 
 /// Flavor text shown when Harakim is selected.
@@ -191,26 +236,100 @@ fn action_button_x(panel_x: i32, index: i32) -> i32 {
     panel_x + (PANEL_W as i32 - total_w) / 2 + index * (ACTION_BTN_W as i32 + BTN_GAP)
 }
 
-/// Word-wraps `text` to `max_width`, keeping blank lines between paragraphs.
+/// Visual role of one wrapped line in the More Info panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InfoLineKind {
+    /// Plain descriptive prose (also used for blank spacer lines).
+    Body,
+    /// Centered section heading, e.g. "Abilities".
+    Section,
+    /// Heading naming an advanced class path, e.g. "Elemental Harakim".
+    Path,
+    /// Bulleted ability description.
+    Ability,
+}
+
+impl InfoLineKind {
+    /// Text tint used when drawing a line of this kind.
+    ///
+    /// # Returns
+    ///
+    /// * The color the line is modulated with.
+    fn tint(self) -> Color {
+        match self {
+            InfoLineKind::Body => Color::RGBA(200, 200, 230, 255),
+            InfoLineKind::Section => Color::RGBA(235, 195, 95, 255),
+            InfoLineKind::Path => Color::RGBA(240, 150, 90, 255),
+            InfoLineKind::Ability => Color::RGBA(150, 215, 165, 255),
+        }
+    }
+}
+
+/// One wrapped, styled line of More Info text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct InfoLine {
+    /// Line text, already wrapped to the text box width.
+    text: String,
+    /// How the line is styled.
+    kind: InfoLineKind,
+}
+
+/// Bullet prefix for ability lines; continuation lines are indented to match.
+const INFO_BULLET: &str = "- ";
+
+/// Parses and word-wraps More Info markup into styled lines.
+///
+/// Each `\n`-separated source line is one paragraph. A `## ` prefix marks a
+/// section heading, `# ` a class path heading, and `- ` an ability bullet
+/// (wrapped with a hanging indent). Empty lines become blank spacer lines;
+/// anything else is body text.
 ///
 /// # Arguments
 ///
-/// * `text` - Newline-separated text; empty lines become blank lines.
+/// * `text` - Newline-separated More Info markup.
 /// * `max_width` - Maximum pixel width of a line.
 ///
 /// # Returns
 ///
-/// * The wrapped lines, top to bottom.
-fn wrap_paragraphs(text: &str, max_width: u32) -> Vec<String> {
-    text.split('\n')
-        .flat_map(|para| {
-            if para.is_empty() {
-                vec![String::new()]
-            } else {
-                font_cache::wrap_lines_bitmap(para, max_width)
+/// * The wrapped, styled lines, top to bottom.
+fn wrap_info_text(text: &str, max_width: u32) -> Vec<InfoLine> {
+    let mut lines = Vec::new();
+    for para in text.split('\n') {
+        let (kind, body) = if let Some(rest) = para.strip_prefix("## ") {
+            (InfoLineKind::Section, rest)
+        } else if let Some(rest) = para.strip_prefix("# ") {
+            (InfoLineKind::Path, rest)
+        } else if let Some(rest) = para.strip_prefix(INFO_BULLET) {
+            (InfoLineKind::Ability, rest)
+        } else {
+            (InfoLineKind::Body, para)
+        };
+        if body.is_empty() {
+            lines.push(InfoLine {
+                text: String::new(),
+                kind,
+            });
+            continue;
+        }
+        if kind == InfoLineKind::Ability {
+            let indent = font_cache::text_width(INFO_BULLET);
+            let wrapped = font_cache::wrap_lines_bitmap(body, max_width.saturating_sub(indent));
+            for (i, line) in wrapped.into_iter().enumerate() {
+                let prefix = if i == 0 { INFO_BULLET } else { "  " };
+                lines.push(InfoLine {
+                    text: format!("{prefix}{line}"),
+                    kind,
+                });
             }
-        })
-        .collect()
+        } else {
+            lines.extend(
+                font_cache::wrap_lines_bitmap(body, max_width)
+                    .into_iter()
+                    .map(|text| InfoLine { text, kind }),
+            );
+        }
+    }
+    lines
 }
 
 /// Width available for wrapped text inside the More Info text box.
@@ -572,14 +691,14 @@ impl CharacterCreationForm {
     ///
     /// # Returns
     ///
-    /// * The class-specific More Info lines, wrapped to the text box width.
-    fn more_info_lines(&self) -> Vec<String> {
+    /// * The class-specific, styled More Info lines, wrapped to the text box width.
+    fn more_info_lines(&self) -> Vec<InfoLine> {
         let text = match self.selected_class {
             Class::Harakim => MORE_INFO_HARAKIM,
             Class::Templar => MORE_INFO_TEMPLAR,
             _ => MORE_INFO_MERCENARY,
         };
-        wrap_paragraphs(text, INFO_TEXT_W)
+        wrap_info_text(text, INFO_TEXT_W)
     }
 
     /// Maximum scroll offset of the More Info text, in pixels.
@@ -1158,21 +1277,24 @@ impl CharacterCreationForm {
         let previous_clip = ctx.canvas.clip_rect();
         ctx.canvas.set_clip_rect(view);
         let line_h = font_cache::BITMAP_GLYPH_H as i32;
-        let style = font_cache::TextStyle::tinted(Color::RGBA(200, 200, 230, 255));
+        let text_center_x =
+            text_box.x + (text_box.width as i32 - INFO_SCROLLBAR_W as i32 - 3) / 2;
         for (i, line) in self.more_info_lines().iter().enumerate() {
             let y = view.y() + i as i32 * line_h - self.info_scroll;
             if y + line_h < view.y() || y > view.bottom() {
                 continue;
             }
-            font_cache::draw_text(
-                ctx.canvas,
-                ctx.gfx,
-                FONT,
-                line,
-                text_box.x + FLAVOR_BOX_PAD,
-                y,
-                style,
-            )?;
+            let (x, style) = match line.kind {
+                InfoLineKind::Section => (
+                    text_center_x,
+                    font_cache::TextStyle::centered().with_tint(line.kind.tint()),
+                ),
+                kind => (
+                    text_box.x + FLAVOR_BOX_PAD,
+                    font_cache::TextStyle::tinted(kind.tint()),
+                ),
+            };
+            font_cache::draw_text(ctx.canvas, ctx.gfx, FONT, &line.text, x, y, style)?;
         }
         ctx.canvas.set_clip_rect(previous_clip);
 
@@ -1333,7 +1455,7 @@ mod tests {
             delta,
         };
         let max = form.info_max_scroll();
-        assert!(max > 0, "placeholder text should overflow the box");
+        assert!(max > 0, "More Info text should overflow the box");
         form.handle_event(&wheel(1));
         assert_eq!(form.info_scroll, 0);
         form.handle_event(&wheel(-1));
@@ -1356,5 +1478,33 @@ mod tests {
         form.handle_event(&UiEvent::NavConfirm);
         assert!(!form.info_visible);
         assert_eq!(form.bounds.x, centered_x);
+    }
+
+    #[test]
+    fn wrap_info_text_parses_markup_and_indents_bullets() {
+        let width = 20 * font_cache::BITMAP_GLYPH_ADVANCE;
+        let lines = wrap_info_text(
+            "## Abilities\n- Blast: a very long ability description\n\n# Path\nBody",
+            width,
+        );
+        let kinds: Vec<_> = lines.iter().map(|l| l.kind).collect();
+        assert_eq!(kinds[0], InfoLineKind::Section);
+        assert_eq!(lines[0].text, "Abilities");
+        assert_eq!(lines[1].text, "- Blast: a very long");
+        assert!(lines[2].text.starts_with("  "));
+        assert!(lines[1..].iter().take_while(|l| !l.text.is_empty()).all(|l| {
+            l.kind == InfoLineKind::Ability && font_cache::text_width(&l.text) <= width
+        }));
+        let path = lines.iter().position(|l| l.kind == InfoLineKind::Path).unwrap();
+        assert!(lines[path - 1].text.is_empty());
+        assert_eq!(lines[path].text, "Path");
+        assert_eq!(lines.last().unwrap().kind, InfoLineKind::Body);
+    }
+
+    #[test]
+    fn more_info_texts_are_bitmap_font_safe() {
+        for text in [MORE_INFO_HARAKIM, MORE_INFO_TEMPLAR, MORE_INFO_MERCENARY] {
+            assert!(text.is_ascii(), "bitmap font only renders ASCII");
+        }
     }
 }
