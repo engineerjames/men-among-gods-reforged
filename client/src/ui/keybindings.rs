@@ -224,13 +224,9 @@ impl KeyBindings {
     }
 }
 
+#[cfg(test)]
 mod tests {
-    use sdl2::keyboard::Keycode;
-
-    use crate::ui::{
-        keybindings::{KeyBinding, KeyBindings, KeybindAction},
-        keymodifiers::KeyModifiers,
-    };
+    use super::*;
 
     #[test]
     fn keybindings_default_has_two_entries() {
