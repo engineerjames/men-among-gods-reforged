@@ -25,6 +25,7 @@
 
 use std::time::{Duration, Instant};
 
+use client::ui::keymodifiers::KeyModifiers;
 use sdl2::gfx::framerate::FPSManager;
 use sdl2::image::InitFlag;
 use sdl2::keyboard::Keycode;
@@ -244,8 +245,8 @@ fn main() -> Result<(), String> {
 
     let mut minimap_widget = MinimapWidget::new(
         HUD_BTN_CX,
-        HUD_BTN_BOTTOM_CY - 4 * HUD_BTN_SPACING as i32,
-        14,
+        HUD_BTN_BOTTOM_CY - 5 * HUD_BTN_SPACING as i32,
+        HUD_BUTTON_RADIUS,
     );
 
     // HUD button bar (lower-right column — same position as in-game).
@@ -496,7 +497,7 @@ fn main() -> Result<(), String> {
             }
 
             // Convert to UiEvent and dispatch to all widgets.
-            let modifiers = client::ui::widget::KeyModifiers {
+            let modifiers = KeyModifiers {
                 ctrl: ctrl_held,
                 shift: shift_held,
                 alt: alt_held,

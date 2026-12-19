@@ -422,7 +422,7 @@ mod tests {
 
     #[test]
     fn escape_key_pushes_cancel() {
-        use crate::ui::widget::KeyModifiers;
+        use crate::ui::KeyModifiers;
         let mut dialog = make_dialog();
         dialog.show(ExitKind::Quit);
         let resp = dialog.handle_event(&UiEvent::KeyDown {
@@ -437,7 +437,7 @@ mod tests {
 
     #[test]
     fn enter_key_pushes_confirm() {
-        use crate::ui::widget::KeyModifiers;
+        use crate::ui::KeyModifiers;
         let mut dialog = make_dialog();
         dialog.show(ExitKind::Quit);
         let resp = dialog.handle_event(&UiEvent::KeyDown {
@@ -452,7 +452,7 @@ mod tests {
 
     #[test]
     fn hidden_dialog_ignores_key() {
-        use crate::ui::widget::KeyModifiers;
+        use crate::ui::KeyModifiers;
         let mut dialog = make_dialog();
         let resp = dialog.handle_event(&UiEvent::KeyDown {
             keycode: Keycode::Return,
@@ -463,7 +463,7 @@ mod tests {
 
     #[test]
     fn take_actions_drains_buffer() {
-        use crate::ui::widget::KeyModifiers;
+        use crate::ui::KeyModifiers;
         let mut dialog = make_dialog();
         dialog.show(ExitKind::Quit);
         dialog.handle_event(&UiEvent::KeyDown {

@@ -1,7 +1,7 @@
 use crate::{
     preferences::{self, CharacterIdentity, CharacterSettings, Settings, WindowLayout},
     state::AppState,
-    ui::widget::Widget,
+    ui::widget::{HudPanel, Widget},
     ui::widgets::title_bar::clamp_to_viewport,
 };
 
@@ -53,10 +53,17 @@ impl GameScene {
 
     /// Returns the default expanded minimap-window position.
     fn default_minimap_window_position() -> (i32, i32) {
+        let (button_cx, button_cy) = crate::ui::hud::button_bar::HudButtonBar::panel_center(
+            super::HUD_BTN_CX,
+            super::HUD_BTN_BOTTOM_CY,
+            super::HUD_BTN_SPACING,
+            HudPanel::Minimap,
+        )
+        .expect("HUD button bar must include the minimap button");
         let widget = crate::ui::hud::minimap_widget::MinimapWidget::new(
-            super::MINIMAP_BTN_CX,
-            super::MINIMAP_BTN_CY,
-            super::MINIMAP_BTN_RADIUS,
+            button_cx,
+            button_cy,
+            super::HUD_BUTTON_RADIUS,
         );
         widget.expanded_position()
     }

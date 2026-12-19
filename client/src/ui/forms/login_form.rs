@@ -1042,7 +1042,7 @@ fn normalized_server_options(server_ip: &str, server_options: &[String]) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::widget::KeyModifiers;
+    use crate::ui::KeyModifiers;
 
     fn make_form() -> LoginForm {
         LoginForm::new(

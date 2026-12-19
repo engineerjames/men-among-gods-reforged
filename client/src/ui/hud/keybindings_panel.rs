@@ -10,11 +10,9 @@ use sdl2::render::BlendMode;
 
 use crate::font_cache;
 use crate::ui::RenderContext;
+use crate::ui::keybindings::{KeyBinding, KeyBindings, KeybindAction};
 use crate::ui::style::{Background, Border};
-use crate::ui::widget::{
-    Bounds, EventResponse, GameAction, HudPanel, KeyBinding, KeyBindings, UiEvent, Widget,
-    WidgetAction,
-};
+use crate::ui::widget::{Bounds, EventResponse, HudPanel, UiEvent, Widget, WidgetAction};
 use crate::ui::widgets::button::RectButton;
 use crate::ui::widgets::title_bar::{TITLE_BAR_H, TitleBar, clamp_to_viewport};
 
@@ -41,7 +39,7 @@ const fn panel_height(action_count: usize) -> u32 {
 }
 
 /// Total panel height (based on current action count).
-pub const KEYBINDINGS_PANEL_H: u32 = panel_height(GameAction::ALL.len());
+pub const KEYBINDINGS_PANEL_H: u32 = panel_height(KeybindAction::ALL.len());
 
 // ---------------------------------------------------------------------------
 // Data snapshot
@@ -104,7 +102,7 @@ impl KeybindingsPanel {
         let btn_x = bounds.x + bounds.width as i32 - H_INSET - BTN_W as i32;
 
         let bindings = KeyBindings::default();
-        let binding_buttons = GameAction::ALL
+        let binding_buttons = KeybindAction::ALL
             .iter()
             .enumerate()
             .map(|(i, action)| {
@@ -162,7 +160,7 @@ impl KeybindingsPanel {
 
     /// Updates every button label from the current `self.bindings`.
     fn refresh_button_labels(&mut self) {
-        for (i, action) in GameAction::ALL.iter().enumerate() {
+        for (i, action) in KeybindAction::ALL.iter().enumerate() {
             let label = self
                 .bindings
                 .binding_for(*action)
@@ -228,7 +226,7 @@ impl Widget for KeybindingsPanel {
                 }
                 if Self::is_bindable_key(*keycode) {
                     let binding = KeyBinding::new(*keycode, *modifiers);
-                    let action = GameAction::ALL[idx];
+                    let action = KeybindAction::ALL[idx];
                     self.bindings.set_binding(action, binding);
                     self.listening_for = None;
                     self.refresh_button_labels();
@@ -320,7 +318,7 @@ impl Widget for KeybindingsPanel {
 
         // Rows: action label + binding button.
         let label_x = self.bounds.x + H_INSET;
-        for (i, action) in GameAction::ALL.iter().enumerate() {
+        for (i, action) in KeybindAction::ALL.iter().enumerate() {
             let y = self.bounds.y + Y_FIRST_ROW + ROW_H * i as i32;
             // Draw action label.
             font_cache::draw_text(
@@ -354,7 +352,7 @@ impl Widget for KeybindingsPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::widget::KeyModifiers;
+    use crate::ui::KeyModifiers;
 
     fn make_panel() -> KeybindingsPanel {
         KeybindingsPanel::new(
@@ -383,7 +381,7 @@ mod tests {
         let mut panel = make_panel();
         let mut bindings = KeyBindings::default();
         bindings.set_binding(
-            GameAction::ToggleSkills,
+            KeybindAction::ToggleSkills,
             KeyBinding::new(
                 Keycode::K,
                 KeyModifiers {
@@ -399,7 +397,7 @@ mod tests {
         assert_eq!(
             panel
                 .bindings
-                .binding_for(GameAction::ToggleSkills)
+                .binding_for(KeybindAction::ToggleSkills)
                 .unwrap()
                 .keycode,
             i32::from(Keycode::K),

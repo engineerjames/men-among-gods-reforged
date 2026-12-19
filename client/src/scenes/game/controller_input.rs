@@ -16,8 +16,11 @@ use crate::{
     scenes::scene::SceneType,
     state::AppState,
     types::controller::ControllerButton,
-    ui::widget::{KeyModifiers, MouseButton as UiMouseButton, UiEvent, Widget},
-    ui::widgets::on_screen_keyboard::OnScreenKeyboardAction,
+    ui::{
+        keymodifiers::KeyModifiers,
+        widget::{MouseButton as UiMouseButton, UiEvent, Widget},
+        widgets::on_screen_keyboard::OnScreenKeyboardAction,
+    },
 };
 
 use mag_core::client_commands::ClientCommand;

@@ -437,7 +437,7 @@ impl Widget for TextInput {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::widget::KeyModifiers;
+    use crate::ui::KeyModifiers;
 
     fn make_input(max_len: usize, password_mode: bool) -> TextInput {
         TextInput::new(

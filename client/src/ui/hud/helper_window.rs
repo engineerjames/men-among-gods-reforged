@@ -19,7 +19,8 @@ use super::settings_panel::consume_mouse_events_in_bounds;
 use crate::font_cache::{self, BITMAP_GLYPH_ADVANCE, BITMAP_GLYPH_H, TextStyle};
 use crate::quests::{QuestLog, QuestLogEntry};
 use crate::ui::RenderContext;
-use crate::ui::widget::{Bounds, EventResponse, KeyBindings, MouseButton, UiEvent, Widget};
+use crate::ui::keybindings::KeyBindings;
+use crate::ui::widget::{Bounds, EventResponse, MouseButton, UiEvent, Widget};
 use crate::ui::widgets::title_bar::{TITLE_BAR_H, TitleBar, clamp_to_viewport};
 
 /// Fixed window width in logical pixels.
@@ -470,7 +471,7 @@ impl Widget for HelperWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::widget::KeyModifiers;
+    use crate::ui::KeyModifiers;
 
     fn has_line(window: &HelperWindow, needle: &str) -> bool {
         window.lines.iter().any(|l| l.text.contains(needle))

@@ -357,7 +357,7 @@ mod tests {
             x: 20,
             y: 8,
             button: crate::ui::widget::MouseButton::Left,
-            modifiers: crate::ui::widget::KeyModifiers::default(),
+            modifiers: crate::ui::KeyModifiers::default(),
         };
         assert_eq!(sigil.handle_event(&click), EventResponse::Consumed);
     }
@@ -369,7 +369,7 @@ mod tests {
             x: 500,
             y: 500,
             button: crate::ui::widget::MouseButton::Left,
-            modifiers: crate::ui::widget::KeyModifiers::default(),
+            modifiers: crate::ui::KeyModifiers::default(),
         };
         assert_eq!(sigil.handle_event(&click), EventResponse::Ignored);
     }
@@ -393,7 +393,7 @@ mod tests {
             x: 20,
             y: 8,
             button: crate::ui::widget::MouseButton::Left,
-            modifiers: crate::ui::widget::KeyModifiers::default(),
+            modifiers: crate::ui::KeyModifiers::default(),
         };
 
         assert_eq!(sigil.handle_event(&click), EventResponse::Ignored);
