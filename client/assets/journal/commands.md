@@ -88,6 +88,9 @@ Take gold from your purse onto your cursor to give or drop.
 **#sort <order>**
 Sort your inventory. Keys: w weapons, a armor, p potions, h hp, e endurance, m mana, v value (e.g. #sort wav).
 
+**#trash**
+Destroy the item on your cursor forever. Gold cannot be trashed. You can also Shift + click the trash can in your inventory.
+
 **/autoloot**
 Toggle automatically looting graves.
 

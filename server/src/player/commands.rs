@@ -828,7 +828,7 @@ pub fn plr_cmd_inv(gs: &mut GameState, nr: usize) {
     }
 
     if what == core::constants::INV_DESTROY_CITEM as usize {
-        destroy_carried_item(gs, cn);
+        gs.do_trash_citem(cn);
         return;
     }
 
@@ -838,39 +838,6 @@ pub fn plr_cmd_inv(gs: &mut GameState, nr: usize) {
     }
 
     log::warn!("Unknown CMD-INV-what {}", what);
-}
-
-/// Permanently destroys the item the character is holding on the cursor.
-///
-/// Carried gold (`citem` with the `0x80000000` bit) and empty or invalid
-/// cursor slots are left untouched.
-///
-/// # Arguments
-///
-/// * `gs` - Mutable reference to the full game state.
-/// * `cn` - Character whose carried item is destroyed.
-fn destroy_carried_item(gs: &mut GameState, cn: usize) {
-    let citem = gs.characters[cn].citem;
-    if citem == 0 || (citem & 0x80000000) != 0 {
-        return;
-    }
-    let in_idx = citem as usize;
-    if !core::types::Item::is_sane_item(in_idx)
-        || gs.items[in_idx].used != core::constants::USE_ACTIVE
-    {
-        return;
-    }
-
-    let name = gs.items[in_idx].get_name().to_owned();
-    chlog!(cn, "Destroyed carried item {} ({})", name, in_idx);
-    gs.items[in_idx].used = core::constants::USE_EMPTY;
-    gs.characters[cn].citem = 0;
-    gs.do_update_char(cn);
-    gs.do_character_log(
-        cn,
-        core::types::FontColor::Yellow,
-        &format!("You destroyed the {}.\n", name),
-    );
 }
 
 /// Handle exit command (F12)
