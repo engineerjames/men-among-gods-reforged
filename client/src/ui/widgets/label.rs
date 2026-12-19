@@ -142,7 +142,7 @@ mod tests {
             x: 0,
             y: 0,
             button: crate::ui::widget::MouseButton::Left,
-            modifiers: crate::ui::widget::KeyModifiers::default(),
+            modifiers: crate::ui::KeyModifiers::default(),
         });
         assert_eq!(resp, EventResponse::Ignored);
     }

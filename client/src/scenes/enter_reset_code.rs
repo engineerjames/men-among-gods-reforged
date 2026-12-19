@@ -12,9 +12,12 @@ use crate::{
     ui::{
         self, RenderContext,
         controller_nav::ControllerNavState,
-        forms::cert_dialog::{CertDialog, CertDialogAction},
-        forms::enter_reset_code_form::{EnterResetCodeForm, EnterResetCodeFormAction},
-        widget::{KeyModifiers, UiEvent, Widget},
+        forms::{
+            cert_dialog::{CertDialog, CertDialogAction},
+            enter_reset_code_form::{EnterResetCodeForm, EnterResetCodeFormAction},
+        },
+        keymodifiers::KeyModifiers,
+        widget::{UiEvent, Widget},
         widgets::on_screen_keyboard::{OnScreenKeyboard, OnScreenKeyboardAction},
     },
 };

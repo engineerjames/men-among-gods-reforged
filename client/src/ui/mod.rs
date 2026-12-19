@@ -9,6 +9,8 @@
 pub mod controller_nav;
 pub mod forms;
 pub mod hud;
+pub mod keybindings;
+pub mod keymodifiers;
 pub mod style;
 pub mod visuals;
 pub mod widget;
@@ -19,7 +21,8 @@ use sdl2::{event::Event, mouse::MouseButton, render::Canvas, video::Window};
 use crate::{
     font_cache::TextEngine,
     gfx_cache::GraphicsCache,
-    ui::widget::{KeyModifiers, MouseButton as UiMouseButton, UiEvent},
+    ui::keymodifiers::KeyModifiers,
+    ui::widget::{MouseButton as UiMouseButton, UiEvent},
 };
 
 /// Mutable rendering context passed to [`Widget::render`].

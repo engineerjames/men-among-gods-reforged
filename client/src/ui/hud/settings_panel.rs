@@ -19,11 +19,9 @@ use crate::types::controller::{CONTROLLER_BIND_SLOTS, ControllerBindings, Contro
 use crate::types::mouse::{ExtraMouseButton, MouseModifier, MouseModifierBindings};
 use crate::ui::RenderContext;
 use crate::ui::forms::quit_confirm_dialog::{ExitKind, QuitConfirmDialog, QuitConfirmDialogAction};
+use crate::ui::keybindings::{KeyBinding, KeyBindings, KeybindAction};
 use crate::ui::style::{Background, Border};
-use crate::ui::widget::{
-    Bounds, EventResponse, GameAction, HudPanel, KeyBinding, KeyBindings, UiEvent, Widget,
-    WidgetAction,
-};
+use crate::ui::widget::{Bounds, EventResponse, HudPanel, UiEvent, Widget, WidgetAction};
 use crate::ui::widgets::button::RectButton;
 use crate::ui::widgets::checkbox::Checkbox;
 use crate::ui::widgets::dropdown::Dropdown;
@@ -124,7 +122,7 @@ const fn controls_panel_height(action_count: usize) -> u32 {
     (CT_Y_FIRST_ROW + CT_ROW_H * action_count as i32 + 10 + BTN_H as i32 + 8) as u32
 }
 
-const CT_PANEL_H: u32 = controls_panel_height(GameAction::ALL.len());
+const CT_PANEL_H: u32 = controls_panel_height(KeybindAction::ALL.len());
 
 // ---------------------------------------------------------------------------
 // Layout constants — Controller sub-panel
@@ -245,7 +243,7 @@ fn centered_sub_panel_origin(
 }
 
 /// Returns the display label for a keyboard binding button.
-fn keybinding_button_label(bindings: &KeyBindings, action: GameAction) -> String {
+fn keybinding_button_label(bindings: &KeyBindings, action: KeybindAction) -> String {
     bindings
         .binding_for(action)
         .map(|binding| binding.to_string())
@@ -1284,7 +1282,7 @@ impl ControlsSubPanel {
         let close_w = CONTROL_W.min(width.saturating_sub(H_INSET as u32 * 2));
         let close_y = origin_y + CT_PANEL_H as i32 - BTN_H as i32 - 8;
         let bindings = KeyBindings::default();
-        let binding_buttons = GameAction::ALL
+        let binding_buttons = KeybindAction::ALL
             .iter()
             .enumerate()
             .map(|(index, action)| {
@@ -1297,7 +1295,7 @@ impl ControlsSubPanel {
         Self {
             bounds: Bounds::new(origin_x, origin_y, width, CT_PANEL_H),
             visible: false,
-            title_bar: TitleBar::new_static("Controls", origin_x, origin_y, width),
+            title_bar: TitleBar::new_static("Keybindings", origin_x, origin_y, width),
             binding_buttons,
             listening_for: None,
             bindings,
@@ -1332,7 +1330,7 @@ impl ControlsSubPanel {
 
     /// Rebuilds the button labels from the current bindings.
     fn refresh_button_labels(&mut self) {
-        for (index, action) in GameAction::ALL.iter().enumerate() {
+        for (index, action) in KeybindAction::ALL.iter().enumerate() {
             if let Some(button) = self.binding_buttons.get_mut(index) {
                 button.set_label(&keybinding_button_label(&self.bindings, *action));
             }
@@ -1407,7 +1405,7 @@ impl ControlsSubPanel {
 
                 if Self::is_bindable_key(*keycode) {
                     let binding = KeyBinding::new(*keycode, *modifiers);
-                    let action = GameAction::ALL[index];
+                    let action = KeybindAction::ALL[index];
                     self.bindings.set_binding(action, binding);
                     self.cancel_listening();
                     self.pending_actions
@@ -1517,7 +1515,7 @@ impl ControlsSubPanel {
         self.title_bar.render(ctx)?;
 
         let label_x = self.bounds.x + H_INSET;
-        for (index, action) in GameAction::ALL.iter().enumerate() {
+        for (index, action) in KeybindAction::ALL.iter().enumerate() {
             let y = self.bounds.y + CT_Y_FIRST_ROW + CT_ROW_H * index as i32;
             font_cache::draw_text(
                 ctx.canvas,
@@ -2540,7 +2538,7 @@ impl SettingsPanel {
                 Bounds::new(x, bounds.y + Y_CONTROLS_BTN, w, BTN_H),
                 btn_bg(),
             )
-            .with_label("Controls", 0)
+            .with_label("Keybindings", 0)
             .with_border(btn_border()),
 
             btn_controller: RectButton::new(
@@ -3287,7 +3285,8 @@ impl Widget for SettingsPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::widget::{KeyModifiers, MouseButton};
+    use crate::ui::KeyModifiers;
+    use crate::ui::widget::MouseButton;
 
     fn make_panel() -> SettingsPanel {
         SettingsPanel::new(
@@ -3748,7 +3747,7 @@ mod tests {
 
     #[test]
     fn disconnect_button_requires_confirmation() {
-        use crate::ui::widget::KeyModifiers;
+        use crate::ui::KeyModifiers;
         let mut panel = make_panel();
         panel.toggle();
         let btn_y = Y_SESSION_BTNS + 5;
@@ -3789,7 +3788,7 @@ mod tests {
         panel.handle_event(&left_click(15, Y_SESSION_BTNS + 5));
         panel.handle_event(&UiEvent::KeyDown {
             keycode: sdl2::keyboard::Keycode::Return,
-            modifiers: crate::ui::widget::KeyModifiers::default(),
+            modifiers: crate::ui::KeyModifiers::default(),
         });
         let first = panel.take_actions();
         assert!(!first.is_empty());
@@ -3900,7 +3899,7 @@ mod tests {
             actions.iter().any(|action| matches!(
                 action,
                 WidgetAction::UpdateKeyBinding {
-                    action: GameAction::ToggleSkills,
+                    action: KeybindAction::ToggleSkills,
                     binding
                 } if binding.keycode == i32::from(Keycode::K) && binding.modifiers.ctrl
             )),

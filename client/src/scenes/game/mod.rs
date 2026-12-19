@@ -50,6 +50,8 @@ use mag_core::{
     types::api::{MAX_SYSTEM_INFO_BYTES, NetworkTestSummary},
 };
 
+use crate::ui::keybindings::{KeyBindings, KeybindAction};
+use crate::ui::keymodifiers::KeyModifiers;
 use crate::{
     account_api, cert_trust,
     constants::{TARGET_HEIGHT_INT, TARGET_WIDTH_INT},
@@ -89,7 +91,7 @@ use crate::{
         visuals::rank_sigil::RankSigil,
         visuals::spell_effect_icons::SpellEffectIcons,
         visuals::vitality_bars::VitalityChevrons,
-        widget::{Bounds, GameAction, KeyBindings, KeyModifiers, UiEvent, Widget, WidgetAction},
+        widget::{Bounds, HudPanel, UiEvent, Widget, WidgetAction},
         widgets::on_screen_keyboard::OnScreenKeyboard,
     },
 };
@@ -546,17 +548,6 @@ const INV_PANEL_H: u32 = 280;
 /// Semi-transparent background color shared by all HUD panels.
 const HUD_PANEL_BG: Color = Color::RGBA(10, 10, 30, 180);
 
-// ---- Minimap toggle button ---- //
-
-/// X center of the minimap toggle button (near top-right of screen).
-const MINIMAP_BTN_CX: i32 = crate::constants::TARGET_WIDTH_INT as i32 - 30;
-/// Y center of the minimap toggle button (one spacing above the top HUD button).
-/// The HUD column has four buttons, so the minimap button sits one spacing
-/// above the top button to avoid overlap.
-const MINIMAP_BTN_CY: i32 = HUD_BTN_BOTTOM_CY - 5 * HUD_BTN_SPACING as i32;
-/// Radius of the minimap toggle button.
-const MINIMAP_BTN_RADIUS: u32 = 14;
-
 // ---- Mode button (lower-right) ---- //
 
 /// X center of the circular speed-mode button.
@@ -947,6 +938,20 @@ impl GameScene {
         let wap_bounds = weapon_armor_panel.bounds();
         let negative_right_x = wap_bounds.x + wap_bounds.width as i32;
 
+        let hud_buttons = HudButtonBar::new(
+            HUD_BTN_CX,
+            HUD_BTN_BOTTOM_CY,
+            HUD_BTN_SPACING,
+            HUD_BUTTON_RADIUS,
+        );
+        let (minimap_cx, minimap_cy) = HudButtonBar::panel_center(
+            HUD_BTN_CX,
+            HUD_BTN_BOTTOM_CY,
+            HUD_BTN_SPACING,
+            HudPanel::Minimap,
+        )
+        .expect("HUD button bar must include the minimap button");
+
         Self {
             weapon_armor_panel,
             rank_sigil: RankSigil::new(RANK_SIGIL_X, RANK_SIGIL_Y, HUD_PANEL_BG),
@@ -955,12 +960,7 @@ impl GameScene {
                 Color::RGBA(10, 10, 30, 180),
                 Padding::uniform(4),
             ),
-            hud_buttons: HudButtonBar::new(
-                HUD_BTN_CX,
-                HUD_BTN_BOTTOM_CY,
-                HUD_BTN_SPACING,
-                HUD_BUTTON_RADIUS,
-            ),
+            hud_buttons,
             rank_progress_line: RankProgressLine::new(
                 (TARGET_WIDTH_INT as i32 - 370) / 2,
                 TARGET_HEIGHT_INT as i32 - 40,
@@ -1015,7 +1015,7 @@ impl GameScene {
                 ),
                 HUD_PANEL_BG,
             ),
-            minimap_widget: MinimapWidget::new(MINIMAP_BTN_CX, MINIMAP_BTN_CY, MINIMAP_BTN_RADIUS),
+            minimap_widget: MinimapWidget::new(minimap_cx, minimap_cy, HUD_BUTTON_RADIUS),
             mode_button: ModeButton::new(MODE_BTN_CX, MODE_BTN_CY, MODE_BTN_RADIUS),
             compass: Compass::new(COMPASS_CX, COMPASS_CY),
             helper_window: HelperWindow::new(HELPER_WINDOW_X, HELPER_WINDOW_Y),
@@ -1986,6 +1986,7 @@ impl GameScene {
     /// * `show_helper_text` - Whether cursor helper text is enabled.
     /// * `show_positions` - Whether to show raw cursor coordinates instead.
     /// * `show_helper_window` - Whether the helper window is visible.
+    /// * `keybindings` - Current key bindings.
     ///
     /// # Returns
     ///
@@ -1998,6 +1999,7 @@ impl GameScene {
         show_helper_text: bool,
         show_positions: bool,
         show_helper_window: bool,
+        keybindings: &KeyBindings,
     ) -> Result<(), String> {
         if !show_helper_text {
             return Ok(());
@@ -2022,11 +2024,8 @@ impl GameScene {
         if let Some(text) = self.skill_bar.hover_text() {
             return self.draw_cursor_helper_text(canvas, gfx, &text);
         }
-        if let Some(text) = self.hud_buttons.hover_text() {
-            return self.draw_cursor_helper_text(canvas, gfx, text);
-        }
-        if let Some(text) = self.minimap_widget.hover_text() {
-            return self.draw_cursor_helper_text(canvas, gfx, text);
+        if let Some(text) = self.hud_buttons.hover_text(keybindings) {
+            return self.draw_cursor_helper_text(canvas, gfx, text.as_str());
         }
         if let Some(text) = self.mode_button.hover_text() {
             return self.draw_cursor_helper_text(canvas, gfx, text);
@@ -2588,8 +2587,11 @@ impl Scene for GameScene {
                     .action_for_key(*kc, mods)
             {
                 match action {
-                    GameAction::ToggleSkills => self.skills_panel.toggle(),
-                    GameAction::ToggleInventory => self.inventory_panel.toggle(),
+                    KeybindAction::ToggleSkills => self.skills_panel.toggle(),
+                    KeybindAction::ToggleInventory => self.inventory_panel.toggle(),
+                    KeybindAction::ToggleMinimap => self.minimap_widget.toggle(),
+                    KeybindAction::ToggleJournal => self.journal_panel.toggle(),
+                    KeybindAction::ToggleTalents => self.talent_panel.toggle(),
                 }
                 return None;
             }
@@ -2696,12 +2698,10 @@ impl Scene for GameScene {
             }
             let alpha = (self.hud_btn_fade_t * 255.0) as u8;
             self.hud_buttons.set_alpha(alpha);
-            self.mode_button.set_alpha(alpha);
             if self.minimap_widget.is_visible() {
-                self.minimap_widget.set_button_alpha(255);
-            } else {
-                self.minimap_widget.set_button_alpha(alpha);
+                self.hud_buttons.set_panel_alpha(HudPanel::Minimap, 255);
             }
+            self.mode_button.set_alpha(alpha);
         }
 
         // Sync controller mode from the central AppState flag.
@@ -3188,6 +3188,7 @@ impl Scene for GameScene {
                 app_state.settings.show_helper_text,
                 app_state.settings.show_positions,
                 app_state.settings.show_helper_window,
+                &app_state.settings.character.key_bindings,
             )?;
         }
         self.perf_profiler.end_sample(PerfLabel::DrawHelperText);

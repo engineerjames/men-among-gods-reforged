@@ -482,7 +482,7 @@ mod tests {
             x: 50,
             y: ROW_H + 2,
             button: MouseButton::Left,
-            modifiers: crate::ui::widget::KeyModifiers::default(),
+            modifiers: crate::ui::KeyModifiers::default(),
         };
         let resp = list.handle_event(&click);
         assert_eq!(resp, EventResponse::Consumed);

@@ -216,7 +216,7 @@ mod tests {
             x: 5,
             y: 5,
             button: crate::ui::widget::MouseButton::Left,
-            modifiers: crate::ui::widget::KeyModifiers::default(),
+            modifiers: crate::ui::KeyModifiers::default(),
         };
         let resp = panel.handle_event(&event);
         assert_eq!(resp, EventResponse::Consumed);

@@ -545,7 +545,7 @@ mod tests {
             x: 70,
             y: 130,
             button: crate::ui::widget::MouseButton::Left,
-            modifiers: crate::ui::widget::KeyModifiers::default(),
+            modifiers: crate::ui::KeyModifiers::default(),
         };
         assert_eq!(panel.handle_event(&click), EventResponse::Ignored);
     }

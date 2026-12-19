@@ -264,7 +264,8 @@ impl Widget for AnnouncementWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::widget::{KeyModifiers, MouseButton};
+    use crate::ui::KeyModifiers;
+    use crate::ui::widget::MouseButton;
 
     #[test]
     fn opens_centered_and_counts_down() {

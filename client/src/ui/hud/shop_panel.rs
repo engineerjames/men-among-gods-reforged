@@ -819,7 +819,7 @@ mod tests {
             x: cx,
             y: cy,
             button: MouseButton::Left,
-            modifiers: crate::ui::widget::KeyModifiers {
+            modifiers: crate::ui::KeyModifiers {
                 ctrl: false,
                 shift: false,
                 alt: false,
@@ -838,7 +838,7 @@ mod tests {
             x: 150,
             y: 150,
             button: MouseButton::Left,
-            modifiers: crate::ui::widget::KeyModifiers {
+            modifiers: crate::ui::KeyModifiers {
                 ctrl: false,
                 shift: false,
                 alt: false,
@@ -858,7 +858,7 @@ mod tests {
             x: 0,
             y: 0,
             button: MouseButton::Left,
-            modifiers: crate::ui::widget::KeyModifiers {
+            modifiers: crate::ui::KeyModifiers {
                 ctrl: false,
                 shift: false,
                 alt: false,
@@ -879,7 +879,7 @@ mod tests {
             x: 0,
             y: 0,
             button: MouseButton::Left,
-            modifiers: crate::ui::widget::KeyModifiers {
+            modifiers: crate::ui::KeyModifiers {
                 ctrl: false,
                 shift: false,
                 alt: false,
@@ -903,7 +903,7 @@ mod tests {
             x: grid_x,
             y: grid_y,
             button: MouseButton::Left,
-            modifiers: crate::ui::widget::KeyModifiers {
+            modifiers: crate::ui::KeyModifiers {
                 ctrl: false,
                 shift: false,
                 alt: false,
@@ -933,7 +933,7 @@ mod tests {
             x: grid_x,
             y: grid_y,
             button: MouseButton::Right,
-            modifiers: crate::ui::widget::KeyModifiers {
+            modifiers: crate::ui::KeyModifiers {
                 ctrl: false,
                 shift: false,
                 alt: false,
@@ -990,7 +990,7 @@ mod tests {
                 x: 100 + PAD_X + col * CELL + 5,
                 y: 100 + PAD_TOP + row * CELL + 5,
                 button,
-                modifiers: crate::ui::widget::KeyModifiers {
+                modifiers: crate::ui::KeyModifiers {
                     ctrl: false,
                     shift: false,
                     alt: false,

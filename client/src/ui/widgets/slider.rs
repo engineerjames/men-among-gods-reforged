@@ -387,7 +387,7 @@ impl Widget for Slider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::widget::KeyModifiers;
+    use crate::ui::KeyModifiers;
 
     #[test]
     fn initial_value_clamped() {

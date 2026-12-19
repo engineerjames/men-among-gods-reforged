@@ -441,7 +441,7 @@ mod tests {
             x: ob1.x + 5,
             y: ob1.y + 2,
             button: MouseButton::Left,
-            modifiers: crate::ui::widget::KeyModifiers::default(),
+            modifiers: crate::ui::KeyModifiers::default(),
         };
         let resp = rg.handle_event(&click);
         assert_eq!(resp, EventResponse::Consumed);
@@ -459,7 +459,7 @@ mod tests {
             x: ob0.x + 5,
             y: ob0.y + 2,
             button: MouseButton::Left,
-            modifiers: crate::ui::widget::KeyModifiers::default(),
+            modifiers: crate::ui::KeyModifiers::default(),
         };
         rg.handle_event(&click);
         assert!(!rg.was_changed());

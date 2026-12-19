@@ -960,7 +960,8 @@ impl Widget for InventoryPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::widget::{KeyModifiers, MouseButton};
+    use crate::ui::KeyModifiers;
+    use crate::ui::widget::MouseButton;
 
     /// Helper to create a default data snapshot for testing.
     fn test_data() -> InventoryPanelData {

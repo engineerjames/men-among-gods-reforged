@@ -1373,7 +1373,7 @@ impl Widget for SkillsPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::widget::KeyModifiers;
+    use crate::ui::KeyModifiers;
 
     fn make_data() -> SkillsPanelData {
         SkillsPanelData {

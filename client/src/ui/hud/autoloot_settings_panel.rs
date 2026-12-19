@@ -515,7 +515,8 @@ impl AutolootSettingsSubPanel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::widget::{KeyModifiers, MouseButton};
+    use crate::ui::KeyModifiers;
+    use crate::ui::widget::MouseButton;
 
     fn make_panel() -> AutolootSettingsSubPanel {
         let mut panel = AutolootSettingsSubPanel::new(0, 0, 300);

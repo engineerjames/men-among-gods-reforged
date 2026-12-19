@@ -463,7 +463,8 @@ impl Widget for SkillBar {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::widget::{KeyModifiers, MouseButton};
+    use crate::ui::KeyModifiers;
+    use crate::ui::widget::MouseButton;
 
     fn bar_at(x: i32, y: i32) -> SkillBar {
         let mut bar = SkillBar::new();

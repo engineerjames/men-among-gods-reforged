@@ -3,14 +3,16 @@
 
 use crate::filepaths;
 use crate::ui::RenderContext;
+use crate::ui::keybindings::KeyBindings;
 use crate::ui::widget::{Bounds, EventResponse, HudPanel, UiEvent, Widget, WidgetAction};
 use crate::ui::widgets::button::CircularImageButton;
 
 /// Number of panel toggle buttons displayed in the HUD button bar.
-pub const NUMBER_OF_BUTTONS: usize = 5;
+pub const NUMBER_OF_BUTTONS: usize = 6;
 
 /// Whole-button image filenames in panel order.
 const BUTTON_IMAGE_FILES: [&str; NUMBER_OF_BUTTONS] = [
+    "map.png",
     "journal.png",
     "skills.png",
     "talent_tree.png",
@@ -20,9 +22,19 @@ const BUTTON_IMAGE_FILES: [&str; NUMBER_OF_BUTTONS] = [
 
 /// Index of the Talents button within the button column. Kept in sync with
 /// `panel_kinds` construction in `HudButtonBar::new` via a debug assertion.
-const TALENTS_BUTTON_INDEX: usize = 2;
+const TALENTS_BUTTON_INDEX: usize = 3;
 
-/// Four circular image buttons arranged in a vertical column.
+/// Panel order shared by the button images and their positions.
+const PANEL_KINDS: [HudPanel; NUMBER_OF_BUTTONS] = [
+    HudPanel::Minimap,
+    HudPanel::Journal,
+    HudPanel::Skills,
+    HudPanel::Talents,
+    HudPanel::Inventory,
+    HudPanel::Settings,
+];
+
+/// Six circular image buttons arranged in a vertical column.
 ///
 /// Clicking a button produces a [`WidgetAction::TogglePanel`] action that the
 /// owning scene can drain to toggle the corresponding panel's visibility.
@@ -48,13 +60,7 @@ impl HudButtonBar {
     ///
     /// A new `HudButtonBar` ready for rendering.
     pub fn new(cx: i32, bottom_cy: i32, spacing: u32, button_radius: u32) -> Self {
-        let panel_kinds = [
-            HudPanel::Journal,
-            HudPanel::Skills,
-            HudPanel::Talents,
-            HudPanel::Inventory,
-            HudPanel::Settings,
-        ];
+        let panel_kinds = PANEL_KINDS;
         debug_assert!(matches!(
             panel_kinds[TALENTS_BUTTON_INDEX],
             HudPanel::Talents
@@ -96,16 +102,42 @@ impl HudButtonBar {
     ///
     /// # Returns
     ///
-    /// An array of five `(i32, i32)` center positions, ordered top to bottom.
+    /// An array of six `(i32, i32)` center positions, ordered top to bottom.
     fn compute_positions(cx: i32, bottom_cy: i32, spacing: u32) -> [(i32, i32); NUMBER_OF_BUTTONS] {
         let s = spacing as i32;
         [
+            (cx, bottom_cy - 5 * s), // (Minimap)
             (cx, bottom_cy - 4 * s), // (Journal)
             (cx, bottom_cy - 3 * s), // (Skills)
             (cx, bottom_cy - 2 * s), // (Talents)
             (cx, bottom_cy - s),     // (Inventory)
             (cx, bottom_cy),         // bottom (Settings)
         ]
+    }
+
+    /// Returns the center of a panel's toggle button in the shared HUD column.
+    ///
+    /// # Arguments
+    ///
+    /// * `cx` - Shared center X for all buttons.
+    /// * `bottom_cy` - Center Y of the bottom-most button.
+    /// * `spacing` - Vertical distance between adjacent button centers.
+    /// * `panel` - Panel whose button position is requested.
+    ///
+    /// # Returns
+    ///
+    /// The button center, or `None` when `panel` has no toggle button.
+    pub fn panel_center(
+        cx: i32,
+        bottom_cy: i32,
+        spacing: u32,
+        panel: HudPanel,
+    ) -> Option<(i32, i32)> {
+        let index = PANEL_KINDS.iter().position(|kind| *kind == panel)?;
+        Some((
+            cx,
+            bottom_cy - (NUMBER_OF_BUTTONS - 1 - index) as i32 * spacing as i32,
+        ))
     }
 
     /// Computes the smallest axis-aligned bounding box that encloses all button circles.
@@ -123,22 +155,13 @@ impl HudButtonBar {
     ///
     /// # Returns
     ///
-    /// * `Some(&'static str)` with the panel name, or `None`.
-    pub fn hover_text(&self) -> Option<&'static str> {
-        for (i, btn) in self.buttons.iter().enumerate() {
-            if btn.is_hovered() {
-                return Some(match self.panel_kinds[i] {
-                    HudPanel::Skills => "Skills",
-                    HudPanel::Talents => "Talents",
-                    HudPanel::Inventory => "Inventory",
-                    HudPanel::Settings => "Settings",
-                    HudPanel::Minimap => "Minimap",
-                    HudPanel::KeyBindings => "Key Bindings",
-                    HudPanel::Journal => "Journal",
-                });
-            }
-        }
-        None
+    /// * `Some(String)` with the panel name and optional binding, or `None`.
+    pub fn hover_text(&self, keybindings: &KeyBindings) -> Option<String> {
+        self.buttons
+            .iter()
+            .zip(self.panel_kinds)
+            .find(|(button, _)| button.is_hovered())
+            .and_then(|(_, panel)| panel.tooltip(keybindings))
     }
 
     /// Sets the unspent talent-points indicator on the Talents button.
@@ -169,6 +192,18 @@ impl HudButtonBar {
     pub fn set_alpha(&mut self, alpha: u8) {
         for btn in &mut self.buttons {
             btn.set_draw_alpha(alpha);
+        }
+    }
+
+    /// Sets the draw opacity for one panel toggle button.
+    ///
+    /// # Arguments
+    ///
+    /// * `panel` - Panel whose button should be updated.
+    /// * `alpha` - Opacity value (0 = invisible, 255 = fully opaque).
+    pub fn set_panel_alpha(&mut self, panel: HudPanel, alpha: u8) {
+        if let Some(index) = self.panel_kinds.iter().position(|kind| *kind == panel) {
+            self.buttons[index].set_draw_alpha(alpha);
         }
     }
 }
@@ -213,7 +248,8 @@ impl Widget for HudButtonBar {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::widget::{KeyModifiers, MouseButton};
+    use crate::ui::KeyModifiers;
+    use crate::ui::widget::MouseButton;
 
     #[test]
     fn compute_positions_vertical_column() {
@@ -224,11 +260,20 @@ mod tests {
         assert!(positions.iter().all(|(x, _)| *x == 100));
 
         // Ordered top to bottom with equal spacing.
-        assert_eq!(positions[0].1, 140); // 300 - 4*40 (Journal)
-        assert_eq!(positions[1].1, 180); // 300 - 3*40 (Skills)
-        assert_eq!(positions[2].1, 220); // 300 - 2*40 (Talents)
-        assert_eq!(positions[3].1, 260); // 300 - 40   (Inventory)
-        assert_eq!(positions[4].1, 300); // 300         (Settings)
+        assert_eq!(positions[0].1, 100); // 300 - 5*40 (Minimap)
+        assert_eq!(positions[1].1, 140); // 300 - 4*40 (Journal)
+        assert_eq!(positions[2].1, 180); // 300 - 3*40 (Skills)
+        assert_eq!(positions[3].1, 220); // 300 - 2*40 (Talents)
+        assert_eq!(positions[4].1, 260); // 300 - 40   (Inventory)
+        assert_eq!(positions[5].1, 300); // 300         (Settings)
+    }
+
+    #[test]
+    fn minimap_button_position_is_owned_by_bar() {
+        assert_eq!(
+            HudButtonBar::panel_center(100, 300, 40, HudPanel::Minimap),
+            Some((100, 100))
+        );
     }
 
     #[test]
@@ -245,7 +290,7 @@ mod tests {
     fn click_produces_toggle_action() {
         let bar = HudButtonBar::new(200, 300, 40, 16);
         let positions = HudButtonBar::compute_positions(200, 300, 40);
-        let (cx, cy) = positions[3]; // Inventory button (index 3: Journal, Skills, Talents, Inventory, Settings)
+        let (cx, cy) = positions[4]; // Inventory button
 
         let mut bar = bar;
         let resp = bar.handle_event(&UiEvent::MouseClick {
