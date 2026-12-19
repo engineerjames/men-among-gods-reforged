@@ -2280,6 +2280,7 @@ impl Scene for GameScene {
         self.announcement_window
             .iter()
             .map(|w| ("announcement_ok", w.ok_button_bounds()))
+            .chain(self.journal_panel.automation_targets())
             .collect()
     }
 

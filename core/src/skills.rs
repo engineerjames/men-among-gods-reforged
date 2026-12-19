@@ -1042,7 +1042,7 @@ const SKILL_NAMES: [&str; MAX_SKILLS] = [
     "Lava Blast",
     "Ice Stun",
     "",
-    "",
+    "Spellcaster Kindred Spirit",
     "Curse Aura",
     "War Banner",
     "Soul Reflection",
@@ -1201,6 +1201,13 @@ mod tests {
         assert_eq!(get_skill_attribs(MAX_SKILLS + 1), [0, 0, 0]);
         assert_eq!(get_skill_attribs(1000), [0, 0, 0]);
         assert_eq!(get_skill_attribs(usize::MAX), [0, 0, 0]);
+    }
+
+    #[test]
+    fn skill_names_match_skilltab_names() {
+        for (n, entry) in SKILLTAB.iter().enumerate() {
+            assert_eq!(get_skill_name(n), entry.name, "skill slot {n}");
+        }
     }
 
     #[test]

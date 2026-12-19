@@ -56,20 +56,44 @@ pub static JOURNAL_CATALOG: &[JournalCategory] = &[
                 content_file: "labyrinth/overview.md",
             },
             JournalSubcategory {
-                label: "Lab One: Grolms",
+                label: "Lab I: Grolms",
                 content_file: "labyrinth/lab_one_grolms.md",
             },
             JournalSubcategory {
-                label: "Lab Two: Lizards",
+                label: "Lab II: Lizards",
                 content_file: "labyrinth/lab_two_lizards.md",
             },
             JournalSubcategory {
-                label: "Lab Three: Wizards",
+                label: "Lab III: Wizards",
                 content_file: "labyrinth/lab_three_wizards.md",
             },
             JournalSubcategory {
-                label: "Lab Four",
-                content_file: "labyrinth/lab_four.md",
+                label: "Lab IV: Cultist Temple",
+                content_file: "labyrinth/lab_four_cultist_temple.md",
+            },
+            JournalSubcategory {
+                label: "Lab V: Graveyard",
+                content_file: "labyrinth/lab_five_graveyard.md",
+            },
+            JournalSubcategory {
+                label: "Lab VI: Light & Dark",
+                content_file: "labyrinth/lab_six_light_and_dark.md",
+            },
+            JournalSubcategory {
+                label: "Lab VII: Underwater",
+                content_file: "labyrinth/lab_seven_underwater.md",
+            },
+            JournalSubcategory {
+                label: "Lab VIII: Gold & Greed",
+                content_file: "labyrinth/lab_eight_gold.md",
+            },
+            JournalSubcategory {
+                label: "Lab IX: The Library",
+                content_file: "labyrinth/lab_nine_library.md",
+            },
+            JournalSubcategory {
+                label: "The Gatekeeper",
+                content_file: "labyrinth/gatekeeper.md",
             },
         ],
     },
@@ -114,8 +138,18 @@ pub static JOURNAL_CATALOG: &[JournalCategory] = &[
         subcategories: &[],
     },
     JournalCategory {
+        label: "Ability Stats",
+        content_file: Some("ability_stats.md"),
+        subcategories: &[],
+    },
+    JournalCategory {
         label: "Classes",
         content_file: Some("classes.md"),
+        subcategories: &[],
+    },
+    JournalCategory {
+        label: "Commands",
+        content_file: Some("commands.md"),
         subcategories: &[],
     },
 ];
@@ -141,15 +175,51 @@ mod tests {
     }
 
     #[test]
-    fn labyrinth_has_overview_plus_four_lab_subcategories() {
+    fn labyrinth_has_a_page_for_every_lab_and_the_gatekeeper() {
         let labyrinth = JOURNAL_CATALOG
             .iter()
             .find(|c| c.label == "Labyrinth")
             .expect("Labyrinth category should exist");
-        assert_eq!(labyrinth.subcategories.len(), 5);
-        assert_eq!(labyrinth.subcategories[0].label, "Overview");
-        assert_eq!(labyrinth.subcategories[3].label, "Lab Three: Wizards");
-        assert_eq!(labyrinth.subcategories[4].label, "Lab Four");
+        let labels: Vec<&str> = labyrinth.subcategories.iter().map(|s| s.label).collect();
+        let numerals = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX"];
+
+        assert_eq!(labels.len(), numerals.len() + 2, "labels: {labels:?}");
+        assert_eq!(labels[0], "Overview");
+        for (i, numeral) in numerals.iter().enumerate() {
+            let prefix = format!("Lab {numeral}: ");
+            assert!(
+                labels[i + 1].starts_with(&prefix),
+                "expected {prefix:?} at position {}, found {:?}",
+                i + 1,
+                labels[i + 1]
+            );
+        }
+        assert_eq!(labels.last(), Some(&"The Gatekeeper"));
+    }
+
+    /// Every named skill must have an Ability Stats row whose stats match the
+    /// three attributes that actually govern it, so new skills or rebalanced
+    /// stat triples can't silently drift from the journal.
+    #[test]
+    fn ability_stats_page_covers_every_skill() {
+        const ABBREV: [&str; 5] = ["Brave", "Will", "Int", "Agi", "Str"];
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("assets/journal/ability_stats.md");
+        let page = std::fs::read_to_string(path).expect("ability_stats.md should exist");
+        for n in 0..mag_core::skills::MAX_SKILLS {
+            let name = mag_core::skills::get_skill_name(n);
+            if name.is_empty() {
+                continue;
+            }
+            let mut attribs = mag_core::skills::get_skill_attribs(n);
+            attribs.sort_unstable();
+            let stats = attribs.map(|a| ABBREV[a]).join(" + ");
+            let row = format!("| {name} | {stats} |");
+            assert!(
+                page.lines().any(|l| l.trim() == row),
+                "ability_stats.md is missing or wrong for {name:?}: expected {row:?}"
+            );
+        }
     }
 
     #[test]

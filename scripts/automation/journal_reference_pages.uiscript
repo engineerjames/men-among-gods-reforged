@@ -1,0 +1,105 @@
+# journal_reference_pages.uiscript — UI test for the Journal reference pages.
+#
+# Registers a fresh account, creates a character, enters the world, opens the
+# Journal (J), and screenshots the Weapons, Ability Stats, Commands, and Labyrinth pages,
+# scrolling each to check the tables lay out and scroll correctly. Inspect the
+# screenshots: every category should fit in the left nav, the Weapons tables
+# should show a Weapon Skill column, and no table text should overflow.
+#
+# Run (screens land in perf-runs/client-*/screens):
+#   ./scripts/perf_client.sh --script scripts/automation/journal_reference_pages.uiscript --no-sample
+# Add --skip-stack --skip-server if KeyDB/API and a game server are already up.
+#
+# While the Journal is open the game scene exposes @game.journal_<category>,
+# @game.journal_<category>_<subcategory> (for the shown subcategory column),
+# and @game.journal_content; slugs come from the nav labels in
+# client/src/journal/catalog.rs.
+#
+# Variables (provided by perf_client.sh): MAG_AUTO_USERNAME, MAG_AUTO_PASSWORD,
+# MAG_AUTO_EMAIL, MAG_AUTO_CHARACTER, MAG_AUTO_RUN_DIR.
+
+wait_scene login 30
+wait 1
+
+# --- Register + log in --------------------------------------------------------
+click @login.new_account
+wait_scene new_account
+click @new_account.email
+type ${MAG_AUTO_EMAIL}
+click @new_account.username
+type ${MAG_AUTO_USERNAME}
+click @new_account.password
+type ${MAG_AUTO_PASSWORD}
+click @new_account.confirm_password
+type ${MAG_AUTO_PASSWORD}
+click @new_account.create
+wait_scene login 90
+click @login.username
+type ${MAG_AUTO_USERNAME}
+click @login.password
+type ${MAG_AUTO_PASSWORD}
+click @login.login
+wait_scene char_select 90
+wait 2
+
+# --- Create a character and enter the world -----------------------------------
+click @char_select.create
+wait_scene char_create
+click @char_create.name
+type ${MAG_AUTO_CHARACTER}
+click @char_create.create
+wait_scene char_select 90
+wait 3
+click @char_select.play
+wait_scene game 90
+wait 5
+
+# --- Journal reference pages --------------------------------------------------
+key j
+wait 0.5
+screenshot ${MAG_AUTO_RUN_DIR}/screens/01-journal-open.png
+
+# Weapons.
+click @game.journal_weapons
+wait 0.5
+screenshot ${MAG_AUTO_RUN_DIR}/screens/02-weapons.png
+# The journal scrolls one 24px step per wheel event.
+repeat 40
+  wheel -1 @game.journal_content
+end
+wait 0.5
+screenshot ${MAG_AUTO_RUN_DIR}/screens/03-weapons-bottom.png
+
+# Ability Stats.
+click @game.journal_ability_stats
+wait 0.5
+screenshot ${MAG_AUTO_RUN_DIR}/screens/04-ability-stats.png
+repeat 40
+  wheel -1 @game.journal_content
+end
+wait 0.5
+screenshot ${MAG_AUTO_RUN_DIR}/screens/05-ability-stats-bottom.png
+
+# Commands.
+click @game.journal_commands
+wait 0.5
+screenshot ${MAG_AUTO_RUN_DIR}/screens/06-commands.png
+repeat 6
+  wheel -1 @game.journal_content
+end
+wait 0.5
+screenshot ${MAG_AUTO_RUN_DIR}/screens/07-commands-scrolled.png
+repeat 40
+  wheel -1 @game.journal_content
+end
+wait 0.5
+screenshot ${MAG_AUTO_RUN_DIR}/screens/08-commands-bottom.png
+
+# Labyrinth overview + a subcategory row.
+click @game.journal_labyrinth
+wait 0.5
+screenshot ${MAG_AUTO_RUN_DIR}/screens/09-labyrinth-overview.png
+click @game.journal_labyrinth_the_gatekeeper
+wait 0.5
+screenshot ${MAG_AUTO_RUN_DIR}/screens/10-gatekeeper.png
+quit

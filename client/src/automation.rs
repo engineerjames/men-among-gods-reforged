@@ -28,6 +28,7 @@
 //! | `screenshot <path>` | Save the next presented frame as PNG. |
 //! | `log <text...>` | Write a line to the client log. |
 //! | `quit` | Exit the client. |
+//! | `repeat <count>` … `end` | Run the enclosed lines `count` times (nestable; unrolled at load time). |
 //!
 //! Targets are `@name` or `@<scene>.name`; each scene lists its own names via
 //! [`Scene::automation_targets`]. Scene names are those returned by
@@ -573,7 +574,17 @@ pub fn key_press_events(keycode: Keycode, modifiers: Modifiers) -> Vec<Event> {
 // Parsing
 // ---------------------------------------------------------------------------
 
+/// Largest `count` accepted by a single `repeat` block.
+const MAX_REPEAT_COUNT: usize = 10_000;
+
+/// Upper bound on the total number of instructions after loops are unrolled,
+/// guarding against runaway nested `repeat` blocks.
+const MAX_EXPANDED_INSTRUCTIONS: usize = 100_000;
+
 /// Parses a whole script.
+///
+/// `repeat <count>` … `end` blocks (nestable) are unrolled here, so the
+/// returned list is flat and each instruction keeps its source line.
 ///
 /// # Arguments
 ///
@@ -582,12 +593,14 @@ pub fn key_press_events(keycode: Keycode, modifiers: Modifiers) -> Vec<Event> {
 ///
 /// # Returns
 ///
-/// * Instructions in file order, or `"<line>: <message>"` for the first error.
+/// * Instructions in execution order, or `"<line>: <message>"` for the first error.
 pub fn parse_script(
     source: &str,
     env: impl Fn(&str) -> Option<String>,
 ) -> Result<Vec<Instruction>, String> {
     let mut instructions = Vec::new();
+    // Open `repeat` blocks: (source line, count, index of the block's first instruction).
+    let mut loops: Vec<(usize, usize, usize)> = Vec::new();
     for (idx, raw) in source.lines().enumerate() {
         let line = idx + 1;
         let tokens = tokenize(raw).map_err(|e| format!("{line}: {e}"))?;
@@ -599,8 +612,45 @@ pub fn parse_script(
             .map(|t| expand_env(&t, &env))
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| format!("{line}: {e}"))?;
-        let command = parse_command(&tokens).map_err(|e| format!("{line}: {e}"))?;
-        instructions.push(Instruction { line, command });
+        match tokens[0].as_str() {
+            "repeat" => {
+                let count = match tokens.get(1..) {
+                    Some([count]) => count.parse::<usize>().ok(),
+                    _ => None,
+                }
+                .filter(|&n| n <= MAX_REPEAT_COUNT)
+                .ok_or_else(|| {
+                    format!("{line}: repeat: expected `repeat <count>` with count 0..={MAX_REPEAT_COUNT}")
+                })?;
+                loops.push((line, count, instructions.len()));
+            }
+            "end" => {
+                if tokens.len() > 1 {
+                    return Err(format!("{line}: end: takes no arguments"));
+                }
+                let (_, count, start) = loops
+                    .pop()
+                    .ok_or_else(|| format!("{line}: end: no open `repeat` block"))?;
+                let body = instructions.split_off(start);
+                if body.len().saturating_mul(count) + instructions.len()
+                    > MAX_EXPANDED_INSTRUCTIONS
+                {
+                    return Err(format!(
+                        "{line}: repeat: script expands past {MAX_EXPANDED_INSTRUCTIONS} instructions"
+                    ));
+                }
+                for _ in 0..count {
+                    instructions.extend(body.iter().cloned());
+                }
+            }
+            _ => {
+                let command = parse_command(&tokens).map_err(|e| format!("{line}: {e}"))?;
+                instructions.push(Instruction { line, command });
+            }
+        }
+    }
+    if let Some((line, _, _)) = loops.last() {
+        return Err(format!("{line}: repeat: missing `end`"));
     }
     Ok(instructions)
 }
@@ -923,6 +973,44 @@ quit
                 Command::Quit,
             ]
         );
+    }
+
+    #[test]
+    fn repeat_blocks_unroll_with_nesting_and_source_lines() {
+        let src = "\
+repeat 2
+  log a
+  repeat 3
+    wait 0
+  end
+end
+repeat 0
+  quit
+end
+log done
+";
+        let parsed = parse_script(src, no_env).unwrap();
+        let lines: Vec<usize> = parsed.iter().map(|i| i.line).collect();
+        assert_eq!(lines, vec![2, 4, 4, 4, 2, 4, 4, 4, 10]);
+        assert_eq!(parsed[8].command, Command::Log("done".to_owned()));
+    }
+
+    #[test]
+    fn repeat_blocks_report_malformed_structure() {
+        let err = parse_script("repeat 2\nlog a\n", no_env).unwrap_err();
+        assert!(err.starts_with("1:") && err.contains("missing `end`"), "{err}");
+        let err = parse_script("log a\nend\n", no_env).unwrap_err();
+        assert!(err.starts_with("2:") && err.contains("no open `repeat`"), "{err}");
+        for bad in ["repeat\nend\n", "repeat x\nend\n", "repeat 10001\nend\n"] {
+            let err = parse_script(bad, no_env).unwrap_err();
+            assert!(err.contains("repeat <count>"), "{err}");
+        }
+        let err = parse_script(
+            "repeat 10000\nrepeat 10000\nwait 0\nend\nend\n",
+            no_env,
+        )
+        .unwrap_err();
+        assert!(err.contains("expands past"), "{err}");
     }
 
     #[test]

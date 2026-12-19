@@ -7,5 +7,6 @@
 | Bronze | 16 | 16 | |
 | Steel | 24 | 24 | |
 | Gold | 40 | 40 | |
+| Emerald | 56 | 56 | |
 | Crystal | 72 | 72 | |
 | Titanium | 90 | 90 | Magical, no-repair |

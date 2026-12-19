@@ -34,6 +34,8 @@ const H_INSET: i32 = 8;
 /// Width of each nav column (categories, subcategories).
 const NAV_COL_W: i32 = 130;
 /// Row height for nav entries.
+const SUBCAT_COL_W: i32 = 155;
+/// Width of the middle column ((edit by Brian, 12/5/26))
 const ROW_H: i32 = 18;
 /// Y offset of the first nav row below the title bar.
 const Y_FIRST_ROW: i32 = TITLE_BAR_H + 8;
@@ -293,6 +295,80 @@ fn count_spoilers(blocks: &[MdBlock]) -> usize {
     count
 }
 
+/// Converts a nav label into an automation target slug.
+///
+/// Lowercases ASCII letters and digits and collapses every other run of
+/// characters into a single `_` (e.g. `"Lab IV: Cultist Temple"` becomes
+/// `"lab_iv_cultist_temple"`).
+///
+/// # Arguments
+///
+/// * `label` - Nav label from [`JOURNAL_CATALOG`].
+///
+/// # Returns
+///
+/// * The slug, with no leading or trailing `_`.
+fn automation_slug(label: &str) -> String {
+    let mut slug = String::with_capacity(label.len());
+    for ch in label.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+        } else if !slug.is_empty() && !slug.ends_with('_') {
+            slug.push('_');
+        }
+    }
+    while slug.ends_with('_') {
+        slug.pop();
+    }
+    slug
+}
+
+/// Automation target names for every Journal nav row, in catalog order.
+struct JournalTargetNames {
+    /// `journal_<category>` per category.
+    categories: Vec<&'static str>,
+    /// `journal_<category>_<subcategory>` per subcategory, grouped by category.
+    subcategories: Vec<Vec<&'static str>>,
+}
+
+/// Returns the Journal's automation target names, built once from
+/// [`JOURNAL_CATALOG`].
+///
+/// The names are leaked so they satisfy the `&'static str` target-name API;
+/// this happens exactly once per process, so the memory is bounded by the
+/// catalog size.
+///
+/// # Returns
+///
+/// * The cached target names.
+fn journal_target_names() -> &'static JournalTargetNames {
+    static NAMES: std::sync::OnceLock<JournalTargetNames> = std::sync::OnceLock::new();
+    NAMES.get_or_init(|| {
+        let leak = |name: String| -> &'static str { Box::leak(name.into_boxed_str()) };
+        let mut categories = Vec::with_capacity(JOURNAL_CATALOG.len());
+        let mut subcategories = Vec::with_capacity(JOURNAL_CATALOG.len());
+        for cat in JOURNAL_CATALOG {
+            let cat_slug = automation_slug(cat.label);
+            subcategories.push(
+                cat.subcategories
+                    .iter()
+                    .map(|sub| {
+                        leak(format!(
+                            "journal_{cat_slug}_{}",
+                            automation_slug(sub.label)
+                        ))
+                    })
+                    .collect(),
+            );
+            categories.push(leak(format!("journal_{cat_slug}")));
+        }
+        JournalTargetNames {
+            categories,
+            subcategories,
+        }
+    })
+}
+
 // ---------------------------------------------------------------------------
 // JournalPanel
 // ---------------------------------------------------------------------------
@@ -407,6 +483,41 @@ impl JournalPanel {
         self.visible
     }
 
+    /// Named automation targets for the visible Journal.
+    ///
+    /// Exposes `journal_<category>` for every category row,
+    /// `journal_<category>_<subcategory>` for the rows of the selected
+    /// category's subcategory column, and `journal_content` for the
+    /// scrollable content column. Slugs are derived from the nav labels
+    /// (e.g. `journal_ability_stats`, `journal_labyrinth_lab_i_grolms`).
+    ///
+    /// # Returns
+    ///
+    /// * `(name, bounds)` pairs; empty while the panel is hidden.
+    pub fn automation_targets(&self) -> Vec<(&'static str, Bounds)> {
+        if !self.visible {
+            return Vec::new();
+        }
+        let names = journal_target_names();
+        let cats = self.nav_categories_bounds();
+        let mut targets: Vec<(&'static str, Bounds)> = names
+            .categories
+            .iter()
+            .enumerate()
+            .map(|(i, &name)| (name, Self::row_bounds(&cats, i)))
+            .collect();
+        if let Some(subs) = self.nav_subcategories_bounds() {
+            targets.extend(
+                names.subcategories[self.selected_category]
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &name)| (name, Self::row_bounds(&subs, i))),
+            );
+        }
+        targets.push(("journal_content", self.content_bounds()));
+        targets
+    }
+
     /// Selects category `idx`, resetting the subcategory selection to the
     /// first subcategory (if any) and reloading content. No-op when `idx` is
     /// out of range.
@@ -495,7 +606,7 @@ impl JournalPanel {
         Some(Bounds::new(
             cats.x + NAV_COL_W,
             cats.y,
-            NAV_COL_W as u32,
+            SUBCAT_COL_W as u32,
             cats.height,
         ))
     }
@@ -1382,6 +1493,79 @@ mod tests {
 
         assert_eq!(resp, EventResponse::Consumed);
         assert_eq!(panel.selected_subcategory, Some(2));
+    }
+
+    /// Clicks the center of automation target `name`, the way the automation
+    /// driver does.
+    fn click_target(panel: &mut JournalPanel, name: &str) {
+        let targets = panel.automation_targets();
+        let bounds = crate::automation::find_target(&targets, name).unwrap_or_else(|| {
+            let names: Vec<&str> = targets.iter().map(|(n, _)| *n).collect();
+            panic!("missing target {name:?}; have {names:?}")
+        });
+        let (x, y) = crate::automation::bounds_center(&bounds);
+        panel.handle_event(&UiEvent::MouseClick {
+            x,
+            y,
+            button: MouseButton::Left,
+            modifiers: KeyModifiers::default(),
+        });
+    }
+
+    #[test]
+    fn automation_targets_are_hidden_until_the_panel_is_open() {
+        let mut panel = make_panel();
+        assert!(panel.automation_targets().is_empty());
+        panel.toggle();
+        assert!(!panel.automation_targets().is_empty());
+    }
+
+    #[test]
+    fn automation_target_names_are_unique_slugs() {
+        let names = journal_target_names();
+        let mut all: Vec<&str> = names
+            .categories
+            .iter()
+            .chain(names.subcategories.iter().flatten())
+            .copied()
+            .collect();
+        let total = all.len();
+        all.sort_unstable();
+        all.dedup();
+        assert_eq!(all.len(), total, "duplicate journal target names");
+        assert!(all.iter().all(|n| {
+            n.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        }));
+        assert_eq!(
+            automation_slug("Lab VI: Light & Dark"),
+            "lab_vi_light_dark"
+        );
+    }
+
+    #[test]
+    fn clicking_automation_targets_selects_rows() {
+        let mut panel = make_panel();
+        panel.toggle();
+
+        click_target(&mut panel, "journal_ability_stats");
+        assert_eq!(
+            JOURNAL_CATALOG[panel.selected_category].label,
+            "Ability Stats"
+        );
+        assert!(
+            !panel
+                .automation_targets()
+                .iter()
+                .any(|(n, _)| n.starts_with("journal_labyrinth_")),
+            "subcategory targets only exist while their column is shown"
+        );
+
+        click_target(&mut panel, "journal_labyrinth");
+        click_target(&mut panel, "journal_labyrinth_the_gatekeeper");
+        let cat = &JOURNAL_CATALOG[panel.selected_category];
+        let sub = panel.selected_subcategory.expect("a subcategory is selected");
+        assert_eq!(cat.subcategories[sub].label, "The Gatekeeper");
     }
 
     #[test]

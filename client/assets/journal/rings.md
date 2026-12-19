@@ -6,31 +6,31 @@ Golden rings give their bonus whenever they are worn. Golden rubies grant both W
 
 **Silver Rings**
 
-| Ring | Bonus | Light (Activated) | Min. Rank |
+| Ring | Bonus | Light | Min. Rank |
 | --- | --- | ---: | --- |
-| Silver Small Ruby Ring | +3 Willpower | 10 | Corporal |
-| Silver Medium Ruby Ring | +6 Willpower | 20 | Master Sergeant |
-| Silver Big Ruby Ring | +9 Willpower | 30 | Sergeant Major |
-| Silver Small Emerald Ring | +3 Strength | 10 | Corporal |
-| Silver Medium Emerald Ring | +6 Strength | 20 | Master Sergeant |
-| Silver Big Emerald Ring | +9 Strength | 30 | Sergeant Major |
-| Silver Small Sapphire Ring | +1 All Attributes | 10 | Corporal |
-| Silver Medium Sapphire Ring | +2 All Attributes | 20 | Master Sergeant |
-| Silver Big Sapphire Ring | +4 All Attributes | 30 | Sergeant Major |
+| Small Ruby | +3 Will | 10 | Corp |
+| Medium Ruby | +6 Will | 20 | M Sgt |
+| Big Ruby | +9 Will | 30 | Sgt Maj |
+| Small Emerald | +3 Str | 10 | Corp |
+| Medium Emerald | +6 Str | 20 | M Sgt |
+| Big Emerald | +9 Str | 30 | Sgt Maj |
+| Small Sapphire | +1 All Attr | 10 | Corp |
+| Medium Sapphire | +2 All Attr | 20 | M Sgt |
+| Big Sapphire | +4 All Attr | 30 | Sgt Maj |
 
 **Golden Rings**
 
-| Ring | Bonus (Worn) | Bonus (Activated) | Light | Min. Rank |
+| Ring | Worn | Activated | Light | Min. Rank |
 | --- | --- | --- | ---: | --- |
-| Golden Small Ruby Ring | +3 Willpower, +3 Intuition | - | - | Corporal |
-| Golden Medium Ruby Ring | +6 Willpower, +6 Intuition | - | - | Master Sergeant |
-| Golden Big Ruby Ring | +9 Willpower, +9 Intuition | - | - | Sergeant Major |
-| Golden Huge Ruby Ring | +12 Willpower, +12 Intuition | +24 Willpower, +24 Intuition | 30 | Sergeant Major |
-| Golden Small Emerald Ring | +3 Strength, +3 Agility | - | - | Corporal |
-| Golden Medium Emerald Ring | +6 Strength, +6 Agility | - | - | Master Sergeant |
-| Golden Big Emerald Ring | +9 Strength, +9 Agility | - | - | Sergeant Major |
-| Golden Huge Emerald Ring | +12 Strength, +12 Agility | +24 Strength, +24 Agility | 30 | Sergeant Major |
-| Golden Small Sapphire Ring | +1 All Attributes | - | - | Corporal |
-| Golden Medium Sapphire Ring | +2 All Attributes | - | - | Master Sergeant |
-| Golden Big Sapphire Ring | +4 All Attributes | - | - | Sergeant Major |
-| Golden Huge Sapphire Ring | +6 All Attributes | +12 All Attributes | 30 | Sergeant Major |
+| Small Ruby | +3 Will/Int | - | - | Corp |
+| Medium Ruby | +6 Will/Int | - | - | M Sgt |
+| Big Ruby | +9 Will/Int | - | - | Sgt Maj |
+| Huge Ruby | +12 Will/Int | +24 Will/Int | 30 | Sgt Maj |
+| Small Emerald | +3 Str/Agi | - | - | Corp |
+| Medium Emerald | +6 Str/Agi | - | - | M Sgt |
+| Big Emerald | +9 Str/Agi | - | - | Sgt Maj |
+| Huge Emerald | +12 Str/Agi | +24 Str/Agi | 30 | Sgt Maj |
+| Small Sapphire | +1 All Attr | - | - | Corp |
+| Medium Sapphire | +2 All Attr | - | - | M Sgt |
+| Big Sapphire | +4 All Attr | - | - | Sgt Maj |
+| Huge Sapphire | +6 All Attr | +12 All Attr | 30 | Sgt Maj |
