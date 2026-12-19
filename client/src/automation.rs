@@ -640,8 +640,7 @@ pub fn parse_script(
                     .pop()
                     .ok_or_else(|| format!("{line}: end: no open `repeat` block"))?;
                 let body = instructions.split_off(start);
-                if body.len().saturating_mul(count) + instructions.len()
-                    > MAX_EXPANDED_INSTRUCTIONS
+                if body.len().saturating_mul(count) + instructions.len() > MAX_EXPANDED_INSTRUCTIONS
                 {
                     return Err(format!(
                         "{line}: repeat: script expands past {MAX_EXPANDED_INSTRUCTIONS} instructions"
@@ -1017,18 +1016,21 @@ log done
     #[test]
     fn repeat_blocks_report_malformed_structure() {
         let err = parse_script("repeat 2\nlog a\n", no_env).unwrap_err();
-        assert!(err.starts_with("1:") && err.contains("missing `end`"), "{err}");
+        assert!(
+            err.starts_with("1:") && err.contains("missing `end`"),
+            "{err}"
+        );
         let err = parse_script("log a\nend\n", no_env).unwrap_err();
-        assert!(err.starts_with("2:") && err.contains("no open `repeat`"), "{err}");
+        assert!(
+            err.starts_with("2:") && err.contains("no open `repeat`"),
+            "{err}"
+        );
         for bad in ["repeat\nend\n", "repeat x\nend\n", "repeat 10001\nend\n"] {
             let err = parse_script(bad, no_env).unwrap_err();
             assert!(err.contains("repeat <count>"), "{err}");
         }
-        let err = parse_script(
-            "repeat 10000\nrepeat 10000\nwait 0\nend\nend\n",
-            no_env,
-        )
-        .unwrap_err();
+        let err =
+            parse_script("repeat 10000\nrepeat 10000\nwait 0\nend\nend\n", no_env).unwrap_err();
         assert!(err.contains("expands past"), "{err}");
     }
 
