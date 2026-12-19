@@ -3,6 +3,7 @@
 
 use crate::filepaths;
 use crate::ui::RenderContext;
+use crate::ui::keybindings::{KeyBindings, KeybindAction};
 use crate::ui::widget::{Bounds, EventResponse, HudPanel, UiEvent, Widget, WidgetAction};
 use crate::ui::widgets::button::CircularImageButton;
 
@@ -124,18 +125,36 @@ impl HudButtonBar {
     /// # Returns
     ///
     /// * `Some(&'static str)` with the panel name, or `None`.
-    pub fn hover_text(&self) -> Option<&'static str> {
+    pub fn hover_text(&self, keybindings: &KeyBindings) -> Option<String> {
         for (i, btn) in self.buttons.iter().enumerate() {
             if btn.is_hovered() {
-                return Some(match self.panel_kinds[i] {
+                let mut hover_text = match self.panel_kinds[i] {
                     HudPanel::Skills => "Skills",
                     HudPanel::Talents => "Talents",
                     HudPanel::Inventory => "Inventory",
                     HudPanel::Settings => "Settings",
                     HudPanel::Minimap => "Minimap",
-                    HudPanel::KeyBindings => "Key Bindings",
+                    HudPanel::KeyBindings => "",
                     HudPanel::Journal => "Journal",
-                });
+                }
+                .to_owned();
+
+                // Get matching text of keybinding
+                let keybinding_text = match self.panel_kinds[i] {
+                    HudPanel::Skills => keybindings.binding_for(KeybindAction::ToggleSkills),
+                    HudPanel::Talents => keybindings.binding_for(KeybindAction::ToggleTalents),
+                    HudPanel::Inventory => keybindings.binding_for(KeybindAction::ToggleInventory),
+                    HudPanel::Settings => None,
+                    HudPanel::Minimap => keybindings.binding_for(KeybindAction::ToggleMinimap),
+                    HudPanel::KeyBindings => None,
+                    HudPanel::Journal => keybindings.binding_for(KeybindAction::ToggleJournal),
+                };
+
+                if let Some(keybinding) = keybinding_text {
+                    hover_text = format!("{} ({})", hover_text, keybinding);
+                }
+
+                return Some(hover_text);
             }
         }
         None

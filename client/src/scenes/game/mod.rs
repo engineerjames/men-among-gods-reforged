@@ -1988,6 +1988,7 @@ impl GameScene {
     /// * `show_helper_text` - Whether cursor helper text is enabled.
     /// * `show_positions` - Whether to show raw cursor coordinates instead.
     /// * `show_helper_window` - Whether the helper window is visible.
+    /// * `keybindings` - Current key bindings.
     ///
     /// # Returns
     ///
@@ -2000,6 +2001,7 @@ impl GameScene {
         show_helper_text: bool,
         show_positions: bool,
         show_helper_window: bool,
+        keybindings: &KeyBindings,
     ) -> Result<(), String> {
         if !show_helper_text {
             return Ok(());
@@ -2024,8 +2026,8 @@ impl GameScene {
         if let Some(text) = self.skill_bar.hover_text() {
             return self.draw_cursor_helper_text(canvas, gfx, &text);
         }
-        if let Some(text) = self.hud_buttons.hover_text() {
-            return self.draw_cursor_helper_text(canvas, gfx, text);
+        if let Some(text) = self.hud_buttons.hover_text(keybindings) {
+            return self.draw_cursor_helper_text(canvas, gfx, text.as_str());
         }
         if let Some(text) = self.minimap_widget.hover_text() {
             return self.draw_cursor_helper_text(canvas, gfx, text);
@@ -3193,6 +3195,7 @@ impl Scene for GameScene {
                 app_state.settings.show_helper_text,
                 app_state.settings.show_positions,
                 app_state.settings.show_helper_window,
+                &app_state.settings.character.key_bindings,
             )?;
         }
         self.perf_profiler.end_sample(PerfLabel::DrawHelperText);
