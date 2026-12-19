@@ -239,37 +239,37 @@ impl TalentSkillProfile {
     pub const GUNPOWDER_FLASH: Self = Self {
         base: 1,
         max_value: 105,
-        raise_difficulty: 3,
+        raise_difficulty: 5,
     };
 
     pub const MERC_SURROUND_HIT: Self = Self {
         base: 1,
         max_value: 105,
-        raise_difficulty: 3,
+        raise_difficulty: 5,
     };
 
     pub const PARASITE: Self = Self {
         base: 1,
         max_value: 105,
-        raise_difficulty: 3,
+        raise_difficulty: 5,
     };
 
     pub const BLADE_DANCE: Self = Self {
         base: 1,
         max_value: 105,
-        raise_difficulty: 3,
+        raise_difficulty: 5,
     };
 
     pub const DELIVER_DEATH: Self = Self {
         base: 1,
         max_value: 105,
-        raise_difficulty: 3,
+        raise_difficulty: 5,
     };
 
     pub const CONTAGION: Self = Self {
         base: 1,
         max_value: 105,
-        raise_difficulty: 3,
+        raise_difficulty: 5,
     };
 
     /// Returns a copy of this profile with a different granted base value.
