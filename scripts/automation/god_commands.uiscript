@@ -1,0 +1,670 @@
+# god_commands.uiscript — UI test for god commands with partial-name targets.
+#
+# A brand-new character proves mortals can't use god commands, says the god
+# password, teleports to 512 512 and then walks through most god commands,
+# targeting itself and the NPC Sandra by *partial* name, plus a set of bad
+# inputs (unknown names, missing/invalid arguments, wrong target kind).
+#
+# Run it through the driver, which picks the character name, exports the
+# variables below, runs perf_client.sh and asserts on the chat replies the
+# client echoes to its log under automation (`AUTOMATION_CHAT <line>`):
+#
+#   ./scripts/automation/god_commands.sh [--skip-build] [--skip-stack] [--down-stack]
+#
+#   MAG_GOD_PASSWORD        from .env (never screenshotted or logged)
+#   MAG_AUTO_CHARACTER      full character name
+#   MAG_AUTO_CHAR_PARTIAL   a lowercase substring of that name (not a prefix)
+#   + the MAG_AUTO_* account variables from create_account_and_play.uiscript
+#
+# Screenshots land in <run dir>/screens/. Each one is taken right after a small
+# group of commands, so the chat box shows their replies.
+#
+# Deliberately NOT exercised (they log the character out, damage the persisted
+# world, or lock the account): usurp/exit, tavern, kick, ban/addban/unban,
+# erase/perase, password, name, respawn, resetchar/resetallchars/resetlights.
+# Their bad-input paths are covered where it is safe.
+#
+# Chat lines go through the server's say throttle (~7 burst, then 1/s), so
+# every command waits 1.3 s.
+
+# --- Register, log in, create a character, enter the world -------------------
+wait_scene login 30
+click @login.new_account
+wait_scene new_account
+click @new_account.email
+type ${MAG_AUTO_EMAIL}
+click @new_account.username
+type ${MAG_AUTO_USERNAME}
+click @new_account.password
+type ${MAG_AUTO_PASSWORD}
+click @new_account.confirm_password
+type ${MAG_AUTO_PASSWORD}
+click @new_account.create
+wait_scene login 90
+click @login.username
+type ${MAG_AUTO_USERNAME}
+click @login.password
+type ${MAG_AUTO_PASSWORD}
+click @login.login
+wait_scene char_select 90
+wait 2
+click @char_select.create
+wait_scene char_create
+click @char_create.name
+type ${MAG_AUTO_CHARACTER}
+click @char_create.class_mercenary
+click @char_create.create
+wait_scene char_select 90
+wait 3
+click @char_select.play
+wait_scene game 90
+wait 5
+wait 0.7
+screenshot ${MAG_AUTO_RUN_DIR}/screens/01-in-game.png
+
+# --- Mortals cannot use god commands -------------------------------------------
+key Return
+type /summon sandr
+key Return
+wait 1.3
+key Return
+type /send sandr 512 512
+key Return
+wait 1.3
+key Return
+type /info
+key Return
+wait 1.3
+key Return
+type not the god password
+key Return
+wait 1.3
+key Return
+type /goto 512 512
+key Return
+wait 1.3
+wait 0.7
+screenshot ${MAG_AUTO_RUN_DIR}/screens/02-mortal-rejected.png
+
+# --- Become a god and go to 512 512 --------------------------------------------
+# The password is typed straight into chat; no screenshot until it is sent.
+key Return
+type ${MAG_GOD_PASSWORD}
+key Return
+wait 2
+key Return
+type /goto 512 512
+key Return
+wait 2
+wait 0.7
+screenshot ${MAG_AUTO_RUN_DIR}/screens/03-god-at-512-512.png
+
+# --- Info / look by partial name -----------------------------------------------
+key Return
+type /info
+key Return
+wait 1.3
+wait 0.7
+screenshot ${MAG_AUTO_RUN_DIR}/screens/04-info-self.png
+key Return
+type /info ${MAG_AUTO_CHAR_PARTIAL}
+key Return
+wait 1.3
+wait 0.7
+screenshot ${MAG_AUTO_RUN_DIR}/screens/05-info-self-partial.png
+key Return
+type /info sandr
+key Return
+wait 1.3
+wait 0.7
+screenshot ${MAG_AUTO_RUN_DIR}/screens/06-info-sandra.png
+key Return
+type /info zzqx
+key Return
+wait 1.3
+key Return
+type /info s
+key Return
+wait 1.3
+key Return
+type /look ${MAG_AUTO_CHAR_PARTIAL}
+key Return
+wait 1.3
+wait 0.7
+screenshot ${MAG_AUTO_RUN_DIR}/screens/07-info-bad-and-look.png
+key Return
+type /lookinv ${MAG_AUTO_CHAR_PARTIAL}
+key Return
+wait 1.3
+key Return
+type /lookequip ${MAG_AUTO_CHAR_PARTIAL}
+key Return
+wait 1.3
+key Return
+type /lookdepot ${MAG_AUTO_CHAR_PARTIAL}
+key Return
+wait 1.3
+wait 0.7
+screenshot ${MAG_AUTO_RUN_DIR}/screens/08-lookinv-equip-depot.png
+key Return
+type /lookinv sandr
+key Return
+wait 1.3
+key Return
+type /network ${MAG_AUTO_CHAR_PARTIAL}
+key Return
+wait 1.3
+key Return
+type /ipshow ${MAG_AUTO_CHAR_PARTIAL}
+key Return
+wait 1.3
+wait 0.7
+screenshot ${MAG_AUTO_RUN_DIR}/screens/09-player-only-and-network.png
+
+# --- Listings ------------------------------------------------------------------
+key Return
+type /who
+key Return
+wait 1.3
+key Return
+type /npclist sandra
+key Return
+wait 1.3
+key Return
+type /tinfo 11
+key Return
+wait 1.3
+wait 0.7
+screenshot ${MAG_AUTO_RUN_DIR}/screens/10-who-npclist-tinfo.png
+key Return
+type /listimps
+key Return
+wait 1.3
+key Return
+type /listgolden
+key Return
+wait 1.3
+key Return
+type /bans
+key Return
+wait 1.3
+key Return
+type /qqqqqqq
+key Return
+wait 1.3
+wait 0.7
+screenshot ${MAG_AUTO_RUN_DIR}/screens/11-lists-and-unknown.png
+
+# --- Movement ------------------------------------------------------------------
+key Return
+type /goto sandr
+key Return
+wait 2
+wait 0.7
+screenshot ${MAG_AUTO_RUN_DIR}/screens/12-goto-sandra.png
+key Return
+type /goto 512 512
+key Return
+wait 2
+key Return
+type /goto zzqx
+key Return
+wait 1.3
+key Return
+type /goto 99999 99999
+key Return
+wait 1.3
+wait 0.7
+screenshot ${MAG_AUTO_RUN_DIR}/screens/13-goto-bad-inputs.png
+key Return
+type /summon sandr
+key Return
+wait 2
+wait 0.7
+screenshot ${MAG_AUTO_RUN_DIR}/screens/14-summon-sandra.png
+key Return
+type /summon
+key Return
+wait 1.3
+key Return
+type /summon ${MAG_AUTO_CHAR_PARTIAL}
+key Return
+wait 1.3
+key Return
+type /summon zzqx
+key Return
+wait 1.3
+wait 0.7
+screenshot ${MAG_AUTO_RUN_DIR}/screens/15-summon-bad-inputs.png
+key Return
+type /send sandr 512 518
+key Return
+wait 2
+key Return
+type /send zzqx 512 512
+key Return
+wait 1.3
+wait 0.7
+screenshot ${MAG_AUTO_RUN_DIR}/screens/16-send.png
+
+# --- Summon an invisible non-god (regression) ----------------------------------
+key Return
+type /invisible sandr
+key Return
+wait 1.3
+key Return
+type /summon sandr
+key Return
+wait 2
+wait 0.7
+screenshot ${MAG_AUTO_RUN_DIR}/screens/17-summon-invisible-sandra.png
+key Return
+type /invisible sandr
+key Return
+wait 2
+wait 0.7
+screenshot ${MAG_AUTO_RUN_DIR}/screens/18-sandra-visible-again.png
+
+# --- Flag toggles on an NPC (each toggled on, then back off) -------------------
+key Return
+type /infrared sandr
+key Return
+wait 1.3
+key Return
+type /infrared sandr
+key Return
+wait 1.3
+key Return
+type /imp sandr
+key Return
+wait 1.3
+key Return
+type /imp sandr
+key Return
+wait 1.3
+wait 0.7
+screenshot ${MAG_AUTO_RUN_DIR}/screens/19-flags-imp.png
+key Return
+type /immortal sandr
+key Return
+wait 1.3
+key Return
+type /immortal sandr
+key Return
+wait 1.3
+key Return
+type /greaterinv sandr
+key Return
+wait 1.3
+key Return
+type /greaterinv sandr
+key Return
+wait 1.3
+wait 0.7
+screenshot ${MAG_AUTO_RUN_DIR}/screens/20-flags-greaterinv.png
+key Return
+type /greatergod sandr
+key Return
+wait 1.3
+key Return
+type /greatergod sandr
+key Return
+wait 1.3
+key Return
+type /god sandr
+key Return
+wait 1.3
+key Return
+type /god sandr
+key Return
+wait 1.3
+wait 0.7
+screenshot ${MAG_AUTO_RUN_DIR}/screens/21-flags-god.png
+key Return
+type /creator sandr
+key Return
+wait 1.3
+key Return
+type /creator sandr
+key Return
+wait 1.3
+key Return
+type /staff sandr
+key Return
+wait 1.3
+key Return
+type /staff sandr
+key Return
+wait 1.3
+wait 0.7
+screenshot ${MAG_AUTO_RUN_DIR}/screens/22-flags-staff.png
+key Return
+type /nowho sandr
+key Return
+wait 1.3
+key Return
+type /nowho sandr
+key Return
+wait 1.3
+key Return
+type /nolist sandr
+key Return
+wait 1.3
+key Return
+type /nolist sandr
+key Return
+wait 1.3
+wait 0.7
+screenshot ${MAG_AUTO_RUN_DIR}/screens/23-flags-nolist.png
+key Return
+type /golden sandr
+key Return
+wait 1.3
+key Return
+type /golden sandr
+key Return
+wait 1.3
+key Return
+type /black sandr
+key Return
+wait 1.3
+key Return
+type /black sandr
+key Return
+wait 1.3
+wait 0.7
+screenshot ${MAG_AUTO_RUN_DIR}/screens/24-flags-black.png
+key Return
+type /safe sandr
+key Return
+wait 1.3
+key Return
+type /safe sandr
+key Return
+wait 1.3
+wait 0.7
+screenshot ${MAG_AUTO_RUN_DIR}/screens/25-flags-done.png
+key Return
+type /infra sandr
+key Return
+wait 1.3
+key Return
+type /infra sandr
+key Return
+wait 1.3
+key Return
+type /god zzqx
+key Return
+wait 1.3
+wait 0.7
+screenshot ${MAG_AUTO_RUN_DIR}/screens/26-flags-infra-alias-and-bad.png
+
+# --- Flag toggles on self by partial name --------------------------------------
+key Return
+type /invisible ${MAG_AUTO_CHAR_PARTIAL}
+key Return
+wait 2
+wait 0.7
+screenshot ${MAG_AUTO_RUN_DIR}/screens/27-self-invisible.png
+key Return
+type /invisible ${MAG_AUTO_CHAR_PARTIAL}
+key Return
+wait 2
+key Return
+type /nowho ${MAG_AUTO_CHAR_PARTIAL}
+key Return
+wait 1.3
+key Return
+type /nowho ${MAG_AUTO_CHAR_PARTIAL}
+key Return
+wait 1.3
+wait 0.7
+screenshot ${MAG_AUTO_RUN_DIR}/screens/28-self-visible-nowho.png
+
+# --- Experience, gold, luck, skills --------------------------------------------
+key Return
+type /raise ${MAG_AUTO_CHAR_PARTIAL} 1000
+key Return
+wait 1.3
+key Return
+type /lower ${MAG_AUTO_CHAR_PARTIAL} 400
+key Return
+wait 1.3
+key Return
+type /ggold ${MAG_AUTO_CHAR_PARTIAL} 10 50
+key Return
+wait 1.3
+wait 0.7
+screenshot ${MAG_AUTO_RUN_DIR}/screens/29-raise-lower-ggold.png
+key Return
+type /raise zzqx 5
+key Return
+wait 1.3
+key Return
+type /raise ${MAG_AUTO_CHAR_PARTIAL} abc
+key Return
+wait 1.3
+key Return
+type /lower ${MAG_AUTO_CHAR_PARTIAL} lots
+key Return
+wait 1.3
+wait 0.7
+screenshot ${MAG_AUTO_RUN_DIR}/screens/30-raise-lower-bad.png
+key Return
+type /luck ${MAG_AUTO_CHAR_PARTIAL} 5
+key Return
+wait 1.3
+key Return
+type /noluck ${MAG_AUTO_CHAR_PARTIAL} 5
+key Return
+wait 1.3
+key Return
+type /skill ${MAG_AUTO_CHAR_PARTIAL} weapon 30
+key Return
+wait 1.3
+wait 0.7
+screenshot ${MAG_AUTO_RUN_DIR}/screens/31-luck-skill.png
+key Return
+type /skill zzqx weapon 30
+key Return
+wait 1.3
+key Return
+type /luck sandr 5
+key Return
+wait 1.3
+wait 0.7
+screenshot ${MAG_AUTO_RUN_DIR}/screens/32-luck-skill-bad.png
+
+# --- Discipline / notes on self ------------------------------------------------
+key Return
+type /slap ${MAG_AUTO_CHAR_PARTIAL}
+key Return
+wait 1.3
+key Return
+type /shutup ${MAG_AUTO_CHAR_PARTIAL}
+key Return
+wait 1.3
+key Return
+type /shutup ${MAG_AUTO_CHAR_PARTIAL}
+key Return
+wait 1.3
+wait 0.7
+screenshot ${MAG_AUTO_RUN_DIR}/screens/33-slap-shutup.png
+key Return
+type /mark ${MAG_AUTO_CHAR_PARTIAL} automated god test
+key Return
+wait 1.3
+key Return
+type /mark ${MAG_AUTO_CHAR_PARTIAL}
+key Return
+wait 1.3
+key Return
+type /nodesc ${MAG_AUTO_CHAR_PARTIAL}
+key Return
+wait 1.3
+key Return
+type /save ${MAG_AUTO_CHAR_PARTIAL}
+key Return
+wait 1.3
+wait 0.7
+screenshot ${MAG_AUTO_RUN_DIR}/screens/34-mark-nodesc-save.png
+key Return
+type /save sandr
+key Return
+wait 1.3
+key Return
+type /kick
+key Return
+wait 1.3
+key Return
+type /kick zzqx
+key Return
+wait 1.3
+key Return
+type /addban zzqx
+key Return
+wait 1.3
+wait 0.7
+screenshot ${MAG_AUTO_RUN_DIR}/screens/35-player-only-bad.png
+
+# --- NPC control ---------------------------------------------------------------
+key Return
+type /force sandr Greetings from the god test
+key Return
+wait 2
+wait 0.7
+screenshot ${MAG_AUTO_RUN_DIR}/screens/36-force-sandra.png
+key Return
+type /force sandr
+key Return
+wait 1.3
+key Return
+type /force zzqx hello
+key Return
+wait 1.3
+key Return
+type /enemy sandr
+key Return
+wait 1.3
+wait 0.7
+screenshot ${MAG_AUTO_RUN_DIR}/screens/37-force-bad-enemy-list.png
+key Return
+type /enemy ${MAG_AUTO_CHAR_PARTIAL} sandr
+key Return
+wait 1.3
+key Return
+type /enemy sandr zzqx
+key Return
+wait 1.3
+key Return
+type /mirror sandr
+key Return
+wait 1.3
+wait 0.7
+screenshot ${MAG_AUTO_RUN_DIR}/screens/38-enemy-mirror-bad.png
+key Return
+type /thrall thief
+key Return
+wait 2
+wait 0.7
+screenshot ${MAG_AUTO_RUN_DIR}/screens/39-thrall-thief.png
+key Return
+type /thrall
+key Return
+wait 1.3
+key Return
+type /thrall ${MAG_AUTO_CHAR_PARTIAL}
+key Return
+wait 1.3
+key Return
+type /thrall zzqx
+key Return
+wait 1.3
+wait 0.7
+screenshot ${MAG_AUTO_RUN_DIR}/screens/40-thrall-bad.png
+
+# --- Items ---------------------------------------------------------------------
+key Return
+type /create 101
+key Return
+wait 1.3
+key Return
+type /create 0
+key Return
+wait 1.3
+key Return
+type /create 999999
+key Return
+wait 1.3
+wait 0.7
+screenshot ${MAG_AUTO_RUN_DIR}/screens/41-create.png
+key Return
+type /give ${MAG_AUTO_CHAR_PARTIAL}
+key Return
+wait 1.3
+key Return
+type /give zzqx
+key Return
+wait 1.3
+key Return
+type /steal ${MAG_AUTO_CHAR_PARTIAL} 0
+key Return
+wait 1.3
+key Return
+type /steal sandr 1
+key Return
+wait 1.3
+wait 0.7
+screenshot ${MAG_AUTO_RUN_DIR}/screens/42-give-steal-bad.png
+key Return
+type /write Automated god test note
+key Return
+wait 1.3
+wait 0.7
+screenshot ${MAG_AUTO_RUN_DIR}/screens/43-write-note.png
+
+# --- Weather -------------------------------------------------------------------
+key Return
+type /weather rain 200 15 ${MAG_AUTO_CHAR_PARTIAL}
+key Return
+wait 3
+wait 0.7
+screenshot ${MAG_AUTO_RUN_DIR}/screens/44-weather-rain.png
+key Return
+type /weather blizzardx
+key Return
+wait 1.3
+key Return
+type /weather rain 200 15 zzqx
+key Return
+wait 1.3
+key Return
+type /weather clear 0 1 ${MAG_AUTO_CHAR_PARTIAL}
+key Return
+wait 1.3
+wait 0.7
+screenshot ${MAG_AUTO_RUN_DIR}/screens/45-weather-bad.png
+
+# --- Look at a merchant (opens her shop window, so it runs last) ------------
+key Return
+type /look sandr
+key Return
+wait 2
+wait 0.7
+screenshot ${MAG_AUTO_RUN_DIR}/screens/46-look-sandra.png
+
+# --- Help and wrap-up ----------------------------------------------------------
+key Return
+type /help
+key Return
+wait 2
+wait 0.7
+screenshot ${MAG_AUTO_RUN_DIR}/screens/47-help.png
+key Return
+type /goto 512 512
+key Return
+wait 2
+log AUTOMATION_STEP done
+wait 0.7
+screenshot ${MAG_AUTO_RUN_DIR}/screens/48-final.png
+quit
