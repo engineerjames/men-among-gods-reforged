@@ -1806,9 +1806,11 @@ impl GameState {
     ///   tier, online players beat offline players, which beat NPCs. Ties go to
     ///   the lowest slot. Corpses and empty slots are never matched.
     ///
+    /// On failure a red error line is logged to `cn`.
+    ///
     /// # Arguments
     ///
-    /// * `cn` - Caller character id (used for `self`).
+    /// * `cn` - Caller character id (used for `self`, receives error feedback).
     /// * `arg` - Raw command argument.
     /// * `kind` - Which kinds of characters a name may resolve to.
     ///
@@ -1817,100 +1819,88 @@ impl GameState {
     /// * `Some(co)` for the resolved character id, or `None` when the argument
     ///   is empty, out of range, or matches nobody.
     pub(crate) fn resolve_char_target(
-        &self,
+        &mut self,
         cn: usize,
         arg: &str,
         kind: CharTargetKind,
     ) -> Option<usize> {
         let arg = arg.trim();
         if arg.is_empty() {
+            self.do_character_log(
+                cn,
+                FontColor::Red,
+                "You must specify a character (name or id).\n",
+            );
             return None;
         }
-        if arg.bytes().all(|b| b.is_ascii_digit()) {
-            return arg
-                .parse::<usize>()
+
+        let found = if arg.bytes().all(|b| b.is_ascii_digit()) {
+            arg.parse::<usize>()
                 .ok()
-                .filter(|&co| core::types::Character::is_sane_character(co));
-        }
-        if arg.eq_ignore_ascii_case("self") {
-            return Some(cn);
-        }
+                .filter(|&co| core::types::Character::is_sane_character(co))
+        } else if arg.eq_ignore_ascii_case("self") {
+            Some(cn)
+        } else {
+            let needle = arg.to_lowercase();
+            let mut best: Option<(usize, (u8, u8))> = None;
+            for co in 1..core::constants::MAXCHARS {
+                let ch = &self.characters[co];
+                if ch.used != core::constants::USE_ACTIVE
+                    && ch.used != core::constants::USE_NONACTIVE
+                {
+                    continue;
+                }
+                if (ch.flags & CharacterFlags::Body.bits()) != 0 {
+                    continue;
+                }
+                let is_player = (ch.flags
+                    & (CharacterFlags::Player.bits() | CharacterFlags::Usurp.bits()))
+                    != 0;
+                match kind {
+                    CharTargetKind::Player if !is_player => continue,
+                    CharTargetKind::Npc if is_player => continue,
+                    _ => {}
+                }
 
-        let needle = arg.to_lowercase();
-        let mut best: Option<(usize, (u8, u8))> = None;
-        for co in 1..core::constants::MAXCHARS {
-            let ch = &self.characters[co];
-            if ch.used != core::constants::USE_ACTIVE && ch.used != core::constants::USE_NONACTIVE {
-                continue;
+                let name = ch.get_name().to_lowercase();
+                let tier = if name == needle {
+                    3
+                } else if needle.len() < 2 {
+                    continue;
+                } else if name.starts_with(&needle) {
+                    2
+                } else if name.contains(&needle) {
+                    1
+                } else {
+                    continue;
+                };
+                let presence = match (
+                    is_player,
+                    ch.used == core::constants::USE_ACTIVE && ch.x != 0,
+                ) {
+                    (true, true) => 3,
+                    (true, false) => 2,
+                    (false, _) => 1,
+                };
+                let score = (tier, presence);
+                if best.is_none_or(|(_, s)| score > s) {
+                    best = Some((co, score));
+                }
             }
-            if (ch.flags & CharacterFlags::Body.bits()) != 0 {
-                continue;
-            }
-            let is_player =
-                (ch.flags & (CharacterFlags::Player.bits() | CharacterFlags::Usurp.bits())) != 0;
-            match kind {
-                CharTargetKind::Player if !is_player => continue,
-                CharTargetKind::Npc if is_player => continue,
-                _ => {}
-            }
+            best.map(|(co, _)| co)
+        };
 
-            let name = ch.get_name().to_lowercase();
-            let tier = if name == needle {
-                3
-            } else if needle.len() < 2 {
-                continue;
-            } else if name.starts_with(&needle) {
-                2
-            } else if name.contains(&needle) {
-                1
-            } else {
-                continue;
-            };
-            let presence = match (
-                is_player,
-                ch.used == core::constants::USE_ACTIVE && ch.x != 0,
-            ) {
-                (true, true) => 3,
-                (true, false) => 2,
-                (false, _) => 1,
-            };
-            let score = (tier, presence);
-            if best.is_none_or(|(_, s)| score > s) {
-                best = Some((co, score));
-            }
-        }
-        best.map(|(co, _)| co)
-    }
-
-    /// Resolves a god-command character argument, reporting failures to `cn`.
-    ///
-    /// Wrapper around [`GameState::resolve_char_target`] that tells the caller
-    /// why nothing happened when the argument is missing or unmatched.
-    ///
-    /// # Arguments
-    ///
-    /// * `cn` - Caller character id (receives error feedback).
-    /// * `arg` - Raw command argument (id, `self`, or partial name).
-    /// * `kind` - Which kinds of characters a name may resolve to.
-    ///
-    /// # Returns
-    ///
-    /// * `Some(co)` for the resolved character id, otherwise `None` after a
-    ///   red error line has been logged to `cn`.
-    pub(crate) fn resolve_char_target_or_log(
-        &mut self,
-        cn: usize,
-        arg: &str,
-        kind: CharTargetKind,
-    ) -> Option<usize> {
-        let found = self.resolve_char_target(cn, arg, kind);
         if found.is_none() {
-            let msg = if arg.trim().is_empty() {
-                "You must specify a character (name or id).\n".to_owned()
-            } else {
-                format!("No such {}: '{}'.\n", kind.noun(), arg.trim())
+            let noun = match kind {
+                CharTargetKind::Any => "character",
+                CharTargetKind::Player => "player",
+                CharTargetKind::Npc => "NPC",
             };
-            self.do_character_log(cn, FontColor::Red, &msg);
+            self.do_character_log(
+                cn,
+                FontColor::Red,
+                &format!("No such {}: '{}'.\n", noun, arg),
+            );
         }
         found
     }
@@ -1925,21 +1915,6 @@ pub(crate) enum CharTargetKind {
     Player,
     /// Only non-player characters.
     Npc,
-}
-
-impl CharTargetKind {
-    /// Human-readable noun used in "No such ..." feedback.
-    ///
-    /// # Returns
-    ///
-    /// * `"character"`, `"player"`, or `"NPC"`.
-    fn noun(self) -> &'static str {
-        match self {
-            CharTargetKind::Any => "character",
-            CharTargetKind::Player => "player",
-            CharTargetKind::Npc => "NPC",
-        }
-    }
 }
 
 #[cfg(test)]

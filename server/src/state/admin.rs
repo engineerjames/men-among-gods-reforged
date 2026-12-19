@@ -376,7 +376,7 @@ impl GameState {
     /// * `true` - Item was successfully stolen
     /// * `false` - Item not found or transfer failed
     pub fn do_steal_player(&mut self, cn: usize, cv: &str, ci: &str) -> bool {
-        let Some(co) = self.resolve_char_target_or_log(cn, cv, CharTargetKind::Player) else {
+        let Some(co) = self.resolve_char_target(cn, cv, CharTargetKind::Player) else {
             return false;
         };
 

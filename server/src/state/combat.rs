@@ -166,7 +166,7 @@ impl GameState {
             return;
         }
 
-        let Some(co) = self.resolve_char_target_or_log(cn, npc, CharTargetKind::Npc) else {
+        let Some(co) = self.resolve_char_target(cn, npc, CharTargetKind::Npc) else {
             return;
         };
 
@@ -188,7 +188,7 @@ impl GameState {
             return;
         }
 
-        let Some(cv) = self.resolve_char_target_or_log(cn, victim, CharTargetKind::Any) else {
+        let Some(cv) = self.resolve_char_target(cn, victim, CharTargetKind::Any) else {
             return;
         };
 
