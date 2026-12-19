@@ -2281,6 +2281,7 @@ impl Scene for GameScene {
             .iter()
             .map(|w| ("announcement_ok", w.ok_button_bounds()))
             .chain(self.journal_panel.automation_targets())
+            .chain(self.inventory_panel.automation_targets())
             .collect()
     }
 
@@ -3038,6 +3039,7 @@ impl Scene for GameScene {
                     citem_p: ci.citem_p,
                     gold: ci.gold,
                     selected_char: ps.selected_char(),
+                    shift_held: self.effective_shift_held(),
                 });
 
                 // Skill bar: keybinds for the 11 assignable skill slots.

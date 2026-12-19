@@ -295,6 +295,7 @@ fn main() -> Result<(), String> {
         citem_p: 0,
         gold: 12345,
         selected_char: 0,
+        shift_held: false,
     });
 
     let mut settings_panel = SettingsPanel::new(

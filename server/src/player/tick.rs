@@ -910,21 +910,22 @@ fn plr_change_stats(ctx: &mut PlayerUpdateCtx) {
         if (in_idx & 0x80000000) != 0 {
             // Gold amount - use special sprites based on amount
             let amount = in_idx & 0x7fffffff;
-            let sprite = if amount > 999999 {
-                121
+            let tier = if amount > 999999 {
+                6
             } else if amount > 99999 {
-                120
+                5
             } else if amount > 9999 {
-                41
+                4
             } else if amount > 999 {
-                40
+                3
             } else if amount > 99 {
-                39
+                2
             } else if amount > 9 {
-                38
+                1
             } else {
-                37
+                0
             };
+            let sprite = core::constants::MONEY_CURSOR_SPRITES[tier];
             buf[1] = (sprite & 0xff) as u8;
             buf[2] = ((sprite >> 8) & 0xff) as u8;
             buf[3] = 0;

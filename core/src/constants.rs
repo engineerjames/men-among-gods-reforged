@@ -161,6 +161,19 @@ pub const PL_TWOHAND: u16 = 2048;
 pub const PL_RING: u16 = 4096;
 
 // =============================================================================
+// Inventory / Cursor Item
+// =============================================================================
+
+/// `CmdInv` sub-action (`what`) that permanently destroys the carried item.
+///
+/// Carried gold is never destroyed; the server ignores the request in that case.
+pub const INV_DESTROY_CITEM: u32 = 9;
+
+/// Sprite IDs the server sends for carried gold (`citem` with the
+/// `0x80000000` bit set), ordered from smallest to largest amount.
+pub const MONEY_CURSOR_SPRITES: [i32; 7] = [37, 38, 39, 40, 41, 120, 121];
+
+// =============================================================================
 // Direction Constants (from gendefs.h)
 // =============================================================================
 

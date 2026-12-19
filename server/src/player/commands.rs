@@ -827,7 +827,45 @@ pub fn plr_cmd_inv(gs: &mut GameState, nr: usize) {
         return;
     }
 
+    if what == core::constants::INV_DESTROY_CITEM as usize {
+        destroy_carried_item(gs, cn);
+        return;
+    }
+
     log::warn!("Unknown CMD-INV-what {}", what);
+}
+
+/// Permanently destroys the item the character is holding on the cursor.
+///
+/// Carried gold (`citem` with the `0x80000000` bit) and empty or invalid
+/// cursor slots are left untouched.
+///
+/// # Arguments
+///
+/// * `gs` - Mutable reference to the full game state.
+/// * `cn` - Character whose carried item is destroyed.
+fn destroy_carried_item(gs: &mut GameState, cn: usize) {
+    let citem = gs.characters[cn].citem;
+    if citem == 0 || (citem & 0x80000000) != 0 {
+        return;
+    }
+    let in_idx = citem as usize;
+    if !core::types::Item::is_sane_item(in_idx)
+        || gs.items[in_idx].used != core::constants::USE_ACTIVE
+    {
+        return;
+    }
+
+    let name = gs.items[in_idx].get_name().to_owned();
+    chlog!(cn, "Destroyed carried item {} ({})", name, in_idx);
+    gs.items[in_idx].used = core::constants::USE_EMPTY;
+    gs.characters[cn].citem = 0;
+    gs.do_update_char(cn);
+    gs.do_character_log(
+        cn,
+        core::types::FontColor::Yellow,
+        &format!("You destroyed the {}.\n", name),
+    );
 }
 
 /// Handle exit command (F12)
@@ -2065,7 +2103,7 @@ mod tests {
     use std::net::{TcpListener, TcpStream};
 
     use crate::{
-        test_helpers::{add_test_player, with_test_gs, write_inbuf},
+        test_helpers::{add_test_player, logged_text, with_test_gs, write_inbuf},
         tls::GameStream,
     };
 
@@ -2828,6 +2866,40 @@ mod tests {
             write_inbuf(gs, nr, &packet);
             plr_cmd_inv(gs, nr);
             assert!(gs.players[nr].tptr > 0);
+        });
+    }
+
+    #[test]
+    fn plr_cmd_inv_destroy_frees_carried_item() {
+        with_test_gs(|gs| {
+            let (cn, nr) = add_test_player(gs);
+            attach_test_socket(gs, nr);
+            configure_item(gs, 10, "Junk", "junk", "Junk.", 0, 10, None);
+            gs.characters[cn].citem = 10;
+
+            let mut packet = [0u8; 13];
+            packet[1..5].copy_from_slice(&core::constants::INV_DESTROY_CITEM.to_le_bytes());
+            write_inbuf(gs, nr, &packet);
+            plr_cmd_inv(gs, nr);
+
+            assert_eq!(gs.characters[cn].citem, 0);
+            assert_eq!(gs.items[10].used, core::constants::USE_EMPTY);
+            assert!(logged_text(gs, nr).contains("You destroyed the Junk."));
+        });
+    }
+
+    #[test]
+    fn plr_cmd_inv_destroy_ignores_carried_gold() {
+        with_test_gs(|gs| {
+            let (cn, nr) = add_test_player(gs);
+            gs.characters[cn].citem = 0x8000_0000 | 250;
+
+            let mut packet = [0u8; 13];
+            packet[1..5].copy_from_slice(&core::constants::INV_DESTROY_CITEM.to_le_bytes());
+            write_inbuf(gs, nr, &packet);
+            plr_cmd_inv(gs, nr);
+
+            assert_eq!(gs.characters[cn].citem, 0x8000_0000 | 250);
         });
     }
 
