@@ -1295,7 +1295,7 @@ impl ControlsSubPanel {
         Self {
             bounds: Bounds::new(origin_x, origin_y, width, CT_PANEL_H),
             visible: false,
-            title_bar: TitleBar::new_static("Controls", origin_x, origin_y, width),
+            title_bar: TitleBar::new_static("Keybindings", origin_x, origin_y, width),
             binding_buttons,
             listening_for: None,
             bindings,
@@ -2538,7 +2538,7 @@ impl SettingsPanel {
                 Bounds::new(x, bounds.y + Y_CONTROLS_BTN, w, BTN_H),
                 btn_bg(),
             )
-            .with_label("Controls", 0)
+            .with_label("Keybindings", 0)
             .with_border(btn_border()),
 
             btn_controller: RectButton::new(
