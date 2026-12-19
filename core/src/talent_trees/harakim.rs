@@ -261,7 +261,7 @@ pub static HARAKIM_TREE: TalentTree = TalentTree {
             effect: TalentEffect::ReplaceSkill {
                 from: Skill::Blast,
                 to: Skill::LavaBlast,
-                profile: TalentSkillProfile::DEFAULT_NON_MERC,
+                profile: TalentSkillProfile::LAVA_BLAST,
             },
         },
         TalentNode {
@@ -272,7 +272,7 @@ pub static HARAKIM_TREE: TalentTree = TalentTree {
             prereqs: &[],
             effect: TalentEffect::GrantSkill {
                 skill: Skill::RevenantConduit,
-                profile: TalentSkillProfile::DEFAULT_NON_MERC,
+                profile: TalentSkillProfile::REVENANT_CONDUIT,
             },
         },
         INTUITION_BOOST_I,
@@ -290,7 +290,7 @@ pub static HARAKIM_TREE: TalentTree = TalentTree {
             effect: TalentEffect::ReplaceSkill {
                 from: Skill::Stun,
                 to: Skill::IceStun,
-                profile: TalentSkillProfile::DEFAULT_NON_MERC,
+                profile: TalentSkillProfile::ICE_STUN,
             },
         },
         TalentNode {
@@ -325,7 +325,7 @@ pub static HARAKIM_TREE: TalentTree = TalentTree {
             prereqs: &[CAPTAIN_RESERVES_R],
             effect: TalentEffect::GrantSkill {
                 skill: Skill::SpellcasterKindredSpirit,
-                profile: TalentSkillProfile::DEFAULT_NON_MERC,
+                profile: TalentSkillProfile::KINDRED_SPIRIT,
             },
         },
         INTUITION_BOOST_III,
@@ -338,7 +338,7 @@ pub static HARAKIM_TREE: TalentTree = TalentTree {
             prereqs: &[BRIGADIER_GENERAL_INTUITION],
             effect: TalentEffect::GrantSkill {
                 skill: Skill::AnguishEarth,
-                profile: TalentSkillProfile::DEFAULT_NON_MERC,
+                profile: TalentSkillProfile::ELEMENTAL_ANGUISH,
             },
         },
         TalentNode {
@@ -349,7 +349,7 @@ pub static HARAKIM_TREE: TalentTree = TalentTree {
             prereqs: &[BRIGADIER_GENERAL_INTUITION_R],
             effect: TalentEffect::GrantSkill {
                 skill: Skill::SpectralPact,
-                profile: TalentSkillProfile::DEFAULT_NON_MERC,
+                profile: TalentSkillProfile::SPECTRAL_PACT,
             },
         },
         INTUITION_BOOST_IV,

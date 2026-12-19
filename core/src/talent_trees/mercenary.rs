@@ -176,13 +176,13 @@ pub static MERCENARY_TREE: TalentTree = TalentTree {
                 effects: &[
                     TalentEffect::GrantSkill {
                         skill: Skill::GunpowderFlash,
-                        profile: TalentSkillProfile::DEFAULT_MERC,
+                        profile: TalentSkillProfile::GUNPOWDER_FLASH,
                     },
                     // Matches the Warrior template's native Surround Hit row
                     // (max 105, difficulty 5) so arching costs nothing extra.
                     TalentEffect::GrantSkill {
                         skill: Skill::SurroundHit,
-                        profile: TalentSkillProfile::DEFAULT_MERC.with_difficulty(5),
+                        profile: TalentSkillProfile::MERC_SURROUND_HIT,
                     },
                     TalentEffect::OffHandWeapons {
                         weapons: ItemFlags::IF_WP_DAGGER,
@@ -198,7 +198,7 @@ pub static MERCENARY_TREE: TalentTree = TalentTree {
             prereqs: &[],
             effect: TalentEffect::GrantSkill {
                 skill: Skill::Parasite,
-                profile: TalentSkillProfile::DEFAULT_MERC,
+                profile: TalentSkillProfile::PARASITE,
             },
         },
         TalentNode {
@@ -266,7 +266,7 @@ pub static MERCENARY_TREE: TalentTree = TalentTree {
             prereqs: &[ATTACK_SPEED_BOOST_1],
             effect: TalentEffect::GrantSkill {
                 skill: Skill::BladeDance,
-                profile: TalentSkillProfile::DEFAULT_MERC,
+                profile: TalentSkillProfile::BLADE_DANCE,
             },
         },
         TalentNode {
@@ -277,7 +277,7 @@ pub static MERCENARY_TREE: TalentTree = TalentTree {
             prereqs: &[DAMAGE_BOOST_1],
             effect: TalentEffect::GrantSkill {
                 skill: Skill::DeliverDeath,
-                profile: TalentSkillProfile::DEFAULT_MERC,
+                profile: TalentSkillProfile::DELIVER_DEATH,
             },
         },
         TalentNode {
@@ -363,7 +363,7 @@ pub static MERCENARY_TREE: TalentTree = TalentTree {
             effect: TalentEffect::ReplaceSkill {
                 from: Skill::Curse,
                 to: Skill::Contagion,
-                profile: TalentSkillProfile::DEFAULT_MERC,
+                profile: TalentSkillProfile::CONTAGION,
             },
         },
         TalentNode {

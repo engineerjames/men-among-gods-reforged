@@ -146,6 +146,132 @@ impl TalentSkillProfile {
         raise_difficulty: 3,
     };
 
+    ///
+    /// Templar
+    ///
+
+    pub const TEMPLAR_MEDITATE: Self = Self {
+        base: 5,
+        max_value: 60,
+        raise_difficulty: 8,
+    };
+
+    pub const THUNDEROUS_FURY: Self = Self {
+        base: 1,
+        max_value: 120,
+        raise_difficulty: 3,
+    };
+
+    pub const INNER_STRENGTH: Self = Self {
+        base: 1,
+        max_value: 120,
+        raise_difficulty: 3,
+    };
+
+    pub const SUNS_BLESSING: Self = Self {
+        base: 1,
+        max_value: 120,
+        raise_difficulty: 3,
+    };
+
+    pub const SEEING_RED: Self = Self {
+        base: 1,
+        max_value: 120,
+        raise_difficulty: 3,
+    };
+
+    pub const GASH: Self = Self {
+        base: 1,
+        max_value: 120,
+        raise_difficulty: 3,
+    };
+
+    pub const RAINS_OF_RENEWAL: Self = Self {
+        base: 1,
+        max_value: 120,
+        raise_difficulty: 3,
+    };
+
+    ///
+    /// Harakim
+    ///
+
+    pub const LAVA_BLAST: Self = Self {
+        base: 1,
+        max_value: 120,
+        raise_difficulty: 3,
+    };
+
+    pub const ELEMENTAL_ANGUISH: Self = Self {
+        base: 1,
+        max_value: 120,
+        raise_difficulty: 3,
+    };
+
+    pub const KINDRED_SPIRIT: Self = Self {
+        base: 1,
+        max_value: 120,
+        raise_difficulty: 3,
+    };
+
+    pub const SPECTRAL_PACT: Self = Self {
+        base: 1,
+        max_value: 120,
+        raise_difficulty: 3,
+    };
+
+    pub const ICE_STUN: Self = Self {
+        base: 1,
+        max_value: 120,
+        raise_difficulty: 3,
+    };
+
+    pub const REVENANT_CONDUIT: Self = Self {
+        base: 1,
+        max_value: 120,
+        raise_difficulty: 3,
+    };
+
+    ///
+    /// Mercenary
+    ///
+
+    pub const GUNPOWDER_FLASH: Self = Self {
+        base: 1,
+        max_value: 105,
+        raise_difficulty: 3,
+    };
+
+    pub const MERC_SURROUND_HIT: Self = Self {
+        base: 1,
+        max_value: 105,
+        raise_difficulty: 3,
+    };
+
+    pub const PARASITE: Self = Self {
+        base: 1,
+        max_value: 105,
+        raise_difficulty: 3,
+    };
+
+    pub const BLADE_DANCE: Self = Self {
+        base: 1,
+        max_value: 105,
+        raise_difficulty: 3,
+    };
+
+    pub const DELIVER_DEATH: Self = Self {
+        base: 1,
+        max_value: 105,
+        raise_difficulty: 3,
+    };
+
+    pub const CONTAGION: Self = Self {
+        base: 1,
+        max_value: 105,
+        raise_difficulty: 3,
+    };
+
     /// Returns a copy of this profile with a different granted base value.
     ///
     /// # Arguments
