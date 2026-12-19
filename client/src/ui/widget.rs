@@ -213,6 +213,64 @@ pub enum HudPanel {
     Journal,
 }
 
+impl HudPanel {
+    /// Returns the user-facing label for this panel.
+    ///
+    /// # Returns
+    ///
+    /// The panel label, or `None` for panels that are not toggle buttons.
+    pub fn label(self) -> Option<&'static str> {
+        match self {
+            Self::Skills => Some("Skills"),
+            Self::Talents => Some("Talents"),
+            Self::Inventory => Some("Inventory"),
+            Self::Settings => Some("Settings"),
+            Self::Minimap => Some("Minimap"),
+            Self::KeyBindings => None,
+            Self::Journal => Some("Journal"),
+        }
+    }
+
+    /// Returns the keyboard action that toggles this panel, if one exists.
+    ///
+    /// # Returns
+    ///
+    /// The associated key-binding action, or `None` when the panel has no
+    /// keyboard toggle.
+    pub fn toggle_keybind(self) -> Option<KeybindAction> {
+        match self {
+            Self::Skills => Some(KeybindAction::ToggleSkills),
+            Self::Talents => Some(KeybindAction::ToggleTalents),
+            Self::Inventory => Some(KeybindAction::ToggleInventory),
+            Self::Settings => None,
+            Self::Minimap => Some(KeybindAction::ToggleMinimap),
+            Self::KeyBindings => None,
+            Self::Journal => Some(KeybindAction::ToggleJournal),
+        }
+    }
+
+    /// Builds the hover text for this panel using the current key bindings.
+    ///
+    /// # Arguments
+    ///
+    /// * `keybindings` - Current keyboard bindings.
+    ///
+    /// # Returns
+    ///
+    /// The panel label with its binding when available, or `None` for
+    /// non-toggle panels.
+    pub fn tooltip(self, keybindings: &super::keybindings::KeyBindings) -> Option<String> {
+        let label = self.label()?;
+        match self
+            .toggle_keybind()
+            .and_then(|action| keybindings.binding_for(action))
+        {
+            Some(binding) => Some(format!("{label} ({binding})")),
+            None => Some(label.to_owned()),
+        }
+    }
+}
+
 /// A side-effect that a widget wants the owning scene to perform.
 ///
 /// Widgets cannot access the network or global game state directly. Instead
@@ -450,6 +508,25 @@ pub trait Widget {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hud_panel_tooltip_includes_toggle_binding() {
+        let tooltip = HudPanel::Minimap
+            .tooltip(&super::super::keybindings::KeyBindings::default())
+            .as_deref()
+            .map(str::to_owned);
+
+        assert_eq!(tooltip.as_deref(), Some("Minimap (M)"));
+    }
+
+    #[test]
+    fn hud_panel_tooltip_without_binding_is_label_only() {
+        let keybindings = super::super::keybindings::KeyBindings::default();
+        assert_eq!(
+            HudPanel::Settings.tooltip(&keybindings).as_deref(),
+            Some("Settings")
+        );
+    }
 
     // -- Bounds::contains_point --
 

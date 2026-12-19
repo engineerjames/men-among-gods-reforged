@@ -245,8 +245,8 @@ fn main() -> Result<(), String> {
 
     let mut minimap_widget = MinimapWidget::new(
         HUD_BTN_CX,
-        HUD_BTN_BOTTOM_CY - 4 * HUD_BTN_SPACING as i32,
-        14,
+        HUD_BTN_BOTTOM_CY - 5 * HUD_BTN_SPACING as i32,
+        HUD_BUTTON_RADIUS,
     );
 
     // HUD button bar (lower-right column — same position as in-game).
