@@ -16,6 +16,11 @@
 #      call tree while the render profiler is active.
 #   6. Runs analyze_client_perf.py over the collected logs.
 #
+# With --samply the client is launched under `samply record` instead, giving a
+# whole-session CPU profile (samply-profile.json.gz + .syms.json sidecar) that
+# opens as a flamegraph in the Firefox Profiler and is summarized as text by
+# analyze_samply_profile.py. The macOS `sample` capture is skipped in that mode.
+#
 # Everything for a single run lands in `perf-runs/client-<timestamp>/`, and
 # the client uses an isolated data directory there (MAG_CLIENT_DATA_DIR), so
 # your own ~/.men-among-gods profile and known-hosts are never touched.
@@ -29,6 +34,8 @@
 #   ./scripts/perf_client.sh --existing-account --username perfbob --password hunter22
 #   ./scripts/perf_client.sh --script my_session.uiscript --skip-build
 #   ./scripts/perf_client.sh --analyze-only perf-runs/client-2026-09-29_10-00-00
+#   ./scripts/perf_client.sh --samply --settle 30 --profile-secs 5
+#   samply load perf-runs/client-<timestamp>/samply-profile.json.gz
 #
 # Requirements:
 #   - A populated `.env` at the repo root (KEYDB_PASSWORD, API_JWT_SECRET,
@@ -60,10 +67,12 @@ SKIP_STACK=0
 SKIP_SERVER=0
 KEEP_STACK=1
 RUN_SAMPLE=1
+RUN_SAMPLY=0
+SAMPLY_RATE=1000
 ANALYZE_ONLY=""
 
 usage() {
-    sed -n '2,38p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//'
     cat <<'EOF'
 
 Options:
@@ -79,6 +88,9 @@ Options:
   --profile-secs SECS    Render-profiler capture window            (default 30)
   --sample-secs SECS     Length of the macOS `sample` capture      (default = --profile-secs)
   --no-sample            Skip the macOS `sample` capture
+  --samply               Run the client under `samply record` (CPU flamegraph);
+                         implies --no-sample
+  --samply-rate HZ       samply sampling rate                     (default 1000)
   --max-run SECS         Kill the client if it outlives this      (default 900)
   --profile NAME         Cargo profile for the builds             (default profiling)
   --out-dir DIR          Root directory for run artifacts         (default perf-runs)
@@ -103,6 +115,8 @@ while [[ $# -gt 0 ]]; do
         --profile-secs)     PROFILE_SECS="${2:?}";  shift 2 ;;
         --sample-secs)      SAMPLE_SECS="${2:?}";   shift 2 ;;
         --no-sample)        RUN_SAMPLE=0;           shift   ;;
+        --samply)           RUN_SAMPLY=1; RUN_SAMPLE=0; shift ;;
+        --samply-rate)      SAMPLY_RATE="${2:?}";   shift 2 ;;
         --max-run)          MAX_RUN_SECS="${2:?}";  shift 2 ;;
         --profile)          CARGO_PROFILE="${2:?}"; shift 2 ;;
         --out-dir)          OUT_ROOT="${2:?}";      shift 2 ;;
@@ -139,6 +153,9 @@ die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 
 command -v cargo   >/dev/null || die "cargo not found on PATH"
 command -v python3 >/dev/null || die "python3 not found on PATH"
+if [[ "${RUN_SAMPLY}" -eq 1 ]]; then
+    command -v samply >/dev/null || die "samply not found on PATH (cargo install --locked samply)"
+fi
 
 if [[ -z "${SCRIPT_PATH}" ]]; then
     if [[ "${EXISTING_ACCOUNT}" -eq 1 ]]; then
@@ -199,7 +216,10 @@ random_chars() {
 # ---------------------------------------------------------------------------
 
 SERVER_PID=""
+# CLIENT_PID is the process we launched (samply under --samply, otherwise the
+# client itself); GAME_PID is always the client, for `ps` sampling and kills.
 CLIENT_PID=""
+GAME_PID=""
 RESOURCE_SAMPLER_PID=""
 SAMPLE_WATCHER_PID=""
 
@@ -222,7 +242,8 @@ cleanup() {
     for pid in "${RESOURCE_SAMPLER_PID}" "${SAMPLE_WATCHER_PID}"; do
         [[ -n "${pid}" ]] && kill "${pid}" 2>/dev/null
     done
-    stop_process "${CLIENT_PID}" "client" 15
+    stop_process "${GAME_PID}" "client" 15
+    stop_process "${CLIENT_PID}" "client launcher" 30
     stop_process "${SERVER_PID}" "game server" 120
     if [[ "${KEEP_STACK}" -eq 0 && "${SKIP_STACK}" -eq 0 ]]; then
         log "Tearing down docker compose stack..."
@@ -347,6 +368,13 @@ log "Settle ${SETTLE_SECS}s, then profile ${PROFILE_SECS}s"
 
 CLIENT_START_UTC="$(date -u +%s)"
 
+SAMPLY_PROFILE="${RUN_DIR_ABS}/samply-profile.json.gz"
+CLIENT_CMD=("${CLIENT_BIN}")
+if [[ "${RUN_SAMPLY}" -eq 1 ]]; then
+    CLIENT_CMD=(samply record --save-only --no-open --unstable-presymbolicate
+        --rate "${SAMPLY_RATE}" --output "${SAMPLY_PROFILE}" -- "${CLIENT_BIN}")
+fi
+
 # CARGO_MANIFEST_DIR makes filepaths::get_asset_directory() resolve to the
 # in-tree client/assets instead of expecting assets next to the binary.
 env \
@@ -363,9 +391,20 @@ env \
     MAG_AUTO_PROFILE_SECS="${PROFILE_SECS}" \
     MAG_AUTO_RUN_DIR="${RUN_DIR_ABS}" \
     RUST_BACKTRACE=1 \
-    "${CLIENT_BIN}" > "${RUN_DIR}/client.stdout.log" 2>&1 &
+    "${CLIENT_CMD[@]}" > "${RUN_DIR}/client.stdout.log" 2>&1 &
 CLIENT_PID=$!
-log "Client pid: ${CLIENT_PID}"
+GAME_PID="${CLIENT_PID}"
+if [[ "${RUN_SAMPLY}" -eq 1 ]]; then
+    for _ in $(seq 1 50); do
+        GAME_PID="$(pgrep -P "${CLIENT_PID}" | head -1 || true)"
+        [[ -n "${GAME_PID}" ]] && break
+        kill -0 "${CLIENT_PID}" 2>/dev/null || break
+        sleep 0.2
+    done
+    [[ -n "${GAME_PID}" ]] || die "samply did not spawn the client; see ${RUN_DIR}/client.stdout.log"
+    log "samply pid: ${CLIENT_PID} (rate ${SAMPLY_RATE} Hz)"
+fi
+log "Client pid: ${GAME_PID}"
 
 # ---------------------------------------------------------------------------
 # 6. Background samplers
@@ -374,8 +413,8 @@ log "Client pid: ${CLIENT_PID}"
 RESOURCE_CSV="${RUN_DIR}/client_resources.csv"
 echo "epoch_utc,cpu_pct,rss_kb" > "${RESOURCE_CSV}"
 (
-    while kill -0 "${CLIENT_PID}" 2>/dev/null; do
-        line="$(ps -o %cpu=,rss= -p "${CLIENT_PID}" 2>/dev/null | tr -s ' ' | sed 's/^ //;s/ /,/')"
+    while kill -0 "${GAME_PID}" 2>/dev/null; do
+        line="$(ps -o %cpu=,rss= -p "${GAME_PID}" 2>/dev/null | tr -s ' ' | sed 's/^ //;s/ /,/')"
         [[ -n "${line}" ]] && echo "$(date -u +%s),${line}" >> "${RESOURCE_CSV}"
         sleep 2
     done
@@ -411,7 +450,8 @@ for _ in $(seq 1 "${MAX_RUN_SECS}"); do
 done
 if kill -0 "${CLIENT_PID}" 2>/dev/null; then
     log "WARNING: client still running after ${MAX_RUN_SECS}s; terminating it."
-    stop_process "${CLIENT_PID}" "client" 15
+    # Stopping the client (not samply) lets samply save the profile normally.
+    stop_process "${GAME_PID}" "client" 15
     CLIENT_RC=124
 fi
 set +e
@@ -420,6 +460,7 @@ wait_rc=$?
 set -e
 CLIENT_RC="${CLIENT_RC:-${wait_rc}}"
 CLIENT_PID=""
+GAME_PID=""
 CLIENT_END_UTC="$(date -u +%s)"
 
 if [[ "${CLIENT_RC}" -ne 0 ]]; then
@@ -463,6 +504,18 @@ EOF
 
 log "Analyzing collected perf data..."
 python3 "${ANALYZER}" --run-dir "${RUN_DIR}"
+
+if [[ "${RUN_SAMPLY}" -eq 1 ]]; then
+    if [[ -f "${SAMPLY_PROFILE}" ]]; then
+        log "Summarizing samply profile..."
+        python3 "${SCRIPT_DIR}/analyze_samply_profile.py" "${SAMPLY_PROFILE}" \
+            > "${RUN_DIR}/samply_report.txt" \
+            || log "WARNING: samply profile summary failed"
+        log "samply flamegraph: samply load ${RUN_DIR}/samply-profile.json.gz"
+    else
+        log "WARNING: samply produced no profile; see ${RUN_DIR}/client.stdout.log"
+    fi
+fi
 
 log "Done. Artifacts in ${RUN_DIR}"
 [[ -f "${CLIENT_PERF_LOG}" ]] || log "NOTE: no ${CLIENT_PERF_LOG}; was the client built with --features measure-time?"

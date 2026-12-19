@@ -23,6 +23,8 @@
 //! floor fades to black as source light drops below [`DARK_FADE_LIGHT`], so
 //! light pools in darkness have a soft edge.
 
+use std::rc::Rc;
+
 use mag_core::constants::{INFRARED, INVIS, MF_SIGHTBLOCK, TILEX, TILEY, UWATER};
 use mag_core::lighting::{LIGHT_MAX, LIGHT_RADIUS, brightness, continuous_darkness_f32};
 
@@ -190,7 +192,8 @@ pub(in crate::scenes::game) struct LitSource {
     input: SourceInput,
     /// `1.0` where the source reaches the tile, `0.0` where it is shadowed;
     /// indexed `(dx + R) + (dy + R) * MASK_SIDE` relative to the source tile.
-    mask: Vec<f32>,
+    /// Shared so a source that stays on its tile reuses last frame's mask.
+    mask: Rc<[f32]>,
 }
 
 impl LitSource {
@@ -262,6 +265,9 @@ pub(in crate::scenes::game) struct LightField {
     has_value: Vec<bool>,
     /// Sight/light-blocking tiles.
     blocked: Vec<bool>,
+    /// `blocked` as it was when the masks in `sources` were built; while it
+    /// is unchanged, a source on the same tile reuses its mask.
+    mask_blocked: Vec<bool>,
     /// This frame's sources with occlusion masks.
     sources: Vec<LitSource>,
     /// Per-tile `[ambient, r, g, b, min_brightness]` pre-multiplied by the
@@ -275,6 +281,10 @@ pub(in crate::scenes::game) struct LightField {
     vis_lattice: Vec<f32>,
     /// Scratch buffer for blurring `vis_lattice`.
     vis_scratch: Vec<f32>,
+    /// `visible` as it was when `vis_lattice` was built. The lattice only
+    /// depends on `visible`, which changes at most once per server tick, so
+    /// it is rebuilt only when this differs.
+    vis_built_from: Vec<bool>,
     /// World coordinate of grid tile `(0, 0)` at the last update.
     origin: Option<(i32, i32)>,
 }
@@ -306,6 +316,9 @@ impl LightField {
             self.weight = vec![0.0; total];
             self.vis_lattice = vec![0.0; VIS_W * VIS_H];
             self.vis_scratch = vec![0.0; VIS_W * VIS_H];
+            self.vis_built_from.clear();
+            self.mask_blocked.clear();
+            self.sources.clear();
             self.origin = None;
         }
         if self.lut.is_empty() {
@@ -356,7 +369,10 @@ impl LightField {
             self.visible[i] = vis;
         }
         self.fill_hidden();
-        self.build_visibility();
+        if self.vis_built_from != self.visible {
+            self.build_visibility();
+            self.vis_built_from.clone_from(&self.visible);
+        }
         for i in 0..total {
             let w = if self.has_value[i] { 1.0 } else { 0.0 };
             let [r, g, b] = self.tint[i];
@@ -370,10 +386,27 @@ impl LightField {
             self.weight[i] = w;
         }
 
-        self.sources.clear();
+        // A mask depends only on `blocked` and the source's tile, both of
+        // which change at most once per server tick, so carry masks over
+        // between frames instead of re-running the flood for every source.
+        let reuse = self.mask_blocked == self.blocked;
+        let previous = std::mem::take(&mut self.sources);
+        self.sources.reserve(sources.len());
         for &input in sources {
-            let mask = self.occlusion_mask(input.tile_x, input.tile_y);
+            let cached = reuse
+                .then(|| {
+                    previous
+                        .iter()
+                        .find(|s| s.input.tile_x == input.tile_x && s.input.tile_y == input.tile_y)
+                })
+                .flatten()
+                .map(|s| Rc::clone(&s.mask));
+            let mask =
+                cached.unwrap_or_else(|| self.occlusion_mask(input.tile_x, input.tile_y).into());
             self.sources.push(LitSource { input, mask });
+        }
+        if !reuse {
+            self.mask_blocked.clone_from(&self.blocked);
         }
     }
 
@@ -968,6 +1001,49 @@ mod tests {
         assert!(f.visibility(39.0, 20.0) > 0.0 && f.visibility(39.0, 20.0) < 1.0);
         // Visibility only affects the floor lightmap, not sprite shading.
         assert_eq!(f.sample(39.0, 20.0), f.sample(30.0, 20.0));
+    }
+
+    #[test]
+    fn occlusion_masks_are_reused_until_walls_change() {
+        let mut map = dark_map();
+        let mut f = LightField::default();
+        let mut src = source_at(40, 40, 60.0);
+        f.update(&map, &[src], 0.0);
+        let first = Rc::clone(&f.sources()[0].mask);
+
+        // Same tile, new sub-tile position and flicker: the mask is shared.
+        src.u = 40.3;
+        src.strength = 55.0;
+        f.update(&map, &[src, source_at(45, 40, 30.0)], 0.0);
+        assert!(Rc::ptr_eq(&first, &f.sources()[0].mask));
+        assert_eq!(f.sources()[0].position(), (40.3, 40.0));
+
+        // A new wall invalidates every mask and its shadow shows up.
+        for y in 30..=50 {
+            let i = GameMap::tile_index(43, y).unwrap();
+            map.tile_at_index_mut(i).unwrap().flags2 = MF_SIGHTBLOCK;
+        }
+        f.update(&map, &[source_at(40, 40, 60.0)], 0.0);
+        assert!(!Rc::ptr_eq(&first, &f.sources()[0].mask));
+        assert_eq!(f.light(45.0, 40.0), 0.0);
+    }
+
+    #[test]
+    fn visibility_lattice_follows_newly_hidden_tiles() {
+        let mut map = dark_map();
+        let mut f = LightField::default();
+        f.update(&map, &[], 0.0);
+        f.update(&map, &[], 0.0);
+        assert_eq!(f.visibility(50.0, 20.0), 1.0);
+        for y in 0..TILEY {
+            for x in 40..TILEX {
+                let i = GameMap::tile_index(x, y).unwrap();
+                map.tile_at_index_mut(i).unwrap().flags = INVIS;
+            }
+        }
+        f.update(&map, &[], 0.0);
+        assert_eq!(f.visibility(50.0, 20.0), 0.0);
+        assert_eq!(f.visibility(30.0, 20.0), 1.0);
     }
 
     #[test]

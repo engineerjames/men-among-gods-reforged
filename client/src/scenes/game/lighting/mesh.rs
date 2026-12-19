@@ -1,23 +1,27 @@
-//! Geometry for smooth lighting: the multiplicative floor lightmap and
+//! Smooth-lighting output: the multiplicative floor lightmap texture and
 //! per-vertex lit sprite quads.
 
-use sdl2::{pixels::Color, rect::FPoint, render::Vertex};
+use sdl2::{
+    pixels::Color,
+    rect::{FPoint, FRect},
+    render::Vertex,
+};
 
 use super::field::{LightField, Rgb};
 use crate::constants::{TARGET_HEIGHT_INT, TARGET_WIDTH_INT};
 use crate::scenes::game::{FLOOR_TILE_HEIGHT, FLOOR_TILE_WIDTH, GameScene};
 use crate::types::map::SUBPIXEL_UNIT;
 
-/// Horizontal spacing (logical pixels) of the floor lightmap grid.
+/// Horizontal spacing (logical pixels) of the floor lightmap texels.
 ///
 /// The grid is anchored to the ground, not the screen, and its spacing is the
-/// on-screen size of half a tile (`8 × 4`): every vertex sits on a fixed
+/// on-screen size of half a tile (`8 × 4`): every texel centre sits on a fixed
 /// ground point (a tile centre, edge midpoint or corner, or the middle of a
 /// half-tile cell), so a light or shadow that stays put on the map is sampled
 /// identically while the camera scrolls instead of rippling.
 const LIGHTMAP_STEP_X: f32 = (FLOOR_TILE_WIDTH / 4) as f32;
 
-/// Vertical spacing (logical pixels) of the floor lightmap grid
+/// Vertical spacing (logical pixels) of the floor lightmap texels
 /// (see [`LIGHTMAP_STEP_X`]).
 const LIGHTMAP_STEP_Y: f32 = (FLOOR_TILE_HEIGHT / 4) as f32;
 
@@ -50,32 +54,89 @@ fn vertex(x: f32, y: f32, color: Color, u: f32, v: f32) -> Vertex {
     }
 }
 
-/// Rebuilds the floor lightmap: a screen-space grid whose vertex colours
-/// are the light field evaluated at the ground point under each vertex.
+/// Where the floor lightmap texture goes on screen.
 ///
-/// Drawn once over the unlit floor with `BlendMode::Mod`, this multiplies
-/// every floor pixel by the light from the actual sources around it, and by
-/// the field's soft visibility so the edge of sight fades out to black
-/// instead of ending in tile diamonds. Each source is splatted only into the
-/// grid points inside its radius, so the cost scales with lit area rather
-/// than `points × sources`.
+/// Texel `(i, j)` holds the light at the ground point under screen position
+/// [`LightmapLayout::texel_center`]`(i, j)`; drawing the texture into
+/// [`LightmapLayout::dst_rect`] with linear filtering puts every texel centre
+/// exactly there and interpolates bilinearly in between.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(in crate::scenes::game) struct LightmapLayout {
+    /// Texture width in texels.
+    pub cols: usize,
+    /// Texture height in texels.
+    pub rows: usize,
+    /// Screen X of texel `(0, 0)`'s centre (logical pixels).
+    origin_x: f32,
+    /// Screen Y of texel `(0, 0)`'s centre (logical pixels).
+    origin_y: f32,
+}
+
+impl LightmapLayout {
+    /// Screen position (logical pixels) of texel `(i, j)`'s centre.
+    ///
+    /// # Arguments
+    ///
+    /// * `i` - Texel column.
+    /// * `j` - Texel row.
+    ///
+    /// # Returns
+    ///
+    /// * `(x, y)` on screen.
+    pub(in crate::scenes::game) fn texel_center(&self, i: usize, j: usize) -> (f32, f32) {
+        (
+            self.origin_x + i as f32 * LIGHTMAP_STEP_X,
+            self.origin_y + j as f32 * LIGHTMAP_STEP_Y,
+        )
+    }
+
+    /// Destination rect for the whole texture: half a texel beyond the
+    /// outermost texel centres on every side.
+    ///
+    /// # Returns
+    ///
+    /// * The rect in logical pixels.
+    pub(in crate::scenes::game) fn dst_rect(&self) -> FRect {
+        FRect::new(
+            self.origin_x - LIGHTMAP_STEP_X / 2.0,
+            self.origin_y - LIGHTMAP_STEP_Y / 2.0,
+            self.cols as f32 * LIGHTMAP_STEP_X,
+            self.rows as f32 * LIGHTMAP_STEP_Y,
+        )
+    }
+}
+
+/// Rebuilds the floor lightmap: a screen-aligned texel grid whose colours are
+/// the light field evaluated at the ground point under each texel centre.
+///
+/// Drawn once over the unlit floor with `BlendMode::Mod` and linear
+/// filtering, this multiplies every floor pixel by the light from the actual
+/// sources around it, and by the field's soft visibility so the edge of sight
+/// fades out to black instead of ending in tile diamonds. Uploading one small
+/// texture and drawing a single quad is far cheaper for the renderer than an
+/// equivalent ~17k-vertex mesh. Each source is splatted only into the texels
+/// inside its radius, so the cost scales with lit area rather than
+/// `texels × sources`.
 ///
 /// # Arguments
 ///
 /// * `field` - Current light field.
 /// * `cam_xoff` - Camera X offset in [`SUBPIXEL_UNIT`] units.
 /// * `cam_yoff` - Camera Y offset in [`SUBPIXEL_UNIT`] units.
-/// * `verts` - Output vertices (overwritten).
-/// * `indices` - Grid triangle indices (rebuilt only when the grid size changes).
-/// * `scratch` - Reusable per-vertex source-light accumulator.
+/// * `pixels` - Output texels, row-major `[r, g, b, a]` bytes (the memory
+///   layout of `PixelFormatEnum::ABGR8888`); overwritten.
+/// * `scratch` - Reusable per-texel source-light accumulator.
+///
+/// # Returns
+///
+/// * Where the texture must be drawn this frame.
 pub(in crate::scenes::game) fn build_floor_lightmap(
     field: &LightField,
     cam_xoff: i32,
     cam_yoff: i32,
-    verts: &mut Vec<Vertex>,
-    indices: &mut Vec<u32>,
+    pixels: &mut Vec<u8>,
     scratch: &mut Vec<f32>,
-) {
+) -> LightmapLayout {
     // Grid columns/rows: the screen plus up to two steps of anchoring slack.
     let cols = (TARGET_WIDTH_INT as f32 / LIGHTMAP_STEP_X).ceil() as usize + 3;
     let rows = (TARGET_HEIGHT_INT as f32 / LIGHTMAP_STEP_Y).ceil() as usize + 2;
@@ -84,23 +145,24 @@ pub(in crate::scenes::game) fn build_floor_lightmap(
     // to fractional tile coordinates relative to it.
     let (cx0, cy0) = GameScene::tile_ground_diamond_origin(0, 0, cam_xoff, cam_yoff);
     let cy0 = cy0 + (FLOOR_TILE_HEIGHT / 2) as f32;
-    // Anchor vertex (0, 0) on a half-tile lattice point (`(kx + ky)` even
-    // steps from the tile centre) at or just above-left of the screen corner.
+    // Anchor texel (0, 0) on a half-tile lattice point (`(kx + ky)` even
+    // steps from the tile centre) at or just above-left of the screen corner,
+    // so every texel samples a fixed ground point and light that stays put
+    // on the map does not ripple while the camera scrolls.
     let ky = (cy0 / LIGHTMAP_STEP_Y).ceil() as i32;
     let mut kx = (cx0 / LIGHTMAP_STEP_X).ceil() as i32;
     if (kx + ky) % 2 != 0 {
         kx += 1;
     }
-    let ox = cx0 - kx as f32 * LIGHTMAP_STEP_X;
-    let oy = cy0 - ky as f32 * LIGHTMAP_STEP_Y;
-    let screen_at = |i: usize, j: usize| {
-        (
-            ox + i as f32 * LIGHTMAP_STEP_X,
-            oy + j as f32 * LIGHTMAP_STEP_Y,
-        )
+    let layout = LightmapLayout {
+        cols,
+        rows,
+        origin_x: cx0 - kx as f32 * LIGHTMAP_STEP_X,
+        origin_y: cy0 - ky as f32 * LIGHTMAP_STEP_Y,
     };
+    let (ox, oy) = (layout.origin_x, layout.origin_y);
     let tile_at = |i: usize, j: usize| {
-        let (x, y) = screen_at(i, j);
+        let (x, y) = layout.texel_center(i, j);
         screen_to_tile_delta(x - cx0, y - cy0)
     };
 
@@ -135,37 +197,17 @@ pub(in crate::scenes::game) fn build_floor_lightmap(
         }
     }
 
-    verts.clear();
+    pixels.clear();
+    pixels.reserve(cols * rows * 4);
     for j in 0..rows {
         for i in 0..cols {
             let (u, v) = tile_at(i, j);
             let vis = field.visibility(u, v);
-            let shade = field.shade(u, v, scratch[j * cols + i]).map(|c| c * vis);
-            let color = to_color(shade);
-            let (x, y) = screen_at(i, j);
-            verts.push(vertex(x, y, color, 0.0, 0.0));
+            let c = to_color(field.shade(u, v, scratch[j * cols + i]).map(|c| c * vis));
+            pixels.extend_from_slice(&[c.r, c.g, c.b, c.a]);
         }
     }
-
-    let expected = (cols - 1) * (rows - 1) * 6;
-    if indices.len() != expected {
-        indices.clear();
-        let cols = cols as u32;
-        for j in 0..rows as u32 - 1 {
-            for i in 0..cols - 1 {
-                let a = j * cols + i;
-                let (b, c, d) = (a + 1, a + cols, a + cols + 1);
-                // Split each cell along the diagonal joining its two lattice
-                // points (vertex (0, 0) is one), so triangles stay fixed to
-                // the ground as the grid follows the camera.
-                if (i + j) % 2 == 0 {
-                    indices.extend([a, b, d, a, d, c]);
-                } else {
-                    indices.extend([a, b, c, b, d, c]);
-                }
-            }
-        }
-    }
+    layout
 }
 
 /// Footprint light samples for a sprite standing on a tile.
@@ -310,10 +352,16 @@ mod tests {
         assert!(SPRITE_INDICES.iter().all(|&i| i < 6));
     }
 
+    /// Unpacks texel `(i, j)` from a lightmap buffer.
+    fn texel(pixels: &[u8], layout: &LightmapLayout, i: usize, j: usize) -> Color {
+        let k = (i + j * layout.cols) * 4;
+        Color::RGBA(pixels[k], pixels[k + 1], pixels[k + 2], pixels[k + 3])
+    }
+
     #[test]
-    fn floor_lightmap_grid_maps_vertices_to_ground_light() {
+    fn floor_lightmap_texels_hold_ground_light() {
         use super::super::field::SourceInput;
-        // A source under tile (40, 40); the vertex nearest its ground centre
+        // A source under tile (40, 40); the texel nearest its ground centre
         // must be brighter than a corner of the screen.
         let mut field = LightField::default();
         let src = SourceInput {
@@ -324,64 +372,75 @@ mod tests {
             strength: 60.0,
         };
         field.update(&GameMap::new(), &[src], 0.0);
-        let (mut verts, mut indices, mut scratch) = (Vec::new(), Vec::new(), Vec::new());
-        build_floor_lightmap(&field, 0, 0, &mut verts, &mut indices, &mut scratch);
-        assert_eq!(indices.len() % 6, 0);
-        assert!(indices.iter().all(|&i| (i as usize) < verts.len()));
+        let (mut pixels, mut scratch) = (Vec::new(), Vec::new());
+        let layout = build_floor_lightmap(&field, 0, 0, &mut pixels, &mut scratch);
+        assert_eq!(pixels.len(), layout.cols * layout.rows * 4);
 
         let (cx, cy) = GameScene::tile_ground_diamond_origin(40, 40, 0, 0);
         let centre = (cx, cy + (FLOOR_TILE_HEIGHT / 2) as f32);
-        let nearest = verts
-            .iter()
-            .min_by(|a, b| {
-                let da = (a.position.x - centre.0).hypot(a.position.y - centre.1);
-                let db = (b.position.x - centre.0).hypot(b.position.y - centre.1);
+        let texels = (0..layout.rows).flat_map(|j| (0..layout.cols).map(move |i| (i, j)));
+        let (ni, nj) = texels
+            .clone()
+            .min_by(|&(ai, aj), &(bi, bj)| {
+                let (ax, ay) = layout.texel_center(ai, aj);
+                let (bx, by) = layout.texel_center(bi, bj);
+                let da = (ax - centre.0).hypot(ay - centre.1);
+                let db = (bx - centre.0).hypot(by - centre.1);
                 da.total_cmp(&db)
             })
             .unwrap();
-        assert!(nearest.color.r > verts[0].color.r);
+        assert!(texel(&pixels, &layout, ni, nj).r > texel(&pixels, &layout, 0, 0).r);
 
-        // Splatting matches evaluating every source at every vertex.
+        // Splatting matches evaluating every source at every texel.
         let (cx0, cy0) = GameScene::tile_ground_diamond_origin(0, 0, 0, 0);
         let cy0 = cy0 + (FLOOR_TILE_HEIGHT / 2) as f32;
-        for vtx in verts.iter().step_by(97) {
-            let (u, v) = screen_to_tile_delta(vtx.position.x - cx0, vtx.position.y - cy0);
+        for (i, j) in texels.step_by(97) {
+            let (x, y) = layout.texel_center(i, j);
+            let (u, v) = screen_to_tile_delta(x - cx0, y - cy0);
             let vis = field.visibility(u, v);
-            assert_eq!(vtx.color, to_color(field.sample(u, v).map(|c| c * vis)));
+            let expected = to_color(field.sample(u, v).map(|c| c * vis));
+            assert_eq!(texel(&pixels, &layout, i, j), expected, "texel ({i}, {j})");
         }
-
-        // Rebuilding keeps the cached index buffer.
-        let before = indices.as_ptr();
-        build_floor_lightmap(&field, 0, 0, &mut verts, &mut indices, &mut scratch);
-        assert_eq!(before, indices.as_ptr());
     }
 
     #[test]
-    fn floor_lightmap_vertices_stay_on_fixed_ground_points() {
+    fn floor_lightmap_texels_stay_on_fixed_ground_points() {
         let mut field = LightField::default();
         field.update(&GameMap::new(), &[], 0.0);
-        let (mut verts, mut indices, mut scratch) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut pixels, mut scratch) = (Vec::new(), Vec::new());
         let on_grid = |x: f32, step: f32| ((x / step) - (x / step).round()).abs() < 1e-3;
         for (cam_x, cam_y) in [
             (0, 0),
             (3 * SUBPIXEL_UNIT + 7, -5 * SUBPIXEL_UNIT / 2),
             (-13 * SUBPIXEL_UNIT, 11),
         ] {
-            build_floor_lightmap(&field, cam_x, cam_y, &mut verts, &mut indices, &mut scratch);
+            let layout = build_floor_lightmap(&field, cam_x, cam_y, &mut pixels, &mut scratch);
             let (cx0, cy0) = GameScene::tile_ground_diamond_origin(0, 0, cam_x, cam_y);
             let cy0 = cy0 + (FLOOR_TILE_HEIGHT / 2) as f32;
-            // Every vertex is a quarter-tile ground point; the first is a
-            // half-tile lattice point, so the triangulation is ground-fixed.
-            for vtx in &verts {
-                let (u, v) = screen_to_tile_delta(vtx.position.x - cx0, vtx.position.y - cy0);
-                assert!(on_grid(u, 0.25) && on_grid(v, 0.25), "({u}, {v})");
+            // Every texel centre is a quarter-tile ground point; the first is
+            // a half-tile lattice point.
+            for j in 0..layout.rows {
+                for i in 0..layout.cols {
+                    let (x, y) = layout.texel_center(i, j);
+                    let (u, v) = screen_to_tile_delta(x - cx0, y - cy0);
+                    assert!(on_grid(u, 0.25) && on_grid(v, 0.25), "({u}, {v})");
+                }
             }
-            let (u, v) = screen_to_tile_delta(verts[0].position.x - cx0, verts[0].position.y - cy0);
+            let (x0, y0) = layout.texel_center(0, 0);
+            let (u, v) = screen_to_tile_delta(x0 - cx0, y0 - cy0);
             assert!(on_grid(u, 0.5) && on_grid(v, 0.5), "({u}, {v})");
-            // The grid still covers the whole screen.
-            let last = verts.last().unwrap().position;
-            assert!(verts[0].position.x <= 0.0 && verts[0].position.y <= 0.0);
-            assert!(last.x >= TARGET_WIDTH_INT as f32 && last.y >= TARGET_HEIGHT_INT as f32);
+            // Texel centres (where filtering is exact) span the whole screen.
+            let (xn, yn) = layout.texel_center(layout.cols - 1, layout.rows - 1);
+            assert!(x0 <= 0.0 && y0 <= 0.0);
+            assert!(xn >= TARGET_WIDTH_INT as f32 && yn >= TARGET_HEIGHT_INT as f32);
+            // The draw rect puts each texel centre where it was sampled.
+            let dst = layout.dst_rect();
+            let (sx, sy) = (
+                dst.width() / layout.cols as f32,
+                dst.height() / layout.rows as f32,
+            );
+            assert!((dst.x() + 0.5 * sx - x0).abs() < 1e-3);
+            assert!((dst.y() + (layout.rows as f32 - 0.5) * sy - yn).abs() < 1e-3);
         }
     }
 

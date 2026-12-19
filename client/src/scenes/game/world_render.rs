@@ -896,27 +896,28 @@ impl GameScene {
     ///
     /// # Returns
     ///
-    /// * The SDL error if the renderer rejects geometry.
+    /// * The SDL error if the lightmap texture cannot be created, updated or
+    ///   drawn.
     fn draw_floor_lightmap(
         &mut self,
         canvas: &mut Canvas<Window>,
+        gfx: &mut GraphicsCache<'_>,
         field: &LightField,
         cam_xoff: i32,
         cam_yoff: i32,
     ) -> Result<(), String> {
-        mesh::build_floor_lightmap(
+        let layout = mesh::build_floor_lightmap(
             field,
             cam_xoff,
             cam_yoff,
-            &mut self.lightmap_verts,
-            &mut self.lightmap_indices,
+            &mut self.lightmap_pixels,
             &mut self.lightmap_scratch,
         );
-        let prev_blend = canvas.blend_mode();
-        canvas.set_blend_mode(sdl2::render::BlendMode::Mod);
-        let result = canvas.render_geometry(&self.lightmap_verts, None, &self.lightmap_indices[..]);
-        canvas.set_blend_mode(prev_blend);
-        result
+        let texture = gfx.lightmap_texture(layout.cols as u32, layout.rows as u32)?;
+        texture
+            .update(None, &self.lightmap_pixels, layout.cols * 4)
+            .map_err(|e| e.to_string())?;
+        canvas.copy_f(texture, None, Some(layout.dst_rect()))
     }
 
     /// Applies the autohide substitution to a tile's object sprite.
@@ -1072,7 +1073,7 @@ impl GameScene {
                 FloorPass::Visible,
             )?;
             let started = std::time::Instant::now();
-            let lit = self.draw_floor_lightmap(canvas, field, cam_xoff, cam_yoff);
+            let lit = self.draw_floor_lightmap(canvas, gfx, field, cam_xoff, cam_yoff);
             self.perf_profiler.record_sample(
                 super::perf_profiler::PerfLabel::DrawLighting,
                 started.elapsed(),
