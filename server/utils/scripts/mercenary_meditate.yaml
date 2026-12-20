@@ -1,0 +1,6 @@
+# template-search --ops file; run via mercenary_meditate.sh.
+# Preserve the base and difficulty while raising the Mercenary and Warrior cap.
+# Sorcerer templates already have a higher cap of 60.
+- chars: true
+  ids: 2,76,547,552   # Mercenary and Warrior templates M / F
+  set-skill: [meditate=4/45/9]

@@ -1,0 +1,9 @@
+# template-search --ops file; run via reduce_pent_difficulty_gargs.sh.
+# Gargoyles (375-381) and ice gargoyles (539-542).
+# Original slot 8 weapons:
+# 375-377: item 442, Lava Two-Handed Sword
+# 378-381: item 503, Burning Two-Handed Sword
+# 539-542: item 813, Ice Two-Handed Sword
+- chars: true
+  ids: 375-381,539-542
+  clear-worn: [RHAND]
