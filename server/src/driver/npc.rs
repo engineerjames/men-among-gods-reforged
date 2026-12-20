@@ -1537,7 +1537,10 @@ pub fn npc_flee_from(gs: &mut GameState, cn: usize, src: usize) {
     let x = i32::from(gs.characters[cn].x);
     let y = i32::from(gs.characters[cn].y);
     let (sx, sy) = if src != 0 && src < MAXCHARS && gs.characters[src].used != USE_EMPTY {
-        (i32::from(gs.characters[src].x), i32::from(gs.characters[src].y))
+        (
+            i32::from(gs.characters[src].x),
+            i32::from(gs.characters[src].y),
+        )
     } else {
         (x, y)
     };
@@ -1558,7 +1561,11 @@ pub fn npc_flee_from(gs: &mut GameState, cn: usize, src: usize) {
         .unwrap_or_else(|| helpers::random_mod_usize(FEAR_DIRS.len()));
     // Randomise which side of the straight line is tried first so blocked
     // NPCs don't all pile into the same corner.
-    let sign = if helpers::random_mod_i32(2) == 0 { 1 } else { -1 };
+    let sign = if helpers::random_mod_i32(2) == 0 {
+        1
+    } else {
+        -1
+    };
 
     for steps in FEAR_FLEE_STEPS {
         for rot in [0, sign, -sign, 2 * sign, -2 * sign] {
