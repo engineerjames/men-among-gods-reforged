@@ -50,7 +50,11 @@ impl GameState {
         if !core::types::Item::is_sane_item(in_idx)
             || self.items[in_idx].used != core::constants::USE_ACTIVE
         {
-            self.do_character_log(cn, FontColor::Red, "You are not holding anything to trash.\n");
+            self.do_character_log(
+                cn,
+                FontColor::Red,
+                "You are not holding anything to trash.\n",
+            );
             return;
         }
 

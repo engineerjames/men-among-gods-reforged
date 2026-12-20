@@ -11,13 +11,15 @@ a line is not proof that a player earned a reward.
 | Journal steps, coordinates, ranks, item requirements, base skills, XP, ingredients | [Shared catalog](../../core/src/quests.rs) |
 | NPC offers, reminders, hand-in responses, class-specific lesson text | [Quest dialogue](../../core/src/quests/dialogue.yaml) |
 | Tutorial lines, delays, gates and recovery messages | [Zoetje dialogue](../../core/src/quests/zoetje.yaml) |
+| Greetings, combat cries and stop phrases of NPCs without a quest (Managers, Barkeepers, friendly Guards) | [Ambient speech](../../core/src/quests/npc_speech.yaml) |
 | Action and exploration completion hooks | [Server progress](../../server/src/quest_completion.rs) |
 | Manual and automatic hand-ins | [NPC driver](../../server/src/driver/npc.rs) |
 | Message delivery, conditions and encounter lifetime | [Dialogue engine](../../server/src/dialogue.rs) |
+| Ambient speech parsing and world checks | [Speech catalog](../../server/src/npc_speech.rs) |
 | Suggested, tracked and repeatable objectives | [Client projection](../../client/src/quests.rs) |
 
 The YAML lives next to the shared catalog and is embedded by `core` as
-`QUEST_DIALOGUE_YAML` and `ZOETJE_DIALOGUE_YAML`. Only the server parses it:
+`QUEST_DIALOGUE_YAML`, `ZOETJE_DIALOGUE_YAML` and `NPC_SPEECH_YAML`. Only the server parses it:
 at startup, never in the tick loop. Rebuild and restart the server after
 editing it. Changes to the shared journal
 require rebuilding the client as well. No snapshot re-import, KeyDB reset or
@@ -88,13 +90,14 @@ speakers need only `introduction`. Use `{player}` and `{npc}`; trainers also
 have `{skill}`. Zoetje uses `{name}` and `{weapon}` with her own class mapping.
 
 Each player/speaker pair advances independently. Sight greetings, sight
-hand-ins and deliberate looks need the player within 2.5 tiles
+hand-ins and deliberate looks need the player within 3.5 tiles
 (`TALK_RANGE`); a spoken greeting is heard up to 6 tiles away on each axis.
-A conversation lasts until the player leaves the 4-tile `HEARING_RADIUS`
-square or logs out, so walking along the 2.5-tile edge does not restart it.
-A greeting spoken from 5–6 tiles away is cut off after its first line.
+A conversation lasts until the player leaves the 6-tile `HEARING_RADIUS`
+square or logs out, so a greeting heard from afar plays to the end and
+walking along the 3.5-tile edge does not restart it.
 Leaving drops the transient conversation, not journal progress; the next
 approach starts a new encounter.
+[Ambient speakers](#ambient-npc-speech) greet at sight range instead.
 Quest speech is private. Long lines split at natural boundaries or at most
 200 characters per message after substitution. Use separate lines for pacing.
 
@@ -114,7 +117,7 @@ The file is a list. Each `-` item binds one speaker:
 | `introduction` | always | First meeting. Its first line must not have an action gate. |
 | `reminder` | `quest` only | Return visit or explicit greeting before the hand-in. |
 | `ready_to_complete` | `quest` only | Player greets while carrying or wearing the requested item. An automatic (sight) turn-in also plays it first, then the completion after its delay. |
-| `completion` | `quest` only | Item accepted and reward granted. |
+| `completion` | `quest` only | Item accepted. The reward ("You learned ...", experience) is announced right after its last line, so the story never pushes it out of view; leaving or logging out early still grants it. |
 | `completed` | `quest` only | Greeting after the quest is finished. |
 | `wrong_item` | `quest` only | Player offers the wrong item. |
 | `seyan_first_lesson` | dual trainers only | Seyan'Du's first lesson from a Stun/Curse trainer (Ingrid, Gordon); required there, rejected elsewhere. |
@@ -205,11 +208,55 @@ responses above are shared.
 | `>-` | Folded block: source lines join with spaces into one paragraph; no trailing newline. |
 | `\|` | Literal block: keeps newlines. The 200-character split prefers newline boundaries. |
 
+## Ambient NPC speech
+
+[`npc_speech.yaml`](../../core/src/quests/npc_speech.yaml) holds what NPCs
+without a quest say: greetings, combat cries and stop phrases. It covers the
+bank Managers, Barkeepers and friendly Guards (shop, temple and city guards).
+Every other NPC still speaks its legacy `Character.text` slots, which also stay
+in the snapshot for covered templates; the YAML takes precedence over them.
+
+```yaml
+- npc: [114, 162, 296] # Barkeepers with a backroom
+  introduction:
+    - text: "May you pass the last gate, {player}. Sit and rest a while."
+  barks: &barkeeper
+    killed: "May Skua forgive thee, {target}."
+    new_enemy: "You'll not rob this house, {target}!"
+```
+
+| Key | Replaces | Rules |
+| --- | --- | --- |
+| `npc` | — | One template ID or a list sharing the entry. Each template appears once in the file. |
+| `introduction` | slot 2 greeting | Private lines with `{player}`/`{npc}`; only `pause` (no gates or line reminders). Quest speakers greet in `dialogue.yaml` instead. |
+| `reminder` | — | Reply to a greeting during the same visit. Requires `introduction`. |
+| `barks.killed` | slot 0 | Said aloud after the NPC kills an enemy. |
+| `barks.new_enemy` | slot 1 | Said aloud when the NPC takes on an enemy. |
+| `barks.dying` | slot 3 | Said aloud on death, with a `data[48]` percent chance. |
+| `barks.calling_help` | slot 4 | Said aloud when the NPC shouts for help (`data[52]`). Keep "Alert" for the Black Stronghold path guards; players are told to wait for it. |
+| `barks.answering_help` | slot 5 | Said aloud when answering a matching shout (`data[53]`). |
+| `barks.intruder_warning` | slot 8 | Said aloud near a password-guarded post (`data[95] == 1`). |
+| `stop.phrases`, `stop.reply` | slots 6, 7 | Saying exactly one phrase (any case) calls the NPC off its fight; it says `reply` aloud with `{player}`/`{npc}`. |
+| `sacred_weapon_one`, `sacred_weapon_many` | hard-coded text | First-sight warning from guards with `data[26] == 5` about carried sacred swords. Such guards may not have an `introduction`. |
+
+Cries use `{npc}` and `{target}`, which names the victim, attacker or caller
+depending on the cry; a cry needing a `{target}` is skipped without one. Cries
+are single lines with no delays.
+
+Ambient greetings fire wherever the NPC sees the player (legacy range, up to
+about 14 tiles in full light), not within `TALK_RANGE`, still requiring
+`data[37]` and both on the same side of a building wall. The visit lasts while
+the player stays within 32 tiles on that same side, so leaving the bank or
+tavern and returning greets again; a look from afar does not end it. Spoken
+greetings keep the 6-tile hearing range. Quest givers and the untracked
+speakers in `dialogue.yaml` keep the talk range.
+
 ## Remaining work and limits
 
 - No live overrides, publishing tool or reload endpoint (phase 4).
-- No removal of `Character.text`, snapshot migration or general migration of
-  ambient speech, combat cries, keywords and player-specific text (phase 5).
+- Phase 5 has started with Managers, Barkeepers and friendly Guards. Other
+  NPCs' ambient speech and combat cries, the shared keyword answers, removal of
+  `Character.text`, snapshot migration and player-specific text remain.
 - Content is split between shared Rust mechanics and server-only YAML, not
   one file per quest. No generated client-only catalog, general scripting,
   random response selection, arbitrary prerequisite graph or YAML reward code.
@@ -224,12 +271,21 @@ responses above are shared.
 
 The server refuses to start, logging the reason, when any of these fail:
 
-1. **Before the world loads:** both YAML files parse, use only known keys,
-   and pass the structural rules in the [YAML reference](#yaml-reference).
+1. **Before the world loads:** all three YAML files parse, use only known keys,
+   and pass the structural rules in the [YAML reference](#yaml-reference) and
+   [Ambient NPC speech](#ambient-npc-speech). No template greets in both
+   `dialogue.yaml` and `npc_speech.yaml`.
 2. **After the world loads (KeyDB):** every scripted speaker's character
    template, every turn-in item and quest ingredient, Zoetje's flask item
    template and her practice enemy character template exist. All missing
-   templates are listed in one error.
+   templates are listed in one error. Every `npc_speech.yaml` template exists,
+   and every guard with `data[26] == 5` has sacred-weapon lines and no
+   `introduction`.
+
+Ambient speech that can never play (for example `calling_help` on an NPC
+without a `data[52]` shout code), and legacy text still spoken by a covered
+template, only log a warning at startup; the server tests require none for the
+seed world.
 
 Journal and repeatable-quest compass coordinates are checked against the map
 size by `cargo test -p core --lib quests::`; the server tests also run check 2
@@ -241,6 +297,7 @@ speaker whose template exists but who is dead or unspawned is not an error.
 ```sh
 cargo test -p core --lib quests::
 cargo test -p client --lib quests::
-cargo test -p server --bin server -- dialogue:: driver::npc:: driver::special:: quest_completion:: newly_held_quest_item
+cargo test -p server --bin server -- dialogue:: npc_speech:: driver::npc:: driver::special:: quest_completion:: newly_held_quest_item
 cargo run -p server-utils --bin template-search -- --quest-items
+./scripts/automation/basic_npc_speech.sh
 ```

@@ -1,0 +1,138 @@
+# Ambient speech for NPCs that give no quest: greetings, combat cries, stop
+# phrases. `npc` takes one template ID or a list sharing the same speech.
+# Greetings here are heard at any distance the NPC can see the player; quest
+# givers and the untracked speakers in dialogue.yaml keep their talk range.
+# See docs/server/QUESTS.md ("Ambient NPC speech") for every key.
+
+# --- Bank managers ---
+
+- npc: [113, 322, 494] # Managers of the First Bank of Aston
+  introduction:
+    - text: >-
+        Welcome to the First Bank of Aston, {player}. Use #deposit or #withdraw
+        with an amount of gold and silver, #balance to see your account, or
+        #depot to open your storage.
+  reminder:
+    - text: "Anything else, {player}? Your gold is safe with us."
+  barks:
+    killed: "May Skua forgive thee, {target}."
+    new_enemy: "Thief! You'll not touch a coin in this vault, {target}!"
+    calling_help: "Guards! Robbery at the bank!"
+
+- npc: 963 # Manager of the small branch
+  introduction:
+    - text: >-
+        Welcome to this small branch of the First Bank of Aston, {player}.
+        #deposit, #withdraw, #balance and #depot all work here, too.
+  reminder:
+    - text: "Anything else, {player}? Have a peachy day."
+  barks:
+    killed: "Me 1, Bank Robbers, 0!"
+    new_enemy: "Ahh, help, it's a bank robbery!"
+    calling_help: "Skeletor, hit 'em quick! Hit 'em with your beer tap!"
+  stop:
+    phrases: ["bank"]
+    reply: "Welcome to this small branch of the First Bank of Aston. Have a peachy day."
+
+# --- Barkeepers ---
+
+- npc: 9 # Barkeeper: Aston tavern
+  introduction:
+    - text: >-
+        Welcome to the tavern, {player}. Rest your feet. When you're ready to
+        leave the world, step into the room to my right.
+  barks: &tavern_brawl
+    killed: "And stay down, {target}!"
+    new_enemy: "Not in my tavern, {target}!"
+    calling_help: "Guards! Trouble in the tavern!"
+
+- npc: 247 # Bartender: the rowdy tavern
+  introduction:
+    - text: >-
+        Be careful, {player}. This tavern is a rowdy one, and bar fights break
+        out often. When you wish to leave the world, step into the room on the
+        right.
+  barks: *tavern_brawl
+
+- npc: [114, 162, 296, 304, 340, 421, 467, 900, 904, 914, 920, 926] # Barkeepers with a backroom
+  introduction:
+    - text: >-
+        May you pass the last gate, {player}. Sit and rest a while. When you
+        wish to leave the world, step into the backroom.
+  barks: &barkeeper
+    killed: "May Skua forgive thee, {target}."
+    new_enemy: "You'll not rob this house, {target}!"
+
+- npc: 836 # Barkeeper with a sideroom
+  introduction:
+    - text: >-
+        May you pass the last gate, {player}. Sit and rest a while. When you
+        wish to leave the world, step into the sideroom.
+  barks: *barkeeper
+
+- npc: 1083 # Barkeeper near the Mages of Time
+  introduction:
+    - text: >-
+        The Mages of Time wander these parts, {player}. Rest here before your
+        journey. When you wish to leave the world, step into the backroom.
+  barks: *barkeeper
+  stop:
+    phrases: ["mages of time", "sorcerers of time"]
+    reply: >-
+      The Mages of Time are said to bend time and space with their magic. Be
+      careful out there.
+
+# --- Friendly guards ---
+
+- npc: 7 # Guard of the Cloth Armor Shop
+  introduction:
+    - text: "Welcome to the Cloth Armor Shop, {player}. My mistress will see to you."
+  barks:
+    killed: "{target} won't trouble you again, mistress."
+    new_enemy: "I'll teach you to attack my mistress, {target}!"
+    calling_help: "Guards! Protect the shop!"
+
+# The temple guard at the altar stays silent but warns about sacred swords.
+- npc: 14 # Guard, Temple of Skua altar
+  barks: &skua_temple
+    killed: "Another sacrifice for my God! May the death of {target} please thee, Skua!"
+    new_enemy: "I shall teach thee to desecrate the Temple of Skua, {target}!"
+    calling_help: "Guards! The temple is defiled!"
+  sacred_weapon_one: "I see you carry a sword dedicated to the gods. Make good use of it, {player}."
+  sacred_weapon_many: >-
+    I see you carry several swords dedicated to the gods, {player}. They will
+    grow angry if you keep more than one.
+
+- npc: [15, 16, 17] # Guards, Temple of Skua
+  introduction:
+    - text: "Mayest thou pass the last gate, {player}."
+  barks: *skua_temple
+
+- npc: [496, 497] # Cityguards standing watch; they never greet
+  barks:
+    killed: "Another enemy of Aston falls!"
+    new_enemy: "Die, enemy of Aston!"
+    calling_help: "To arms! Defend the city!"
+
+- npc: [512, 517] # Cityguards on the Black Stronghold path, raise the alarm
+  introduction: &path_warning
+    - text: "Be careful here, {player}. Monsters roam this path!"
+  barks:
+    killed: "Another enemy of Aston falls!"
+    new_enemy: "Die, enemy of Aston!"
+    # Players are told to wait for this alarm; keep "Alert".
+    calling_help: "We're under attack! Alert!"
+
+- npc: [513, 514, 515] # Cityguards on the Black Stronghold path, answer the alarm
+  introduction: *path_warning
+  barks:
+    killed: "Another enemy of Aston falls!"
+    new_enemy: "Die, enemy of Aston!"
+    answering_help: "Hold the line, I'm coming!"
+
+# Quest 0's greeting lives in dialogue.yaml; only its combat cries are here.
+- npc: 518 # Cityguard at the barracks
+  barks:
+    killed: "Another enemy of Aston falls!"
+    new_enemy: "Die, enemy of Aston!"
+    calling_help: "We're under attack! Alert!"

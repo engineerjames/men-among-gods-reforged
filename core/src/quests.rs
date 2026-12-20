@@ -18,6 +18,10 @@ pub const QUEST_DIALOGUE_YAML: &str = include_str!("quests/dialogue.yaml");
 /// Zoetje's starting-area tutorial script; parsed and validated by the server at startup.
 pub const ZOETJE_DIALOGUE_YAML: &str = include_str!("quests/zoetje.yaml");
 
+/// Greetings, combat cries and stop phrases of NPCs that give no quest; parsed and
+/// validated by the server at startup.
+pub const NPC_SPEECH_YAML: &str = include_str!("quests/npc_speech.yaml");
+
 /// Latest server snapshot of Journal completion-tracking state.
 ///
 /// Mirrors the fields of `ServerCommandData::SetCompletionData` verbatim; see
@@ -675,7 +679,7 @@ pub const QUEST_DEFS: &[QuestDef] = &[
         explore_exp: None,
         chain: QuestChain {
             name: "Resist (Serena)",
-            min_rank: Rank::FirstSergeant,
+            min_rank: Rank::StaffSergeant,
             steps: &fetch_quest(
                 9,
                 ("Talk to Serena", 527, 452),

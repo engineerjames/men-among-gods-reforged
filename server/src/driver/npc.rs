@@ -268,18 +268,23 @@ pub fn npc_remove_enemy(gs: &mut GameState, npc: usize, enemy: usize) -> bool {
     found
 }
 
-/// Handles the legacy `npc_saytext_n` NPC driver hook.
+/// Says one of an NPC's stock lines aloud, such as a combat cry.
+///
+/// A line from `npc_speech.yaml` for the NPC's template replaces the legacy
+/// `Character.text[n]` slot, which still speaks for templates the file does not cover.
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used by this legacy driver hook.
-/// * `npc` - Value passed through to the legacy `npc_saytext_n` hook.
-/// * `n` - Value passed through to the legacy `npc_saytext_n` hook.
-/// * `name` - Value passed through to the legacy `npc_saytext_n` hook.
+/// * `gs` - Active game state.
+/// * `npc` - Speaking NPC.
+/// * `n` - Legacy text slot (0 killed, 1 new enemy, 3 dying, 4 calling for help,
+///   5 answering help, 8 intruder warning).
+/// * `name` - Name substituted for `{target}` (legacy `%s`). A YAML line that needs
+///   a target is skipped without one.
 ///
 /// # Panics
 ///
-/// * Panics if any legacy id or index parameter used by `npc_saytext_n` is outside the corresponding game-state collection.
+/// * Panics if `npc` is outside the character array.
 pub fn npc_saytext_n(gs: &mut GameState, npc: usize, n: usize, name: Option<&str>) {
     let ch_npc = &gs.characters[npc];
 
@@ -291,15 +296,22 @@ pub fn npc_saytext_n(gs: &mut GameState, npc: usize, n: usize, name: Option<&str
         return;
     }
 
-    let base_text = c_string_to_str(&ch_npc.text[n]);
-    if base_text.is_empty() {
-        return;
-    }
-
-    let text = if let Some(name_str) = name {
-        base_text.replace("%s", name_str)
+    let text = if let Some(bark) = crate::npc_speech::speech(ch_npc.temp).and_then(|s| s.bark(n)) {
+        let bark = bark.replace("{npc}", ch_npc.get_name());
+        match name {
+            Some(name) => bark.replace("{target}", name),
+            None if bark.contains("{target}") => return,
+            None => bark,
+        }
     } else {
-        base_text.to_owned()
+        let base_text = c_string_to_str(&ch_npc.text[n]);
+        if base_text.is_empty() {
+            return;
+        }
+        match name {
+            Some(name_str) => base_text.replace("%s", name_str),
+            None => base_text.to_owned(),
+        }
     };
 
     let temp = ch_npc.temp;
@@ -985,15 +997,13 @@ fn accept_turn_in(gs: &mut GameState, cn: usize, co: usize, in_item: usize, owne
                 sighted: owner == co,
             },
         );
-    }
-    if quest.is_some() && skill_nr == 0 {
         gs.items[in_item].used = core::constants::USE_EMPTY;
-        if let Some(turn) = turn
-            && turn.exp != 0
-        {
-            gs.do_give_exp(co, turn.exp, 0, -1);
-        }
-        if gs.characters[cn].temp != 518 {
+        let reward = dialogue::Reward {
+            skill: skill_nr,
+            exp: turn.map_or(0, |t| t.exp),
+        };
+        dialogue::grant_after_speech(gs, cn, co, reward);
+        if skill_nr != 0 || gs.characters[cn].temp != 518 {
             return true;
         }
         gs.characters[co].data[43] += 1;
@@ -1013,23 +1023,15 @@ fn accept_turn_in(gs: &mut GameState, cn: usize, co: usize, in_item: usize, owne
     }
 
     if skill_nr != 0 {
-        let skill_name = skills::get_skill_name(skill_nr);
-        if quest.is_none() {
-            gs.do_sayx(cn, &format!("Now I'll teach you {}.", skill_name));
-        }
-
-        // Teach and consume.
-        gs.characters[co].skill[skill_nr][0] = 1;
-        gs.do_character_log(
-            co,
-            core::types::FontColor::Green,
-            &format!("You learned {}!\n", skill_name),
+        gs.do_sayx(
+            cn,
+            &format!("Now I'll teach you {}.", skills::get_skill_name(skill_nr)),
         );
-        gs.characters[co].set_do_update_flags();
-        let give_exp = turn.map_or(gs.characters[cn].data[51], |t| t.exp);
-        if give_exp != 0 {
-            gs.do_give_exp(co, give_exp, 0, -1);
-        }
+        let reward = dialogue::Reward {
+            skill: skill_nr,
+            exp: gs.characters[cn].data[51],
+        };
+        dialogue::grant(gs, co, reward);
         gs.items[in_item].used = core::constants::USE_EMPTY;
         return true;
     }
@@ -1302,6 +1304,19 @@ pub fn npc_msg(
     dat3: i32,
     dat4: i32,
 ) -> bool {
+    // Terrified NPCs (Soul Reflection) ignore everything that would make them
+    // pick a fight; they only stay awake so the flee logic keeps running.
+    if npc_fear_source(&gs.characters[cn], &gs.items).is_some()
+        && [
+            NT_GOTHIT, NT_GOTMISS, NT_SEE, NT_SEEHIT, NT_SEEMISS, NT_SHOUT, NT_HITME,
+        ]
+        .iter()
+        .any(|&nt| i32::from(nt) == msg_type)
+    {
+        gs.characters[cn].data[92] = TICKS * 60;
+        return true;
+    }
+
     // Check for special driver
     let special_driver = gs.characters[cn].data[25];
 
@@ -1455,6 +1470,124 @@ pub fn npc_is_stunned(cn: &Character, items: &[core::types::Item]) -> bool {
     }
 
     false
+}
+
+/// Returns the character an NPC is fleeing from because of Soul Reflection.
+///
+/// Soul Reflection attaches an [`skills::SK_SOUL_REFLECTION2`] spell item to
+/// every routed NPC and records the caster index in `data[0]`.
+///
+/// # Arguments
+///
+/// * `cn` - NPC to inspect.
+/// * `items` - Global item table holding the NPC's spell items.
+///
+/// # Returns
+///
+/// * `Some(caster)` while the fear effect is active, otherwise `None`.
+pub fn npc_fear_source(cn: &Character, items: &[core::types::Item]) -> Option<usize> {
+    cn.spell[..20]
+        .iter()
+        .map(|&in_| in_ as usize)
+        .find(|&in_| in_ != 0 && items[in_].temp == skills::SK_SOUL_REFLECTION2 as u16)
+        .map(|in_| items[in_].data[0] as usize)
+}
+
+/// How far (in tiles) a terrified NPC tries to run per flee leg.
+const FEAR_FLEE_STEPS: [i32; 3] = [6, 4, 2];
+
+/// Compass directions in rotational order, used to fan out flee candidates.
+const FEAR_DIRS: [(i32, i32); 8] = [
+    (1, 0),
+    (1, 1),
+    (0, 1),
+    (-1, 1),
+    (-1, 0),
+    (-1, -1),
+    (0, -1),
+    (1, -1),
+];
+
+/// Drives a terrified NPC away from the character that frightened it.
+///
+/// Drops the NPC's current target and, unless its current destination already
+/// leads away from `src`, picks a free tile up to six steps away whose
+/// Chebyshev distance to `src` is larger than the NPC's current distance.
+/// Directions are tried straight away from `src` first, then fanning out.
+/// A cornered NPC keeps no destination and simply cowers in place.
+///
+/// # Arguments
+///
+/// * `gs` - Active game state.
+/// * `cn` - Terrified NPC index.
+/// * `src` - Character index the NPC is fleeing from.
+///
+/// # Panics
+///
+/// * Panics if `cn` is outside the character table.
+pub fn npc_flee_from(gs: &mut GameState, cn: usize, src: usize) {
+    gs.characters[cn].attack_cn = 0;
+    gs.characters[cn].skill_nr = 0;
+    gs.characters[cn].data[58] = 2;
+    if gs.characters[cn].a_end > 10000 && gs.characters[cn].mode != 2 {
+        gs.characters[cn].mode = 2;
+        gs.do_update_char(cn);
+    }
+
+    let x = i32::from(gs.characters[cn].x);
+    let y = i32::from(gs.characters[cn].y);
+    let (sx, sy) = if src != 0 && src < MAXCHARS && gs.characters[src].used != USE_EMPTY {
+        (
+            i32::from(gs.characters[src].x),
+            i32::from(gs.characters[src].y),
+        )
+    } else {
+        (x, y)
+    };
+    let dist_to_src = |tx: i32, ty: i32| (tx - sx).abs().max((ty - sy).abs());
+    let current = dist_to_src(x, y);
+
+    let goto_x = i32::from(gs.characters[cn].goto_x);
+    if goto_x != 0 && dist_to_src(goto_x, i32::from(gs.characters[cn].goto_y)) > current {
+        return;
+    }
+    gs.characters[cn].goto_x = 0;
+    gs.characters[cn].goto_y = 0;
+
+    let away = ((x - sx).signum(), (y - sy).signum());
+    let base = FEAR_DIRS
+        .iter()
+        .position(|&d| d == away)
+        .unwrap_or_else(|| helpers::random_mod_usize(FEAR_DIRS.len()));
+    // Randomise which side of the straight line is tried first so blocked
+    // NPCs don't all pile into the same corner.
+    let sign = if helpers::random_mod_i32(2) == 0 {
+        1
+    } else {
+        -1
+    };
+
+    for steps in FEAR_FLEE_STEPS {
+        for rot in [0, sign, -sign, 2 * sign, -2 * sign] {
+            let (dx, dy) = FEAR_DIRS[(base as i32 + rot).rem_euclid(8) as usize];
+            let (tx, ty) = (x + dx * steps, y + dy * steps);
+            if tx < 1 || ty < 1 || tx >= SERVER_MAPX || ty >= SERVER_MAPY {
+                continue;
+            }
+            if dist_to_src(tx, ty) <= current {
+                continue;
+            }
+            let m = (tx + ty * SERVER_MAPX) as usize;
+            if gs.map[m].flags & u64::from(MF_NOMONST) != 0
+                || !player::commands::plr_check_target(gs, m)
+            {
+                continue;
+            }
+            gs.characters[cn].goto_x = tx as u16;
+            gs.characters[cn].goto_y = ty as u16;
+            return;
+        }
+    }
 }
 
 /// Handles the legacy `npc_is_blessed` NPC driver hook.
@@ -1762,6 +1895,11 @@ pub fn die_companion(gs: &mut GameState, cn: usize) {
 ///
 /// * Panics if any legacy id or index parameter used by `npc_driver_high` is outside the corresponding game-state collection.
 pub fn npc_driver_high(gs: &mut GameState, cn: usize) -> bool {
+    if let Some(src) = npc_fear_source(&gs.characters[cn], &gs.items) {
+        npc_flee_from(gs, cn, src);
+        return true;
+    }
+
     // Check for special driver
     let special_driver = gs.characters[cn].data[25];
     if special_driver != 0 {
@@ -2245,6 +2383,12 @@ pub fn npc_driver_high(gs: &mut GameState, cn: usize) -> bool {
 ///
 /// * Panics if any legacy id or index parameter used by `npc_driver_low` is outside the corresponding game-state collection.
 pub fn npc_driver_low(gs: &mut GameState, cn: usize) {
+    // A cornered, terrified NPC cowers instead of patrolling or returning to
+    // its last known enemy position.
+    if npc_fear_source(&gs.characters[cn], &gs.items).is_some() {
+        return;
+    }
+
     // Check for special driver
     let special_driver = gs.characters[cn].data[25];
 
@@ -3200,10 +3344,15 @@ pub fn npc_see(gs: &mut GameState, cn: usize, co: usize) -> bool {
     let data_37 = gs.characters[cn].data[37];
     let data_56 = gs.characters[cn].data[56];
 
-    if dialogue::scripted(temp) {
+    if let Some(reach) = dialogue::scripted(temp) {
+        // Ambient greetings keep the legacy range: anywhere the NPC sees the player.
+        let in_reach = match reach {
+            dialogue::Reach::Talk => in_talk_range,
+            dialogue::Reach::Sight => true,
+        };
         if attack_cn == 0
             && indoor1 == indoor2
-            && in_talk_range
+            && in_reach
             && (data_37 != 0 || crate::quest_completion::find_by_npc_temp(temp).is_some())
         {
             dialogue::interact(gs, cn, co, Event::Sight);
@@ -3226,7 +3375,6 @@ pub fn npc_see(gs: &mut GameState, cn: usize, co: usize) -> bool {
         }
 
         if !already_talked {
-            let co_name = gs.characters[co].get_name().to_owned();
             crate::talk::answer_greeting(gs, cn, co);
 
             gs.characters[cn].data[40] = gs.characters[cn].data[39];
@@ -3235,26 +3383,15 @@ pub fn npc_see(gs: &mut GameState, cn: usize, co: usize) -> bool {
             gs.characters[cn].data[37] = co as i32;
             gs.characters[cn].data[56] = ticker + (TICKS * 30);
 
-            let data_26 = gs.characters[cn].data[26];
-            if data_26 == 5 {
+            if gs.characters[cn].data[26] == crate::npc_speech::SACRED_WEAPON_CHECK {
                 let cnt = count_uniques(&gs.characters[co], &gs.items);
-
-                if cnt == 1 {
-                    gs.do_sayx(
-                        cn,
-                        &format!(
-                            "I see you have a sword dedicated to the gods. Make good use of it, {}.",
-                            co_name
-                        ),
-                    );
-                } else if cnt > 1 {
-                    gs.do_sayx(
-                        cn,
-                        &format!(
-                            "I see you have several swords dedicated to the gods. They will get angry if you keep more than one, {}.",
-                            co_name
-                        ),
-                    );
+                if let Some(warning) =
+                    crate::npc_speech::speech(temp).and_then(|s| s.sacred_weapon(cnt as usize))
+                {
+                    let warning = warning
+                        .replace("{npc}", gs.characters[cn].get_name())
+                        .replace("{player}", gs.characters[co].get_name());
+                    gs.do_sayx(cn, &warning);
                 }
             }
         }
@@ -3426,6 +3563,9 @@ mod tests {
                 setup_item(gs, item, 127, "Greater Healing Potion", 2);
                 gs.characters[2].item[0] = item as u32;
                 assert_eq!(npc_scan_player_items(gs, 1, 2), item != 5);
+                // A sighted lesson is granted once Ingrid finishes her completion line.
+                gs.globals.ticker += 3 * core::constants::TICKS;
+                crate::dialogue::tick(gs);
             }
             assert_eq!(gs.characters[2].skill[skills::SK_STUN][0], 1);
             assert_eq!(gs.characters[2].skill[skills::SK_IMMUN][0], 1);

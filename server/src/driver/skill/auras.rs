@@ -1,18 +1,58 @@
-use super::common::{add_skill_cooldown, effective_resist, skill_on_cooldown};
+use super::common::{add_skill_cooldown, add_spell, effective_resist, skill_on_cooldown};
 use crate::aura::{self, AuraId};
 use crate::chlog;
 use crate::effect::EffectManager;
 use crate::game_state::GameState;
-use core::constants::{CharacterFlags, TICKS};
-use core::skills::{SK_RESIST, SK_SOUL_REFLECTION};
+use crate::god::God;
+use core::constants::{CharacterFlags, ItemFlags, TICKS};
+use core::skills::{SK_RESIST, SK_SOUL_REFLECTION, SK_SOUL_REFLECTION2};
 use core::types::FontColor;
 
-/// Active hostile AoE: Soul Reflection. Terrifies nearby NPCs, causing them to
-/// flee from the caster for a short time. Has no effect on player characters.
+/// How long a routed NPC stays terrified, in ticks.
+const SOUL_REFLECTION_FEAR_TICKS: i32 = TICKS * 10;
+
+/// Attaches the Soul Reflection fear marker to `co`.
+///
+/// The marker's `data[0]` records the caster so the NPC driver knows whom to
+/// flee from (see `driver::npc::npc_fear_source`).
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used for endurance costs, nearby target lookup, and NPC panic state.
+/// * `gs` - Active game state.
+/// * `cn` - Caster character index.
+/// * `co` - NPC being terrified.
+/// * `power` - Caster's Soul Reflection power.
+///
+/// # Returns
+///
+/// * `true` when the marker was attached, `false` if item creation failed or
+///   the spell was neutralised (e.g. a no-magic tile).
+fn attach_fear(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool {
+    let Some(in_) = God::create_item(gs, 1) else {
+        log::error!("god_create_item failed in skill_soul_reflection");
+        return false;
+    };
+    let item = &mut gs.items[in_];
+    let name = b"Terrified";
+    item.name = [0; 40];
+    item.name[..name.len()].copy_from_slice(name);
+    item.flags |= ItemFlags::IF_SPELL.bits();
+    item.sprite[1] = 91;
+    item.duration = SOUL_REFLECTION_FEAR_TICKS as u32;
+    item.active = SOUL_REFLECTION_FEAR_TICKS as u32;
+    item.temp = SK_SOUL_REFLECTION2 as u16;
+    item.power = power.max(0) as u32;
+    item.data[0] = cn as u32;
+    add_spell(gs, co, in_) != 0
+}
+
+/// Active hostile AoE: Soul Reflection. Terrifies nearby NPCs, causing them to
+/// stop fighting and flee from the caster for [`SOUL_REFLECTION_FEAR_TICKS`].
+/// Being hit does not break the fear. Has no effect on player characters.
+///
+/// # Arguments
+///
+/// * `gs` - Active game state used for endurance costs, nearby target lookup, and NPC fear state.
 /// * `cn` - Caster character index.
 pub fn skill_soul_reflection(gs: &mut GameState, cn: usize) {
     if skill_on_cooldown(gs, cn, SK_SOUL_REFLECTION as u16) {
@@ -25,7 +65,6 @@ pub fn skill_soul_reflection(gs: &mut GameState, cn: usize) {
     gs.characters[cn].a_end -= 150 * 1000;
 
     let power = i32::from(gs.characters[cn].skill[SK_SOUL_REFLECTION][5]);
-    let flee_until = gs.globals.ticker + TICKS * 10;
 
     let caster_x = i32::from(gs.characters[cn].x);
     let caster_y = i32::from(gs.characters[cn].y);
@@ -56,13 +95,16 @@ pub fn skill_soul_reflection(gs: &mut GameState, cn: usize) {
             if power < effective_resist(gs, cn, i32::from(gs.characters[co].skill[SK_RESIST][5])) {
                 continue;
             }
+            if !attach_fear(gs, cn, co, power) {
+                continue;
+            }
 
-            // Reuse the existing NPC panic-flee timer and clear its current
-            // target so `npc_driver_high` picks a flee destination next tick.
-            gs.characters[co].data[78] = flee_until;
-            gs.characters[co].attack_cn = 0;
+            // Keep the NPC awake for the whole fear window and discard any
+            // pre-existing destination (patrol, help call) before fleeing.
+            gs.characters[co].data[92] = gs.characters[co].data[92].max(TICKS * 60);
             gs.characters[co].goto_x = 0;
             gs.characters[co].goto_y = 0;
+            crate::driver::npc_flee_from(gs, co, cn);
             routed += 1;
         }
     }
@@ -130,46 +172,48 @@ mod tests {
     use super::*;
     use crate::aura::logic::has_aura;
     use crate::driver::skill::tests::{active_spell_item, place_attacker};
+    use crate::driver::{npc_driver_high, npc_fear_source, npc_msg};
     use crate::test_helpers::{add_test_player, with_test_gs};
-    use core::constants::SERVER_MAPX;
-    use core::constants::USE_ACTIVE;
-    use core::types::Character;
+    use core::constants::{CharacterFlags as CF, NT_GOTHIT, NT_SEE, USE_ACTIVE, USE_EMPTY};
+
+    /// Chebyshev distance between two characters.
+    fn chebyshev(gs: &GameState, a: usize, b: usize) -> i32 {
+        let (ca, cb) = (&gs.characters[a], &gs.characters[b]);
+        i32::from((ca.x - cb.x).abs().max((ca.y - cb.y).abs()))
+    }
+
+    /// Asserts that `co` is terrified of `cn`, no longer attacking, and running
+    /// toward a tile farther from `cn` than it currently stands.
+    fn assert_fleeing(gs: &GameState, cn: usize, co: usize) {
+        assert_eq!(npc_fear_source(&gs.characters[co], &gs.items), Some(cn));
+        assert_eq!(gs.characters[co].attack_cn, 0);
+        let (gx, gy) = (
+            i32::from(gs.characters[co].goto_x),
+            i32::from(gs.characters[co].goto_y),
+        );
+        assert_ne!(gx, 0, "terrified NPC should have a flee destination");
+        let (sx, sy) = (
+            i32::from(gs.characters[cn].x),
+            i32::from(gs.characters[cn].y),
+        );
+        assert!((gx - sx).abs().max((gy - sy).abs()) > chebyshev(gs, cn, co));
+    }
 
     #[test]
     fn skill_soul_reflection_routs_npc_but_spares_player() {
         with_test_gs(|gs| {
-            let (cn, _nr) = add_test_player(gs);
-            gs.characters[cn].skill[SK_SOUL_REFLECTION][0] = 1;
-            gs.characters[cn].skill[SK_SOUL_REFLECTION][5] = 50;
-            gs.characters[cn].a_end = 1_000_000;
-            gs.globals.ticker = 1000;
-
-            let npc = 2;
-            gs.characters[npc] = Character::default();
-            gs.characters[npc].used = USE_ACTIVE;
-            gs.characters[npc].x = gs.characters[cn].x + 1;
-            gs.characters[npc].y = gs.characters[cn].y;
-            gs.characters[npc].attack_cn = cn as u16;
-            gs.map[gs.characters[npc].x as usize
-                + gs.characters[npc].y as usize * SERVER_MAPX as usize]
-                .ch = npc as u32;
-
+            let (cn, npc) = reflector_with_npc(gs);
             let other_player = 3;
-            gs.characters[other_player] = Character::default();
-            gs.characters[other_player].used = USE_ACTIVE;
-            gs.characters[other_player].flags = CharacterFlags::Player.bits();
-            gs.characters[other_player].x = gs.characters[cn].x - 1;
-            gs.characters[other_player].y = gs.characters[cn].y;
-            gs.characters[other_player].attack_cn = cn as u16;
-            gs.map[gs.characters[other_player].x as usize
-                + gs.characters[other_player].y as usize * SERVER_MAPX as usize]
-                .ch = other_player as u32;
+            place_attacker(gs, cn, other_player, -1, 0);
+            gs.characters[other_player].flags = CF::Player.bits();
 
             skill_soul_reflection(gs, cn);
 
-            assert_eq!(gs.characters[npc].data[78], 1000 + TICKS * 10);
-            assert_eq!(gs.characters[npc].attack_cn, 0);
-            assert_eq!(gs.characters[other_player].data[78], 0);
+            assert_fleeing(gs, cn, npc);
+            assert!(active_spell_item(gs, npc, SK_SOUL_REFLECTION2).is_some());
+            let fear = active_spell_item(gs, npc, SK_SOUL_REFLECTION2).unwrap();
+            assert_eq!(gs.items[fear].active, SOUL_REFLECTION_FEAR_TICKS as u32);
+            assert!(active_spell_item(gs, other_player, SK_SOUL_REFLECTION2).is_none());
             assert_eq!(gs.characters[other_player].attack_cn, cn as u16);
         });
     }
@@ -181,9 +225,79 @@ mod tests {
         gs.characters[cn].skill[SK_SOUL_REFLECTION][0] = 1;
         gs.characters[cn].skill[SK_SOUL_REFLECTION][5] = 50;
         gs.characters[cn].a_end = 400_000;
+        gs.characters[cn].x = 50;
+        gs.characters[cn].y = 50;
         gs.globals.ticker = 1000;
         place_attacker(gs, cn, 2, 1, 0);
         (cn, 2)
+    }
+
+    /// Regression: with fightback on, the caster's next swing used to make
+    /// the NPC re-target immediately, ending the fear in under a second.
+    #[test]
+    fn terrified_npc_does_not_fight_back_when_hit() {
+        with_test_gs(|gs| {
+            let (cn, npc) = reflector_with_npc(gs);
+            skill_soul_reflection(gs, cn);
+
+            assert!(npc_msg(gs, npc, i32::from(NT_GOTHIT), cn as i32, 50, 0, 0));
+            npc_driver_high(gs, npc);
+
+            assert_fleeing(gs, cn, npc);
+        });
+    }
+
+    /// Regression: with fightback off, seeing the caster (still on the NPC's
+    /// enemy list) used to re-target it on the very next tick.
+    #[test]
+    fn terrified_npc_ignores_known_enemy_in_sight() {
+        with_test_gs(|gs| {
+            let (cn, npc) = reflector_with_npc(gs);
+            gs.characters[npc].data[80] =
+                cn as i32 | (crate::helpers::char_id(&gs.characters[cn]) << 16);
+            skill_soul_reflection(gs, cn);
+
+            assert!(npc_msg(gs, npc, i32::from(NT_SEE), cn as i32, 0, 0, 0));
+            npc_driver_high(gs, npc);
+
+            assert_fleeing(gs, cn, npc);
+        });
+    }
+
+    #[test]
+    fn terrified_npc_picks_a_new_flee_point_after_arriving() {
+        with_test_gs(|gs| {
+            let (cn, npc) = reflector_with_npc(gs);
+            skill_soul_reflection(gs, cn);
+            // Simulate arrival: drv_moveto clears goto_x once the NPC gets there.
+            gs.characters[npc].goto_x = 0;
+            gs.characters[npc].attack_cn = cn as u16;
+
+            npc_driver_high(gs, npc);
+
+            assert_fleeing(gs, cn, npc);
+        });
+    }
+
+    #[test]
+    fn npc_resumes_combat_once_fear_expires() {
+        with_test_gs(|gs| {
+            let (cn, npc) = reflector_with_npc(gs);
+            skill_soul_reflection(gs, cn);
+            let fear = active_spell_item(gs, npc, SK_SOUL_REFLECTION2).unwrap();
+            let slot = gs.characters[npc]
+                .spell
+                .iter()
+                .position(|&s| s as usize == fear)
+                .unwrap();
+            gs.characters[npc].spell[slot] = 0;
+            gs.items[fear].used = USE_EMPTY;
+
+            assert_eq!(npc_fear_source(&gs.characters[npc], &gs.items), None);
+            gs.characters[npc].attack_cn = cn as u16;
+            npc_driver_high(gs, npc);
+            assert_eq!(gs.characters[npc].attack_cn, cn as u16);
+        });
     }
 
     #[test]
@@ -227,9 +341,9 @@ mod tests {
 
             skill_soul_reflection(gs, cn);
 
-            assert_eq!(gs.characters[npc].data[78], 0);
+            assert_eq!(npc_fear_source(&gs.characters[npc], &gs.items), None);
             assert_eq!(gs.characters[npc].attack_cn, cn as u16);
-            assert_eq!(gs.characters[resistant].data[78], 0);
+            assert_eq!(npc_fear_source(&gs.characters[resistant], &gs.items), None);
             assert_eq!(gs.characters[resistant].attack_cn, cn as u16);
         });
     }
@@ -239,14 +353,14 @@ mod tests {
         with_test_gs(|gs| {
             let (cn, npc) = reflector_with_npc(gs);
             gs.characters[npc].skill[SK_RESIST][5] = 50;
-            gs.characters[npc].goto_x = 5;
-            gs.characters[npc].goto_y = 5;
+            // A pre-existing destination toward the caster must be discarded.
+            gs.characters[npc].goto_x = 45;
+            gs.characters[npc].goto_y = 50;
 
             skill_soul_reflection(gs, cn);
 
-            assert_eq!(gs.characters[npc].data[78], 1000 + TICKS * 10);
-            assert_eq!(gs.characters[npc].goto_x, 0);
-            assert_eq!(gs.characters[npc].goto_y, 0);
+            assert_fleeing(gs, cn, npc);
+            assert_ne!(gs.characters[npc].goto_x, 45);
         });
     }
 

@@ -15,6 +15,7 @@ pub mod helpers;
 mod lab9;
 mod live_status;
 mod network_manager;
+mod npc_speech;
 mod path_finding;
 mod player;
 mod player_logging;
@@ -113,6 +114,17 @@ fn main() -> Result<(), String> {
     if let Err(e) = dialogue::validate_world(&gs.character_templates, &gs.item_templates) {
         log::error!("{e}. Exiting.");
         process::exit(1);
+    }
+    match npc_speech::validate_world(&gs.character_templates) {
+        Ok(warnings) => {
+            for warning in warnings {
+                log::warn!("npc_speech.yaml: {warning}");
+            }
+        }
+        Err(e) => {
+            log::error!("{e}. Exiting.");
+            process::exit(1);
+        }
     }
 
     if env::var("MAG_PLAYTEST")
