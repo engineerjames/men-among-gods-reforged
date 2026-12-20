@@ -24,6 +24,13 @@ const MAX_ATTRIB_SKILL_VALUE: i32 = 500;
 /// damage is already mitigated and scaled, and must not be redirected again.
 const PACT_REDIRECT_BIT: i32 = 0x4000_0000;
 
+/// Bit of `do_hurt`'s `type_hurt` marking a parried melee hit: the
+/// post-armor damage is cut by [`PARRY_MITIGATION_PERCENT`].
+pub(crate) const PARRY_BIT: i32 = 0x2000_0000;
+
+/// Percent of post-armor damage a successful Parry prevents.
+pub(crate) const PARRY_MITIGATION_PERCENT: i32 = 45;
+
 impl GameState {
     /// Heals a ghost companion's owner from damage dealt while Revenant Conduit is active.
     ///
@@ -1752,7 +1759,8 @@ impl GameState {
         // trigger another redirect. Strip it before any of the existing
         // comparisons run.
         let is_pact_redirect = (type_hurt & PACT_REDIRECT_BIT) != 0;
-        let type_hurt = type_hurt & !PACT_REDIRECT_BIT;
+        let is_parried = (type_hurt & PARRY_BIT) != 0;
+        let type_hurt = type_hurt & !(PACT_REDIRECT_BIT | PARRY_BIT);
 
         // Quick sanity/body check
         let is_body = (self.characters[co].flags & CharacterFlags::Body.bits()) != 0;
@@ -1768,6 +1776,9 @@ impl GameState {
         } else {
             self.mitigate_hurt(co, dam, type_hurt)
         };
+        if is_parried {
+            dam = dam * (100 - PARRY_MITIGATION_PERCENT) / 100;
+        }
 
         // Determine noexp conditions
         let mut noexp = 0;
@@ -2071,6 +2082,7 @@ mod tests {
         traits,
     };
 
+    use super::PARRY_BIT;
     use crate::test_helpers::{add_test_player, with_test_gs};
     use crate::{driver, game_state::GameState};
 
@@ -2335,6 +2347,18 @@ mod tests {
             gs.do_hurt(attacker, owner, 100, 0);
 
             assert_eq!(gs.characters[owner].a_hp, 1_000_000 - 20_000);
+        });
+    }
+
+    #[test]
+    fn parried_hit_cuts_post_armor_damage_by_mitigation_percent() {
+        with_test_gs(|gs| {
+            let (attacker, owner, _ids) = spectral_pact_setup(gs, 0, 0);
+
+            // Raw 100 against armor 20: 20,000 post-armor, 45% parried away.
+            gs.do_hurt(attacker, owner, 100, PARRY_BIT);
+
+            assert_eq!(gs.characters[owner].a_hp, 1_000_000 - 11_000);
         });
     }
 

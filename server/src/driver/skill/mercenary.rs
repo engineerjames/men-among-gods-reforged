@@ -215,7 +215,51 @@ pub(crate) fn gunpowder_flash_haste_points(power: u32) -> (i32, i32) {
     (skill_knee_300(power, 3, 6), skill_knee_300(power, 1, 3))
 }
 
-/// Attaches the Gunpowder Flash slow to a single target.
+/// Attribute points a Gunpowder Flash victim loses at the given spell power.
+///
+/// A mild curse: one third of a regular Curse's `power / 3` penalty.
+///
+/// # Arguments
+///
+/// * `power` - The debuff's power after immunity and race modifiers.
+///
+/// # Returns
+///
+/// * Points subtracted from each of the victim's five attributes (`>= 0`).
+pub(crate) fn gunpowder_flash_curse_points(power: i32) -> i16 {
+    (power.max(0) / 9).min(i32::from(i16::MAX)) as i16
+}
+
+/// Minimum learned Gunpowder Flash base for the splash to cover a 3x3 square.
+const GUNPOWDER_FLASH_3X3_MIN_BASE: i32 = 35;
+/// Minimum learned Gunpowder Flash base for the splash to cover a 5x5 square.
+const GUNPOWDER_FLASH_5X5_MIN_BASE: i32 = 70;
+
+/// Maps a caster's learned Gunpowder Flash base to the AoE base passed to
+/// [`helpers::skill_aoe_targets`].
+///
+/// The splash starts as the legacy four-tile cross (attackers only), widens
+/// to a 3x3 square at base [`GUNPOWDER_FLASH_3X3_MIN_BASE`] and a 5x5 square
+/// at base [`GUNPOWDER_FLASH_5X5_MIN_BASE`].
+///
+/// # Arguments
+///
+/// * `base` - Caster's learned (unmodified) Gunpowder Flash base value.
+///
+/// # Returns
+///
+/// * `0` (cross), `4` (3x3) or `7` (5x5) in [`helpers::skill_aoe_radius`] terms.
+pub(crate) fn gunpowder_flash_aoe_base(base: i32) -> i32 {
+    if base >= GUNPOWDER_FLASH_5X5_MIN_BASE {
+        7
+    } else if base >= GUNPOWDER_FLASH_3X3_MIN_BASE {
+        4
+    } else {
+        0
+    }
+}
+
+/// Attaches the Gunpowder Flash slow and mild curse to a single target.
 ///
 /// Applies immunity and race modifiers to `power` before creating the spell
 /// item, so callers can pass the caster's raw skill value.
@@ -259,6 +303,10 @@ fn apply_gunpowder_flash(gs: &mut GameState, cn: usize, co: usize, power: i32) -
     item.active = (TICKS * 30) as u32;
     item.temp = SK_GUNPOWDER_FLASH as u16;
     item.power = power as u32;
+    let curse = gunpowder_flash_curse_points(power);
+    for attrib in item.attrib.iter_mut() {
+        attrib[1] = -curse;
+    }
 
     add_spell(gs, co, in_idx) != 0
 }
@@ -291,9 +339,11 @@ fn apply_gunpowder_flash_haste(gs: &mut GameState, cn: usize, power: i32) {
     add_spell(gs, cn, in_idx);
 }
 
-/// Active spell: slow the target's attacks and quicken the caster. Enemies
-/// standing in the four tiles adjacent to the caster that are attacking the
-/// caster are slowed as well.
+/// Active spell: slow and mildly curse the target and quicken the caster.
+/// Nearby enemies are hit as well: at low skill only those in the four tiles
+/// adjacent to the caster that are attacking the caster, widening to every
+/// hostile in a 3x3 and then 5x5 square as the skill is raised (see
+/// [`gunpowder_flash_aoe_base`]).
 ///
 /// # Arguments
 ///
@@ -342,11 +392,21 @@ pub fn skill_gunpowder_flash(gs: &mut GameState, cn: usize) {
         0,
     );
 
-    // Secondary targets: adjacent enemies actively attacking the caster, like Stun.
+    // Secondary targets: the legacy cross only catches enemies attacking the
+    // caster (like Stun); the wider squares catch every hostile in range.
+    let aoe_base = if (gs.characters[cn].flags & CharacterFlags::Player.bits()) != 0 {
+        gunpowder_flash_aoe_base(i32::from(gs.characters[cn].skill[SK_GUNPOWDER_FLASH][0]))
+    } else {
+        0
+    };
+    let use_legacy_cross = helpers::skill_aoe_uses_legacy_cross(aoe_base);
     let caster_x = i32::from(gs.characters[cn].x);
     let caster_y = i32::from(gs.characters[cn].y);
-    for maybe_co in helpers::skill_aoe_targets(gs, Some(cn), caster_x, caster_y, 0) {
-        if maybe_co == cn || maybe_co == co || gs.characters[maybe_co].attack_cn != cn as u16 {
+    for maybe_co in helpers::skill_aoe_targets(gs, Some(cn), caster_x, caster_y, aoe_base) {
+        if maybe_co == cn || maybe_co == co {
+            continue;
+        }
+        if use_legacy_cross && gs.characters[maybe_co].attack_cn != cn as u16 {
             continue;
         }
         if !gs.may_aoe_attack(cn, maybe_co) {
@@ -851,7 +911,58 @@ mod tests {
             assert!(has_spell_temp(gs, side, SK_GUNPOWDER_FLASH));
             assert!(!has_spell_temp(gs, bystander, SK_GUNPOWDER_FLASH));
             assert!(has_spell_temp(gs, cn, SK_GUNPOWDER_FLASH2));
+
+            let flash = active_spell_item(gs, front, SK_GUNPOWDER_FLASH).expect("flash");
+            assert!(gs.items[flash].attrib.iter().all(|a| a[1] == -6));
         });
+    }
+
+    #[test]
+    fn gunpowder_flash_splash_widens_with_learned_base() {
+        for (base, near_idle_hit, far_hit) in
+            [(34, false, false), (35, true, false), (70, true, true)]
+        {
+            with_test_gs(move |gs| {
+                let (cn, _nr) = add_test_player(gs);
+                gs.item_templates[1].used = USE_ACTIVE;
+                gs.characters[cn].flags |= CharacterFlags::Infrared.bits();
+                gs.characters[cn].skill[SK_GUNPOWDER_FLASH][0] = base;
+                gs.characters[cn].skill[SK_GUNPOWDER_FLASH][5] = 60;
+                gs.characters[cn].a_mana = 100_000;
+                gs.characters[cn].skill_target1 = 0;
+                gs.characters[cn].attack_cn = 0;
+                gs.characters[cn].dir = DX_RIGHT;
+
+                let (front, diagonal_idle, far_idle) = (2, 3, 4);
+                place_attacker(gs, cn, front, 1, 0);
+                place_attacker(gs, cn, diagonal_idle, -1, -1);
+                place_attacker(gs, cn, far_idle, -2, 0);
+                gs.characters[diagonal_idle].attack_cn = 0;
+                gs.characters[far_idle].attack_cn = 0;
+
+                skill_gunpowder_flash(gs, cn);
+
+                assert!(has_spell_temp(gs, front, SK_GUNPOWDER_FLASH));
+                assert_eq!(
+                    has_spell_temp(gs, diagonal_idle, SK_GUNPOWDER_FLASH),
+                    near_idle_hit,
+                    "base {base}: diagonal idle enemy"
+                );
+                assert_eq!(
+                    has_spell_temp(gs, far_idle, SK_GUNPOWDER_FLASH),
+                    far_hit,
+                    "base {base}: enemy two tiles away"
+                );
+            });
+        }
+    }
+
+    #[test]
+    fn gunpowder_flash_curse_is_a_third_of_curse() {
+        assert_eq!(gunpowder_flash_curse_points(0), 0);
+        assert_eq!(gunpowder_flash_curse_points(-5), 0);
+        assert_eq!(gunpowder_flash_curse_points(90), 10);
+        assert_eq!(gunpowder_flash_curse_points(i32::MAX), i16::MAX);
     }
 
     #[test]

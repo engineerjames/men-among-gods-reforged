@@ -169,7 +169,7 @@ pub static MERCENARY_TREE: TalentTree = TalentTree {
         TalentNode {
             slot: GUNPOWDER_FLASH,
             name: "Gunpowder Flash",
-            description: "Blind attackers with a flash of powder, slowing their attacks and quickening your own attacks and movement. Also teaches Surround Hit and lets you wield a dagger in your off-hand.",
+            description: "Blind and mildly curse nearby foes with a flash of powder, slowing their attacks and quickening your own attacks and movement; the blast widens as the skill rises. Also teaches Surround Hit and Parry, and lets you wield a dagger in your off-hand.",
             cost: 1,
             prereqs: &[],
             effect: TalentEffect::Composite {
@@ -183,6 +183,10 @@ pub static MERCENARY_TREE: TalentTree = TalentTree {
                     TalentEffect::GrantSkill {
                         skill: Skill::SurroundHit,
                         profile: TalentSkillProfile::MERC_SURROUND_HIT,
+                    },
+                    TalentEffect::GrantSkill {
+                        skill: Skill::Parry,
+                        profile: TalentSkillProfile::PARRY,
                     },
                     TalentEffect::OffHandWeapons {
                         weapons: ItemFlags::IF_WP_DAGGER,

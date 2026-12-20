@@ -64,6 +64,7 @@ Brave = Braveness, Will = Willpower, Int = Intuition, Agi = Agility, Str = Stren
 | Disarm | Will + Int + Str |
 | Gunpowder Flash | Will + Int + Str |
 | Parasite | Will + Int + Str |
+| Parry | Brave + Agi + Str |
 
 **Templar Talents**
 
