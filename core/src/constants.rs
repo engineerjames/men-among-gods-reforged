@@ -758,6 +758,16 @@ pub const IT_GOLDEN_SMALL_SAPPHIRE_RING: usize = 368;
 pub const IT_GOLDEN_MEDIUM_SAPPHIRE_RING: usize = 369;
 pub const IT_GOLDEN_BIG_SAPPHIRE_RING: usize = 370;
 pub const IT_GOLEM_POTION: usize = 449;
+
+/// Lab 5 Amulet Pieces
+pub const IT_LAB5_AMULET_COMPLETED: usize = 466;
+pub const IT_LAB5_AMULET_PIECE_1: usize = 471;
+pub const IT_LAB5_AMULET_PIECE_2: usize = 472;
+pub const IT_LAB5_AMULET_PIECE_3: usize = 473;
+pub const IT_LAB5_AMULET_PIECE_4: usize = 474;
+pub const IT_LAB5_AMULET_PIECE_5: usize = 475;
+pub const IT_LAB5_AMULET_PIECE_6: usize = 476;
+
 pub const IT_HUGE_RUBY: usize = 487;
 pub const IT_HUGE_EMERALD: usize = 488;
 pub const IT_HUGE_SAPPHIRE: usize = 489;

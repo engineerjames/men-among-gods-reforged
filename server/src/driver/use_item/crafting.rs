@@ -12,7 +12,9 @@ use core::constants::{
     IT_GOLDEN_MEDIUM_SAPPHIRE_RING, IT_GOLDEN_SMALL_EMERALD_RING, IT_GOLDEN_SMALL_RUBY_RING,
     IT_GOLDEN_SMALL_SAPPHIRE_RING, IT_GREEN_FLOWER, IT_GREEN_POTION, IT_HEALING_POTION,
     IT_HUGE_EMERALD, IT_HUGE_RUBY, IT_HUGE_SAPPHIRE, IT_JUNGLE_FLOWER_BLUE, IT_JUNGLE_FLOWER_PINK,
-    IT_JUNGLE_FLOWER_YELLOW, IT_LIZARDS_TOOTH_LAB2, IT_MANA_POTION, IT_MEDIUM_EMERALD,
+    IT_JUNGLE_FLOWER_YELLOW, IT_LAB5_AMULET_COMPLETED, IT_LAB5_AMULET_PIECE_1,
+    IT_LAB5_AMULET_PIECE_2, IT_LAB5_AMULET_PIECE_3, IT_LAB5_AMULET_PIECE_4, IT_LAB5_AMULET_PIECE_5,
+    IT_LAB5_AMULET_PIECE_6, IT_LIZARDS_TOOTH_LAB2, IT_MANA_POTION, IT_MEDIUM_EMERALD,
     IT_MEDIUM_RUBY, IT_MEDIUM_SAPPHIRE, IT_ORANGE_POTION, IT_PIECE_OF_GOLD, IT_PIECE_OF_SILVER,
     IT_PLAIN_GOLDEN_RING, IT_PLAIN_SILVER_RING, IT_POTION_OF_LIFE, IT_PURPLE_FLOWER,
     IT_RED_AND_GREEN_POTION, IT_RED_FLOWER, IT_RED_YELLOW_AND_GREEN_POTION,
@@ -553,25 +555,17 @@ pub fn build_ring(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
 
     // Create result item
     if let Some(in3) = God::create_item(gs, r) {
-        {
-            gs.items[in3].flags |= ItemFlags::IF_UPDATE.bits();
-        };
+        gs.items[in3].flags |= ItemFlags::IF_UPDATE.bits();
 
         // Remove gem if used
         if in2 != 0 {
-            {
-                gs.characters[cn].citem = 0;
-            };
-            {
-                gs.items[in2].used = USE_EMPTY;
-            };
+            gs.characters[cn].citem = 0;
+            gs.items[in2].used = USE_EMPTY;
         }
 
         // Remove ring base
         take_item_from_char(gs, item_idx, cn);
-        {
-            gs.items[item_idx].used = USE_EMPTY;
-        };
+        gs.items[item_idx].used = USE_EMPTY;
 
         // Give result to character
         God::give_character_item(gs, cn, in3);
@@ -599,7 +593,7 @@ pub fn build_ring(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
 /// * Panics if any legacy id or index parameter used by `build_amulet` is outside the corresponding game-state collection.
 pub fn build_amulet(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     // Get amulet piece template
-    let t1 = gs.items[item_idx].temp;
+    let t1 = gs.items[item_idx].temp as usize;
 
     // Get citem
     let in2 = gs.characters[cn].citem as usize;
@@ -609,23 +603,29 @@ pub fn build_amulet(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
         return false;
     }
 
-    let t2 = gs.items[in2].temp;
+    let t2 = gs.items[in2].temp as usize;
 
     // Determine result based on combination
-    let r = if (t1 == 471 && t2 == 472) || (t1 == 472 && t2 == 471) {
-        476
-    } else if (t1 == 471 && t2 == 473) || (t1 == 473 && t2 == 471) {
-        474
-    } else if (t1 == 472 && t2 == 473) || (t1 == 473 && t2 == 472) {
-        475
-    } else if (t1 == 471 && t2 == 475)
-        || (t1 == 475 && t2 == 471)
-        || (t1 == 472 && t2 == 474)
-        || (t1 == 474 && t2 == 472)
-        || (t1 == 473 && t2 == 476)
-        || (t1 == 476 && t2 == 473)
+    let r = if (t1 == IT_LAB5_AMULET_PIECE_1 && t2 == IT_LAB5_AMULET_PIECE_2)
+        || (t1 == IT_LAB5_AMULET_PIECE_2 && t2 == IT_LAB5_AMULET_PIECE_1)
     {
-        466
+        IT_LAB5_AMULET_PIECE_6
+    } else if (t1 == IT_LAB5_AMULET_PIECE_1 && t2 == IT_LAB5_AMULET_PIECE_3)
+        || (t1 == IT_LAB5_AMULET_PIECE_3 && t2 == IT_LAB5_AMULET_PIECE_1)
+    {
+        IT_LAB5_AMULET_PIECE_4
+    } else if (t1 == IT_LAB5_AMULET_PIECE_2 && t2 == IT_LAB5_AMULET_PIECE_3)
+        || (t1 == IT_LAB5_AMULET_PIECE_3 && t2 == IT_LAB5_AMULET_PIECE_2)
+    {
+        IT_LAB5_AMULET_PIECE_5
+    } else if (t1 == IT_LAB5_AMULET_PIECE_1 && t2 == IT_LAB5_AMULET_PIECE_5)
+        || (t1 == IT_LAB5_AMULET_PIECE_5 && t2 == IT_LAB5_AMULET_PIECE_1)
+        || (t1 == IT_LAB5_AMULET_PIECE_2 && t2 == IT_LAB5_AMULET_PIECE_4)
+        || (t1 == IT_LAB5_AMULET_PIECE_4 && t2 == IT_LAB5_AMULET_PIECE_2)
+        || (t1 == IT_LAB5_AMULET_PIECE_3 && t2 == IT_LAB5_AMULET_PIECE_6)
+        || (t1 == IT_LAB5_AMULET_PIECE_6 && t2 == IT_LAB5_AMULET_PIECE_3)
+    {
+        IT_LAB5_AMULET_COMPLETED
     } else {
         gs.do_character_log(cn, core::types::FontColor::Yellow, "That doesn't fit.\n");
         return false;
@@ -633,22 +633,14 @@ pub fn build_amulet(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
 
     // Create result item
     if let Some(in3) = God::create_item(gs, r) {
-        {
-            gs.items[in3].flags |= ItemFlags::IF_UPDATE.bits();
-        };
+        gs.items[in3].flags |= ItemFlags::IF_UPDATE.bits();
 
         // Remove components
-        {
-            gs.characters[cn].citem = 0;
-        };
-        {
-            gs.items[in2].used = USE_EMPTY;
-        };
+        gs.characters[cn].citem = 0;
+        gs.items[in2].used = USE_EMPTY;
 
         take_item_from_char(gs, item_idx, cn);
-        {
-            gs.items[item_idx].used = USE_EMPTY;
-        };
+        gs.items[item_idx].used = USE_EMPTY;
 
         // Give result to character
         God::give_character_item(gs, cn, in3);
