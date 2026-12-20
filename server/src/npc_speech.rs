@@ -328,11 +328,6 @@ pub(crate) fn validate_world(templates: &[Character]) -> Result<Vec<String>, Str
         };
         let greets = !speech.introduction.is_empty();
         if t.data[CHD_SEE_BEHAVIOUR] == SACRED_WEAPON_CHECK {
-            if greets {
-                errors.push(format!(
-                    "NPC {npc} warns about sacred weapons, so it cannot have an introduction"
-                ));
-            }
             if speech.sacred_weapon_one.is_none() {
                 errors.push(format!("NPC {npc} needs sacred_weapon_one and _many"));
             }
@@ -383,7 +378,9 @@ pub(crate) fn validate_world(templates: &[Character]) -> Result<Vec<String>, Str
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_helpers::{add_test_player, attach_test_socket, logged_text, with_test_gs};
+    use crate::test_helpers::{
+        add_test_player, attach_test_socket, logged_text, played_sounds, with_test_gs,
+    };
     use core::constants::USE_ACTIVE;
     use core::string_operations::write_ascii_into_fixed;
 
@@ -402,6 +399,7 @@ mod tests {
                 "  reminder:\n    - wait_for: look\n      text: \"Anything else, {player}? Have",
             ),
             ("  sacred_weapon_one:", "  sacred_weapon_uno:"),
+            ("sound: 15", "sound: 19"),
             ("- npc: 518", "- npc: 518\n  introduction:\n    - text: Hi"),
         ] {
             assert!(source.contains(from), "{from}");
@@ -438,9 +436,11 @@ mod tests {
         assert!(error.contains("template 1083 is missing"), "{error}");
         templates[9] = seed.character_templates[9];
         templates[9].data[CHD_SEE_BEHAVIOUR] = SACRED_WEAPON_CHECK;
+        templates[1093].data[CHD_SEE_BEHAVIOUR] = SACRED_WEAPON_CHECK;
         let error = validate_world(&templates).unwrap_err();
+        assert!(error.contains("NPC 9 needs sacred_weapon_one"), "{error}");
         assert!(
-            error.contains("NPC 9 warns about sacred weapons"),
+            error.contains("NPC 1093 warns about sacred weapons but has no speech"),
             "{error}"
         );
     }
@@ -495,13 +495,11 @@ mod tests {
     }
 
     #[test]
-    fn temple_guard_warns_about_sacred_weapons_from_yaml() {
+    fn temple_altar_guard_greets_on_sight_with_its_chime_then_warns_about_sacred_weapons() {
         with_test_gs(|gs| {
             let (player, nr) = npc_beside_player(gs, 14);
             gs.characters[2].data[CHD_SEE_BEHAVIOUR] = SACRED_WEAPON_CHECK;
-            // data[37..41] doubles as the last-greeted ring, so avoid the player's index.
-            gs.characters[2].data[37] = 999;
-            gs.globals.ticker = 1;
+            gs.characters[2].data[37] = 1;
             gs.characters[2].flags |= core::constants::CharacterFlags::Infrared.bits();
             for (slot, id) in [(0, 20), (1, 21)] {
                 gs.items[id].used = USE_ACTIVE;
@@ -509,7 +507,32 @@ mod tests {
                 gs.characters[player].item[slot] = id as u32;
             }
             crate::driver::npc_see(gs, 2, player);
-            assert!(logged_text(gs, nr).contains("several swords dedicated to the gods"));
+            let log = logged_text(gs, nr);
+            let greeting = log
+                .find("tells you: \"Mayest thou pass the last gate")
+                .unwrap();
+            let warning = log.find("several swords dedicated to the gods").unwrap();
+            assert!(greeting < warning, "{log}");
+            assert_eq!(played_sounds(gs, nr), [15]);
+
+            // Seeing the player again during the same visit neither greets nor warns.
+            gs.players[nr].tptr = 0;
+            crate::driver::npc_see(gs, 2, player);
+            assert!(logged_text(gs, nr).is_empty());
+            assert!(played_sounds(gs, nr).is_empty());
+        });
+    }
+
+    #[test]
+    fn temple_guards_without_the_greeting_switch_stay_silent_on_sight() {
+        with_test_gs(|gs| {
+            let (player, nr) = npc_beside_player(gs, 15);
+            gs.characters[2].flags |= core::constants::CharacterFlags::Infrared.bits();
+            crate::driver::npc_see(gs, 2, player);
+            assert!(logged_text(gs, nr).is_empty());
+            crate::talk::answer_greeting(gs, 2, player);
+            assert!(logged_text(gs, nr).contains("Mayest thou pass the last gate"));
+            assert!(played_sounds(gs, nr).is_empty());
         });
     }
 }

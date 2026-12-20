@@ -326,6 +326,32 @@ pub fn npc_saytext_n(gs: &mut GameState, npc: usize, n: usize, name: Option<&str
     }
 }
 
+/// Renders a sacred-weapon guard's warning for the swords a player carries.
+///
+/// # Arguments
+///
+/// * `gs` - Active game state.
+/// * `cn` - Guard; only `data[26] == 5` guards warn.
+/// * `co` - Player being checked, including their depot.
+///
+/// # Returns
+///
+/// * The personalized `npc_speech.yaml` warning, or `None` when the guard does not
+///   check or the player carries no sacred weapon.
+fn sacred_weapon_warning(gs: &GameState, cn: usize, co: usize) -> Option<String> {
+    let guard = &gs.characters[cn];
+    if guard.data[26] != crate::npc_speech::SACRED_WEAPON_CHECK {
+        return None;
+    }
+    let count = count_uniques(&gs.characters[co], &gs.items);
+    let warning = crate::npc_speech::speech(guard.temp)?.sacred_weapon(count.max(0) as usize)?;
+    Some(
+        warning
+            .replace("{npc}", guard.get_name())
+            .replace("{player}", gs.characters[co].get_name()),
+    )
+}
+
 /// Handles the legacy `npc_gotattack` NPC driver hook.
 ///
 /// # Arguments
@@ -3355,7 +3381,15 @@ pub fn npc_see(gs: &mut GameState, cn: usize, co: usize) -> bool {
             && in_reach
             && (data_37 != 0 || crate::quest_completion::find_by_npc_temp(temp).is_some())
         {
+            let fresh = !gs.conversations.contains_key(&(co, cn));
             dialogue::interact(gs, cn, co, Event::Sight);
+            // Sacred-weapon guards follow a new greeting with their warning.
+            if fresh
+                && gs.conversations.contains_key(&(co, cn))
+                && let Some(warning) = sacred_weapon_warning(gs, cn, co)
+            {
+                dialogue::tell(gs, cn, co, &warning);
+            }
         }
         return false;
     }
@@ -3383,16 +3417,8 @@ pub fn npc_see(gs: &mut GameState, cn: usize, co: usize) -> bool {
             gs.characters[cn].data[37] = co as i32;
             gs.characters[cn].data[56] = ticker + (TICKS * 30);
 
-            if gs.characters[cn].data[26] == crate::npc_speech::SACRED_WEAPON_CHECK {
-                let cnt = count_uniques(&gs.characters[co], &gs.items);
-                if let Some(warning) =
-                    crate::npc_speech::speech(temp).and_then(|s| s.sacred_weapon(cnt as usize))
-                {
-                    let warning = warning
-                        .replace("{npc}", gs.characters[cn].get_name())
-                        .replace("{player}", gs.characters[co].get_name());
-                    gs.do_sayx(cn, &warning);
-                }
+            if let Some(warning) = sacred_weapon_warning(gs, cn, co) {
+                gs.do_sayx(cn, &warning);
             }
         }
     }

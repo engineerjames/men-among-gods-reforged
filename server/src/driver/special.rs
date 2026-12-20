@@ -1,4 +1,4 @@
-use crate::dialogue::{Gate, Line, gate_satisfied, tell};
+use crate::dialogue::{Gate, Line, gate_satisfied, tell, tell_line};
 use crate::effect::EffectManager;
 use crate::game_state::GameState;
 use crate::god::God;
@@ -1523,7 +1523,7 @@ fn npc_zoetje_advance_tutorial(
         .ticker
         .saturating_add(TICKS * line.delay_seconds.expect("validated delay") as i32);
 
-    tell(gs, cn, player, &message);
+    tell_line(gs, cn, player, line, &message);
 
     let room_ready = match step {
         ZOETJE_FLASK_STEP => zoetje_transfer_player(gs, player, ZOETJE_GARDEN_POS),

@@ -58,7 +58,12 @@ pub(crate) struct Line {
     pub wait_for: Option<Gate>,
     pub reminder: Option<String>,
     pub reminder_seconds: Option<u32>,
+    /// Client sound effect (`client/assets/sfx/<n>.wav`) played with the line, not its reminder.
+    pub sound: Option<u16>,
 }
+
+/// Highest sound effect the client ships (`client/assets/sfx/1.wav` to `18.wav`).
+const MAX_SOUND: u16 = 18;
 
 /// Rejects empty text and any brace that is not one of the allowed placeholders.
 ///
@@ -101,6 +106,12 @@ impl Line {
         }
         if self.reminder_seconds.is_some() && self.reminder.is_none() {
             return Err("reminder_seconds requires reminder text".into());
+        }
+        if self
+            .sound
+            .is_some_and(|sound| !(1..=MAX_SOUND).contains(&sound))
+        {
+            return Err(format!("sound must be 1..={MAX_SOUND}"));
         }
         for text in std::iter::once(&self.text).chain(&self.reminder) {
             check_text(text, placeholders)?;
@@ -176,6 +187,28 @@ pub(crate) fn tell(gs: &mut GameState, npc: usize, player: usize, message: &str)
             ),
         );
         rest = tail.trim_start();
+    }
+}
+
+/// Tell an authored line and play its sound to the listener alone, as heard from the speaker.
+///
+/// # Arguments
+/// * `gs` - Active world.
+/// * `npc` - Speaker index.
+/// * `player` - Listener index.
+/// * `line` - Line being delivered; supplies the optional sound.
+/// * `message` - The line's rendered text.
+pub(crate) fn tell_line(gs: &mut GameState, npc: usize, player: usize, line: &Line, message: &str) {
+    tell(gs, npc, player, message);
+    if let Some(sound) = line.sound {
+        let (speaker, listener) = (&gs.characters[npc], &gs.characters[player]);
+        let (volume, pan) = GameState::sound_mix(
+            i32::from(speaker.x),
+            i32::from(speaker.y),
+            i32::from(listener.x),
+            i32::from(listener.y),
+        );
+        GameState::char_play_sound(gs, player, i32::from(sound), volume, pan);
     }
 }
 
@@ -660,7 +693,11 @@ impl Conversation {
             .replace("{skill}", skills::get_skill_name(self.skill))
             .replace("{npc}", gs.characters[npc].get_name())
             .replace("{player}", gs.characters[player].get_name());
-        tell(gs, npc, player, &rendered);
+        if ready {
+            tell_line(gs, npc, player, line, &rendered);
+        } else {
+            tell(gs, npc, player, &rendered);
+        }
         if self.next == self.lines.len()
             && let Some(reward) = self.reward.take()
         {

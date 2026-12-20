@@ -140,6 +140,7 @@ Every event value is a list of lines. The same line shape is used by Zoetje's
 | `wait_for` | `pause` | `pause`, `look`, `equipped`, `potion` or `slain`. Gate checked **before** this line. |
 | `reminder` | none | Repeats while an action gate is unmet. Needs a gate other than `pause`. |
 | `reminder_seconds` | 30 | `1..=86400`. Requires `reminder`. |
+| `sound` | none | `1..=18`: plays `client/assets/sfx/<n>.wav` to the listener alone, quieter with distance, when the line (not its reminder) is told. Replaces the legacy `#<n>#` text prefix. |
 
 `slain` is only valid at Zoetje's practice-kill step. Placeholders per file:
 
@@ -237,7 +238,7 @@ in the snapshot for covered templates; the YAML takes precedence over them.
 | `barks.answering_help` | slot 5 | Said aloud when answering a matching shout (`data[53]`). |
 | `barks.intruder_warning` | slot 8 | Said aloud near a password-guarded post (`data[95] == 1`). |
 | `stop.phrases`, `stop.reply` | slots 6, 7 | Saying exactly one phrase (any case) calls the NPC off its fight; it says `reply` aloud with `{player}`/`{npc}`. |
-| `sacred_weapon_one`, `sacred_weapon_many` | hard-coded text | First-sight warning from guards with `data[26] == 5` about carried sacred swords. Such guards may not have an `introduction`. |
+| `sacred_weapon_one`, `sacred_weapon_many` | hard-coded text | Warning from guards with `data[26] == 5` about carried sacred swords. It privately follows the guard's first sight greeting of a visit (or is said aloud after a legacy greeting). Every such guard must have these lines. |
 
 Cries use `{npc}` and `{target}`, which names the victim, attacker or caller
 depending on the cry; a cry needing a `{target}` is skipped without one. Cries
@@ -245,7 +246,9 @@ are single lines with no delays.
 
 Ambient greetings fire wherever the NPC sees the player (legacy range, up to
 about 14 tiles in full light), not within `TALK_RANGE`, still requiring
-`data[37]` and both on the same side of a building wall. The visit lasts while
+`data[37]` and both on the same side of a building wall. An NPC without
+`data[37]` (the Temple of Skua guards other than the altar guard) greets only
+when addressed, as before. The visit lasts while
 the player stays within 32 tiles on that same side, so leaving the bank or
 tavern and returning greets again; a look from afar does not end it. Spoken
 greetings keep the 6-tile hearing range. Quest givers and the untracked
@@ -279,8 +282,8 @@ The server refuses to start, logging the reason, when any of these fail:
    template, every turn-in item and quest ingredient, Zoetje's flask item
    template and her practice enemy character template exist. All missing
    templates are listed in one error. Every `npc_speech.yaml` template exists,
-   and every guard with `data[26] == 5` has sacred-weapon lines and no
-   `introduction`.
+   and every guard with `data[26] == 5` is listed there with sacred-weapon
+   lines.
 
 Ambient speech that can never play (for example `calling_help` on an NPC
 without a `data[52]` shout code), and legacy text still spoken by a covered
