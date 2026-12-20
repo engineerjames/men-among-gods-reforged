@@ -14,9 +14,15 @@ use crate::driver;
 use crate::game_state::GameState;
 use crate::helpers;
 use crate::state::communication::CharTargetKind;
+use crate::state::stats::PARRY_BIT;
 
 const MERCENARY_BASE_DODGE_PERCENT: i32 = 10;
 const MERCENARY_MAX_DODGE_CHANCE: i32 = 100;
+/// Parry chance gained per full 10 points of modified Parry skill.
+const PARRY_PERCENT_PER_10_SKILL: i32 = 3;
+/// Upper bound on the Parry chance so high-skill gear stacking can't make
+/// melee damage reliably halved.
+const PARRY_MAX_CHANCE_PERCENT: i32 = 50;
 
 impl GameState {
     /// Port of `get_fight_skill(int cn)` from `svr_do.cpp`
@@ -86,6 +92,68 @@ impl GameState {
     fn dodges_physical_attack(&self, co: usize) -> bool {
         let percent = self.physical_dodge_percent(co);
         Self::percent_roll_succeeds(percent, helpers::random_mod_i32(MERCENARY_MAX_DODGE_CHANCE))
+    }
+
+    /// Calculates the chance for a defender to parry a landed physical attack.
+    ///
+    /// Only characters that have learned Parry (via the Gunpowder Flash
+    /// talent) can parry; the chance grows by 3% per full 10 points of the
+    /// modified Parry skill, capped at [`PARRY_MAX_CHANCE_PERCENT`].
+    ///
+    /// # Arguments
+    ///
+    /// * `co` - Defender character index.
+    ///
+    /// # Returns
+    ///
+    /// * Parry chance as a percent in `0..=PARRY_MAX_CHANCE_PERCENT`.
+    fn parry_percent(&self, co: usize) -> i32 {
+        let skill = &self.characters[co].skill[skills::SK_PARRY];
+        // `[5]` is clamped to at least 1 for every skill, so gate on the learned base.
+        if skill[0] == 0 {
+            return 0;
+        }
+        (i32::from(skill[5]) / 10 * PARRY_PERCENT_PER_10_SKILL).clamp(0, PARRY_MAX_CHANCE_PERCENT)
+    }
+
+    /// Rolls whether a defender parries a landed physical attack.
+    ///
+    /// # Arguments
+    ///
+    /// * `co` - Defender character index.
+    ///
+    /// # Returns
+    ///
+    /// * `true` when the defender's Parry chance succeeds.
+    fn parries_physical_attack(&self, co: usize) -> bool {
+        let percent = self.parry_percent(co);
+        percent > 0
+            && Self::percent_roll_succeeds(
+                percent,
+                helpers::random_mod_i32(MERCENARY_MAX_DODGE_CHANCE),
+            )
+    }
+
+    /// Returns the `do_hurt` damage type for a landed physical attack,
+    /// rolling the defender's Parry.
+    ///
+    /// # Arguments
+    ///
+    /// * `co` - Defender character index.
+    ///
+    /// # Returns
+    ///
+    /// * `0` (melee) or `0 | PARRY_BIT` when the hit was parried.
+    fn melee_hurt_type(&self, co: usize) -> i32 {
+        if self.parries_physical_attack(co) {
+            log::info!(
+                "Character {} parried a blow!",
+                self.characters[co].get_name()
+            );
+            PARRY_BIT
+        } else {
+            0
+        }
     }
 
     /// Rolls whether an attacker's landed physical attack is a critical strike.
@@ -503,7 +571,8 @@ impl GameState {
         }
 
         // Apply damage and capture actual applied damage
-        let applied = self.do_hurt(attacker_index, defender_index, dam, 0);
+        let hurt_type = self.melee_hurt_type(defender_index);
+        let applied = self.do_hurt(attacker_index, defender_index, dam, hurt_type);
 
         if let Some(TalentPrimaryHitProcKind::HealSelfHp { hp }) = triggered_proc {
             self.apply_primary_hit_talent_heal(attacker_index, hp);
@@ -575,7 +644,8 @@ impl GameState {
                         if self.dodges_physical_attack(co2) {
                             self.emit_attack_miss(attacker_index, co2);
                         } else {
-                            self.do_hurt(attacker_index, co2, sdam, 0);
+                            let hurt_type = self.melee_hurt_type(co2);
+                            self.do_hurt(attacker_index, co2, sdam, hurt_type);
                         }
                     }
                 }
@@ -1402,6 +1472,29 @@ mod tests {
             spend_talent(gs, 1, mercenary::DODGE_BOOST_2);
 
             assert_eq!(gs.physical_dodge_percent(1), 0);
+        });
+    }
+
+    #[test]
+    fn parry_percent_grows_three_per_ten_skill_once_learned() {
+        with_test_gs(|gs| {
+            seed_character(
+                gs,
+                1,
+                CharacterFlags::Player.bits(),
+                traits::KIN_WARRIOR as i32,
+            );
+            gs.characters[1].skill[skills::SK_PARRY][5] = 100;
+            assert_eq!(gs.parry_percent(1), 0, "unlearned Parry never triggers");
+
+            gs.characters[1].skill[skills::SK_PARRY][0] = 1;
+            for (modified, percent) in [(1, 0), (10, 3), (19, 3), (100, 30), (105, 30), (110, 33)] {
+                gs.characters[1].skill[skills::SK_PARRY][5] = modified;
+                assert_eq!(gs.parry_percent(1), percent, "modified skill {modified}");
+            }
+
+            gs.characters[1].skill[skills::SK_PARRY][5] = 400;
+            assert_eq!(gs.parry_percent(1), PARRY_MAX_CHANCE_PERCENT);
         });
     }
 

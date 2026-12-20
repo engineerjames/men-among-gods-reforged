@@ -190,8 +190,9 @@ Mercenary lifestyle, masters of twin blades that can leave an enemy bleeding dry
 realize they've been wounded. However, only the most ignorant would assume a Warrior \
 incapable of taking up a spear and shield as well. Versatile and deadly, underestimating the \
 Warrior has sent many to an early grave.\n",
-    "- Gunpowder Flash: An improvised explosive slows your enemy, providing a window to speed \
-up your attack in the confusion.\n",
+    "- Gunpowder Flash: An improvised explosive slows and weakens nearby enemies, providing a \
+window to speed up your attack in the confusion. Also teaches Parry, letting you deflect \
+part of incoming blows.\n",
     "\n",
     seyan_du_info!()
 );

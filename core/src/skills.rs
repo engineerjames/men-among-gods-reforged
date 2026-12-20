@@ -125,6 +125,11 @@ pub const SK_SOUL_REFLECTION2: usize = SK_SOUL_REFLECTION + 100;
 /// stacking WV/AV degrade item attached by the Seyan'Du Corrosion rune.
 pub const SK_RUNE_CORROSION: usize = 63;
 
+// ---- Additional Mercenary talent-granted skills (slot 64) ----
+/// Parry: passive granted alongside Gunpowder Flash; landed melee hits have a
+/// skill-scaled chance to be parried for reduced damage.
+pub const SK_PARRY: usize = 64;
+
 const AT_NAME: [&str; 5] = ["Braveness", "Willpower", "Intuition", "Agility", "Strength"];
 
 const AT_DESC: [&str; 5] = [
@@ -297,6 +302,7 @@ pub enum Skill {
     AuraCurse = SK_AURA_CURSE,
     AuraWarBanner = SK_AURA_WAR_BANNER,
     SoulReflection = SK_SOUL_REFLECTION,
+    Parry = SK_PARRY,
 }
 
 /// A skill definition entry describing one learnable ability.
@@ -861,7 +867,16 @@ pub static SKILLTAB: [SkillTab; MAX_SKILLS] = [
         4,
     ),
     SkillTab::new(63, SkillCategory::Unknown, "", "", 0, 0, 0),
-    SkillTab::new(64, SkillCategory::Unknown, "", "", 0, 0, 0),
+    // 64 Mercenary talent-granted passive
+    SkillTab::new(
+        64,
+        SkillCategory::General,
+        "Parry",
+        "Passive: Chance to parry melee hits, reducing their damage by 45%.",
+        0,
+        3,
+        4,
+    ),
     SkillTab::new(65, SkillCategory::Unknown, "", "", 0, 0, 0),
     SkillTab::new(66, SkillCategory::Unknown, "", "", 0, 0, 0),
     SkillTab::new(67, SkillCategory::Unknown, "", "", 0, 0, 0),
@@ -1047,7 +1062,7 @@ const SKILL_NAMES: [&str; MAX_SKILLS] = [
     "War Banner",
     "Soul Reflection",
     "",
-    "",
+    "Parry",
     "",
     "",
     "",
