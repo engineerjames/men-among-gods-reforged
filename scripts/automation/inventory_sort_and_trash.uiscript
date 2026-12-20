@@ -1,0 +1,87 @@
+# inventory_sort_and_trash.uiscript — UI test for the inventory Sort button
+# and the shift+click trash can.
+#
+# Registers a fresh account, creates a character, enters the world, opens the
+# inventory (I), presses Sort, picks up an item, hovers the trash can (normal
+# can, no helper text), holds Shift (flaming can + "DESTROY" helper text) and
+# shift+clicks to destroy the held item. Inspect the screenshots; the driver
+# script asserts the server's "You destroyed the ..." reply.
+#
+# Run (screens land in perf-runs/inventory-*/client-*/screens):
+#   ./scripts/automation/inventory_sort_and_trash.sh [--skip-build] [--skip-stack --skip-server]
+# or without the chat assertion:
+#   ./scripts/perf_client.sh --script scripts/automation/inventory_sort_and_trash.uiscript --no-sample
+#
+# While the inventory is open the game scene exposes @game.inventory_sort,
+# @game.inventory_trash, @game.inventory_slot_<0-9> (visible backpack cells)
+# and @game.inventory_worn_<0-11> (equipment cells, row-major 2x6).
+#
+# Variables (provided by perf_client.sh): MAG_AUTO_USERNAME, MAG_AUTO_PASSWORD,
+# MAG_AUTO_EMAIL, MAG_AUTO_CHARACTER, MAG_AUTO_RUN_DIR.
+
+wait_scene login 30
+wait 1
+
+# --- Register + log in --------------------------------------------------------
+click @login.new_account
+wait_scene new_account
+click @new_account.email
+type ${MAG_AUTO_EMAIL}
+click @new_account.username
+type ${MAG_AUTO_USERNAME}
+click @new_account.password
+type ${MAG_AUTO_PASSWORD}
+click @new_account.confirm_password
+type ${MAG_AUTO_PASSWORD}
+click @new_account.create
+wait_scene login 90
+click @login.username
+type ${MAG_AUTO_USERNAME}
+click @login.password
+type ${MAG_AUTO_PASSWORD}
+click @login.login
+wait_scene char_select 90
+wait 2
+
+# --- Create a character and enter the world -----------------------------------
+click @char_select.create
+wait_scene char_create
+click @char_create.name
+type ${MAG_AUTO_CHARACTER}
+click @char_create.create
+wait_scene char_select 90
+wait 3
+click @char_select.play
+wait_scene game 90
+wait 5
+
+# --- Sort ---------------------------------------------------------------------
+key i
+wait 0.5
+screenshot ${MAG_AUTO_RUN_DIR}/screens/01-inventory-open.png
+move @game.inventory_sort
+wait 0.3
+screenshot ${MAG_AUTO_RUN_DIR}/screens/02-sort-hover.png
+click @game.inventory_sort
+wait 1
+screenshot ${MAG_AUTO_RUN_DIR}/screens/03-sorted.png
+
+# --- Pick up an item (the worn Body armour, equipment cell 2) -----------------
+keydown "Left Shift"
+click @game.inventory_worn_2
+keyup "Left Shift"
+wait 1
+
+# --- Trash can ----------------------------------------------------------------
+move @game.inventory_trash
+wait 0.3
+screenshot ${MAG_AUTO_RUN_DIR}/screens/04-trash-hover.png
+keydown "Left Shift"
+wait 0.3
+screenshot ${MAG_AUTO_RUN_DIR}/screens/05-trash-armed.png
+click @game.inventory_trash
+wait 1
+keyup "Left Shift"
+screenshot ${MAG_AUTO_RUN_DIR}/screens/06-destroyed.png
+log AUTOMATION_STEP done
+quit

@@ -32,6 +32,40 @@ impl GameState {
         self.do_update_char(cn);
     }
 
+    /// Permanently destroys the item the character is holding on the cursor.
+    ///
+    /// Used by the `/trash` command and the inventory trash can. Carried gold
+    /// (`citem` with the `0x80000000` bit) is never destroyed.
+    ///
+    /// # Arguments
+    ///
+    /// * `cn` - Character whose carried item is destroyed.
+    pub(crate) fn do_trash_citem(&mut self, cn: usize) {
+        let citem = self.characters[cn].citem;
+        if (citem & 0x80000000) != 0 {
+            self.do_character_log(cn, FontColor::Red, "You cannot trash gold.\n");
+            return;
+        }
+        let in_idx = citem as usize;
+        if !core::types::Item::is_sane_item(in_idx)
+            || self.items[in_idx].used != core::constants::USE_ACTIVE
+        {
+            self.do_character_log(cn, FontColor::Red, "You are not holding anything to trash.\n");
+            return;
+        }
+
+        let name = self.items[in_idx].get_name().to_owned();
+        chlog!(cn, "Trashed carried item {} ({})", name, in_idx);
+        self.items[in_idx].used = core::constants::USE_EMPTY;
+        self.characters[cn].citem = 0;
+        self.do_update_char(cn);
+        self.do_character_log(
+            cn,
+            FontColor::Yellow,
+            &format!("You destroyed the {}.\n", name),
+        );
+    }
+
     /// Port of the `qsort_proc(in1, in2, order)` comparator from `svr_do.cpp`.
     ///
     /// Comparison routine used by `do_sort` to order two item indices based on

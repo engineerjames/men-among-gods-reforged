@@ -352,12 +352,7 @@ fn journal_target_names() -> &'static JournalTargetNames {
             subcategories.push(
                 cat.subcategories
                     .iter()
-                    .map(|sub| {
-                        leak(format!(
-                            "journal_{cat_slug}_{}",
-                            automation_slug(sub.label)
-                        ))
-                    })
+                    .map(|sub| leak(format!("journal_{cat_slug}_{}", automation_slug(sub.label))))
                     .collect(),
             );
             categories.push(leak(format!("journal_{cat_slug}")));
@@ -1537,10 +1532,7 @@ mod tests {
             n.bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
         }));
-        assert_eq!(
-            automation_slug("Lab VI: Light & Dark"),
-            "lab_vi_light_dark"
-        );
+        assert_eq!(automation_slug("Lab VI: Light & Dark"), "lab_vi_light_dark");
     }
 
     #[test]
@@ -1564,7 +1556,9 @@ mod tests {
         click_target(&mut panel, "journal_labyrinth");
         click_target(&mut panel, "journal_labyrinth_the_gatekeeper");
         let cat = &JOURNAL_CATALOG[panel.selected_category];
-        let sub = panel.selected_subcategory.expect("a subcategory is selected");
+        let sub = panel
+            .selected_subcategory
+            .expect("a subcategory is selected");
         assert_eq!(cat.subcategories[sub].label, "The Gatekeeper");
     }
 

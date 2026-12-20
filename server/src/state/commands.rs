@@ -259,6 +259,7 @@ const ALL_COMMANDS: &[&str] = &[
     "time",
     "tinfo",
     "top",
+    "trash",
     "unique",
     "unban",
     "usurp",
@@ -1773,6 +1774,11 @@ impl GameState {
                 self.do_sort(cn, arg_get(1));
                 return;
             }
+            Some("trash") => {
+                log::debug!("Processing trash command for {}", cn);
+                self.do_trash_citem(cn);
+                return;
+            }
             Some("soulstone") if f_g => {
                 log::debug!("Processing soulstone command for {}", cn);
                 self.do_make_soulstone(cn, parse_i32(arg_get(1)));
@@ -2279,6 +2285,40 @@ mod tests {
             assert!(text.contains("Active talent bonuses:"));
             assert!(text.contains("Strength: +5"));
             assert!(text.contains("Dodge chance: +5%"));
+        });
+    }
+
+    #[test]
+    fn trash_command_destroys_carried_item() {
+        with_test_gs(|gs| {
+            let (cn, nr) = add_test_player(gs);
+            attach_test_socket(gs, nr);
+            gs.items[10] = core::types::Item::default();
+            gs.items[10].used = core::constants::USE_ACTIVE;
+            core::string_operations::write_ascii_into_fixed(&mut gs.items[10].name, "Junk");
+            gs.characters[cn].citem = 10;
+
+            gs.do_command(cn, "trash");
+
+            assert_eq!(gs.characters[cn].citem, 0);
+            assert_eq!(gs.items[10].used, core::constants::USE_EMPTY);
+            assert!(logged_text(gs, nr).contains("You destroyed the Junk."));
+        });
+    }
+
+    #[test]
+    fn trash_command_refuses_gold_and_empty_hand() {
+        with_test_gs(|gs| {
+            let (cn, nr) = add_test_player(gs);
+            attach_test_socket(gs, nr);
+            gs.characters[cn].citem = 0x8000_0000 | 250;
+            gs.do_command(cn, "trash");
+            assert_eq!(gs.characters[cn].citem, 0x8000_0000 | 250);
+            assert!(logged_text(gs, nr).contains("You cannot trash gold."));
+
+            gs.characters[cn].citem = 0;
+            gs.do_command(cn, "trash");
+            assert!(logged_text(gs, nr).contains("You are not holding anything to trash."));
         });
     }
 

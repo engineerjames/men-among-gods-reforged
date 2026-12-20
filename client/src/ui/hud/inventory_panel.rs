@@ -9,16 +9,19 @@ use sdl2::pixels::Color;
 use sdl2::render::BlendMode;
 
 use mag_core::constants::{
-    PL_ARMS, PL_BELT, PL_BODY, PL_CLOAK, PL_FEET, PL_HEAD, PL_LEGS, PL_NECK, PL_RING, PL_SHIELD,
-    PL_TWOHAND, PL_WEAPON, WN_ARMS, WN_BELT, WN_BODY, WN_CLOAK, WN_FEET, WN_HEAD, WN_LEGS,
-    WN_LHAND, WN_LRING, WN_NECK, WN_RHAND, WN_RRING,
+    INV_DESTROY_CITEM, INV_SORT, MONEY_CURSOR_SPRITES, PL_ARMS, PL_BELT, PL_BODY, PL_CLOAK,
+    PL_FEET, PL_HEAD, PL_LEGS, PL_NECK, PL_RING, PL_SHIELD, PL_TWOHAND, PL_WEAPON, WN_ARMS,
+    WN_BELT, WN_BODY, WN_CLOAK, WN_FEET, WN_HEAD, WN_LEGS, WN_LHAND, WN_LRING, WN_NECK, WN_RHAND,
+    WN_RRING,
 };
 
+use super::settings_panel::{btn_bg, btn_border};
 use crate::font_cache;
 use crate::ui::RenderContext;
 use crate::ui::widget::{
     Bounds, EventResponse, HudPanel, MouseButton, UiEvent, Widget, WidgetAction,
 };
+use crate::ui::widgets::button::RectButton;
 use crate::ui::widgets::title_bar::{TITLE_BAR_H, TitleBar, clamp_to_viewport};
 
 // ---------------------------------------------------------------------------
@@ -66,6 +69,26 @@ const UI_FONT: usize = 1;
 
 /// Golden highlight color for controller-selected slots.
 const CONTROLLER_SELECT_COLOR: Color = Color::RGBA(255, 200, 50, 220);
+
+/// Gap between the bottom of the inventory grid and the sort/trash row.
+const TOOLS_GAP_Y: i32 = 8;
+/// Sort button size.
+const SORT_BTN_W: u32 = 48;
+const SORT_BTN_H: u32 = 20;
+/// Horizontal gap between the sort button and the trash can.
+const SORT_TRASH_GAP: i32 = 4;
+
+/// Trash can sprite shown normally.
+const TRASH_SPRITE: usize = 16969;
+/// Flaming trash can sprite shown while Shift is held over it with a
+/// destroyable item in hand.
+const TRASH_FLAMING_SPRITE: usize = 16977;
+/// Opaque region shared by both trash sprites (the 32×64 source images are
+/// mostly transparent padding): `(x, y, w, h)`.
+const TRASH_SRC: (i32, i32, u32, u32) = (3, 27, 25, 37);
+/// On-screen size of the scaled trash can (≈1.2× the cropped sprite).
+const TRASH_DRAW_W: u32 = 30;
+const TRASH_DRAW_H: u32 = 44;
 
 /// Maps the 12 equipment grid positions (row-major, 2 cols × 6 rows) to
 /// `WN_*` wear-slot indices.  Matches the original C `wntab[]` order.
@@ -119,6 +142,8 @@ pub struct InventoryPanelData {
     pub gold: i32,
     /// Currently selected/targeted character (0 = self).
     pub selected_char: u16,
+    /// Whether Shift (or its mouse/controller equivalent) is currently held.
+    pub shift_held: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -145,6 +170,8 @@ pub struct InventoryPanel {
     title_bar: TitleBar,
     /// Controller-selected slot (persisted across toggle cycles).
     controller_selected: Option<InvSlotKind>,
+    /// "Sort" button below the backpack grid (sends the `INV_SORT` inventory command).
+    sort_button: RectButton,
 }
 
 impl InventoryPanel {
@@ -160,6 +187,13 @@ impl InventoryPanel {
     /// A new `InventoryPanel`, initially hidden.
     pub fn new(bounds: Bounds, bg_color: Color) -> Self {
         let title_bar = TitleBar::new("Inventory", bounds.x, bounds.y, bounds.width);
+        let (sort_x, sort_y) = Self::sort_button_origin(bounds.x, bounds.y);
+        let sort_button = RectButton::new(
+            Bounds::new(sort_x, sort_y, SORT_BTN_W, SORT_BTN_H),
+            btn_bg(),
+        )
+        .with_label("Sort", 0)
+        .with_border(btn_border());
         Self {
             bounds,
             bg_color,
@@ -172,6 +206,7 @@ impl InventoryPanel {
             actions: Vec::new(),
             title_bar,
             controller_selected: None,
+            sort_button,
         }
     }
 
@@ -222,6 +257,132 @@ impl InventoryPanel {
         let x = ix + 2 * CELL + 4;
         let h = (INV_VISIBLE_ROWS as i32) * CELL;
         sdl2::rect::Rect::new(x, iy, SCROLL_TRACK_W, h as u32)
+    }
+
+    /// Top-left corner of the trash can drop zone for a panel at the given
+    /// position. The trash can sits right of the sort button, below the
+    /// backpack grid.
+    ///
+    /// # Arguments
+    ///
+    /// * `panel_x` - Panel left edge.
+    /// * `panel_y` - Panel top edge.
+    ///
+    /// # Returns
+    ///
+    /// * `(x, y)` absolute pixel coordinates.
+    fn trash_origin(panel_x: i32, panel_y: i32) -> (i32, i32) {
+        (
+            panel_x + INV_GRID_PAD_X + SORT_BTN_W as i32 + SORT_TRASH_GAP,
+            panel_y + INV_GRID_PAD_Y + INV_VISIBLE_ROWS as i32 * CELL + TOOLS_GAP_Y,
+        )
+    }
+
+    /// Top-left corner of the sort button for a panel at the given position,
+    /// vertically centered on the trash can.
+    ///
+    /// # Arguments
+    ///
+    /// * `panel_x` - Panel left edge.
+    /// * `panel_y` - Panel top edge.
+    ///
+    /// # Returns
+    ///
+    /// * `(x, y)` absolute pixel coordinates.
+    fn sort_button_origin(panel_x: i32, panel_y: i32) -> (i32, i32) {
+        let (_, trash_y) = Self::trash_origin(panel_x, panel_y);
+        (
+            panel_x + INV_GRID_PAD_X,
+            trash_y + (TRASH_DRAW_H as i32 - SORT_BTN_H as i32) / 2,
+        )
+    }
+
+    /// Pixel rect of the trash can drop zone.
+    fn trash_rect(&self) -> sdl2::rect::Rect {
+        let (x, y) = Self::trash_origin(self.bounds.x, self.bounds.y);
+        sdl2::rect::Rect::new(x, y, TRASH_DRAW_W, TRASH_DRAW_H)
+    }
+
+    /// Returns `true` when the mouse is over the trash can.
+    fn is_trash_hovered(&self) -> bool {
+        self.trash_rect()
+            .contains_point((self.mouse_x, self.mouse_y))
+    }
+
+    /// Returns `true` when the carried item may be destroyed in the trash
+    /// can: something is held and it is not a gold stack.
+    ///
+    /// # Arguments
+    ///
+    /// * `data` - Current inventory snapshot.
+    fn can_trash_citem(data: &InventoryPanelData) -> bool {
+        data.citem > 0 && !MONEY_CURSOR_SPRITES.contains(&data.citem)
+    }
+
+    /// Named automation targets for the visible inventory panel.
+    ///
+    /// Exposes `inventory_sort`, `inventory_trash`, `inventory_slot_<n>` for
+    /// the ten visible backpack cells (row-major, relative to the current
+    /// scroll), and `inventory_worn_<n>` for the twelve equipment cells
+    /// (row-major, 2 columns × 6 rows).
+    ///
+    /// # Returns
+    ///
+    /// * `(name, bounds)` pairs; empty while the panel is hidden.
+    pub fn automation_targets(&self) -> Vec<(&'static str, Bounds)> {
+        const SLOT_NAMES: [&str; INV_VISIBLE_ROWS * 2] = [
+            "inventory_slot_0",
+            "inventory_slot_1",
+            "inventory_slot_2",
+            "inventory_slot_3",
+            "inventory_slot_4",
+            "inventory_slot_5",
+            "inventory_slot_6",
+            "inventory_slot_7",
+            "inventory_slot_8",
+            "inventory_slot_9",
+        ];
+        const WORN_NAMES: [&str; EQUIP_ROWS * 2] = [
+            "inventory_worn_0",
+            "inventory_worn_1",
+            "inventory_worn_2",
+            "inventory_worn_3",
+            "inventory_worn_4",
+            "inventory_worn_5",
+            "inventory_worn_6",
+            "inventory_worn_7",
+            "inventory_worn_8",
+            "inventory_worn_9",
+            "inventory_worn_10",
+            "inventory_worn_11",
+        ];
+        if !self.visible {
+            return Vec::new();
+        }
+        let trash = self.trash_rect();
+        let mut targets = vec![
+            ("inventory_sort", *self.sort_button.bounds()),
+            (
+                "inventory_trash",
+                Bounds::new(trash.x(), trash.y(), trash.width(), trash.height()),
+            ),
+        ];
+        let (ix, iy) = self.inv_origin();
+        targets.extend(SLOT_NAMES.iter().enumerate().map(|(n, &name)| {
+            let (col, row) = ((n % 2) as i32, (n / 2) as i32);
+            let bounds = Bounds::new(ix + col * CELL, iy + row * CELL, CELL as u32, CELL as u32);
+            (name, bounds)
+        }));
+        let (ex, ey) = self.equip_origin();
+        targets.extend(WORN_NAMES.iter().enumerate().map(|(n, &name)| {
+            let (col, row) = ((n % 2) as i32, (n / 2) as i32);
+            let x = ex + col * (CELL + EQUIP_COL_GAP);
+            (
+                name,
+                Bounds::new(x, ey + row * CELL, CELL as u32, CELL as u32),
+            )
+        }));
+        targets
     }
 
     /// Returns which inventory slot index the mouse is hovering, if any.
@@ -304,6 +465,10 @@ impl InventoryPanel {
     /// - Shift held, hand has item, slot empty --> `"EQUIP"`
     /// - Otherwise --> `None`
     ///
+    /// **Trash can:**
+    /// - Shift held, hand has a non-gold item --> `"DESTROY"`
+    /// - Otherwise --> `None`
+    ///
     /// # Arguments
     ///
     /// * `shift` - `true` when the Shift modifier key is currently held.
@@ -313,6 +478,10 @@ impl InventoryPanel {
     /// * `Some(&'static str)` with the action label, or `None`.
     pub fn hovered_label(&self, shift: bool) -> Option<&'static str> {
         let data = self.data.as_ref()?;
+
+        if self.is_trash_hovered() {
+            return (shift && Self::can_trash_citem(data)).then_some("DESTROY");
+        }
 
         // ── Backpack grid ──────────────────────────────────────────────────
         if let Some(idx) = self.hovered_inv_slot() {
@@ -625,6 +794,8 @@ impl Widget for InventoryPanel {
         self.bounds.x = x;
         self.bounds.y = y;
         self.title_bar.set_bar_position(x, y);
+        let (sort_x, sort_y) = Self::sort_button_origin(x, y);
+        self.sort_button.set_position(sort_x, sort_y);
     }
 
     fn handle_event(&mut self, event: &UiEvent) -> EventResponse {
@@ -652,6 +823,7 @@ impl Widget for InventoryPanel {
             UiEvent::MouseMove { x, y } => {
                 self.mouse_x = *x;
                 self.mouse_y = *y;
+                self.sort_button.handle_event(event);
                 // Don't consume — other widgets and GameScene also track mouse.
                 EventResponse::Ignored
             }
@@ -688,6 +860,29 @@ impl Widget for InventoryPanel {
                     None => return EventResponse::Consumed,
                 };
                 let selected_char = u32::from(data.selected_char);
+
+                if self.sort_button.handle_event(event) == EventResponse::Consumed {
+                    self.actions.push(WidgetAction::InvAction {
+                        a: INV_SORT,
+                        b: 0,
+                        selected_char,
+                    });
+                    return EventResponse::Consumed;
+                }
+
+                if self.is_trash_hovered() {
+                    if *button == MouseButton::Left
+                        && modifiers.shift
+                        && Self::can_trash_citem(data)
+                    {
+                        self.actions.push(WidgetAction::InvAction {
+                            a: INV_DESTROY_CITEM,
+                            b: 0,
+                            selected_char,
+                        });
+                    }
+                    return EventResponse::Consumed;
+                }
 
                 // Check inventory grid hit.
                 if let Some(idx) = self.hovered_inv_slot() {
@@ -835,6 +1030,30 @@ impl Widget for InventoryPanel {
             ))?;
         }
 
+        // --- Sort button + trash can (below the backpack grid) ---
+        self.sort_button.render(ctx)?;
+
+        let trash_dst = self.trash_rect();
+        let trash_hovered = self.is_trash_hovered();
+        let trash_armed = trash_hovered && Self::can_trash_citem(data);
+        let trash_sprite = if trash_armed && data.shift_held {
+            TRASH_FLAMING_SPRITE
+        } else {
+            TRASH_SPRITE
+        };
+        let (sx, sy, sw, sh) = TRASH_SRC;
+        let trash_src = sdl2::rect::Rect::new(sx, sy, sw, sh);
+        let tex = ctx.gfx.get_texture(trash_sprite);
+        ctx.canvas.copy(tex, Some(trash_src), Some(trash_dst))?;
+        if trash_armed {
+            tex.set_blend_mode(BlendMode::Add);
+            tex.set_alpha_mod(64);
+            let result = ctx.canvas.copy(tex, Some(trash_src), Some(trash_dst));
+            tex.set_alpha_mod(255);
+            tex.set_blend_mode(BlendMode::Blend);
+            result?;
+        }
+
         // --- Equipment grid (right, with slot labels) ---
         let (eq_x, eq_y) = self.equip_origin();
         let hovered_eq = self.hovered_equip_pos();
@@ -974,6 +1193,7 @@ mod tests {
             citem_p: 0,
             gold: 0,
             selected_char: 0,
+            shift_held: false,
         }
     }
 
@@ -1150,5 +1370,90 @@ mod tests {
         panel.handle_event(&UiEvent::MouseMove { x: mx, y: my });
         assert_eq!(panel.hovered_label(false), None);
         assert_eq!(panel.hovered_label(true), None);
+    }
+
+    /// Builds a visible panel at the origin carrying `citem`, with the
+    /// cursor over the trash can.
+    fn panel_over_trash(citem: i32) -> (InventoryPanel, i32, i32) {
+        let mut panel = InventoryPanel::new(Bounds::new(0, 0, 190, 280), Color::RGBA(0, 0, 0, 180));
+        panel.toggle();
+        let mut data = test_data();
+        data.citem = citem;
+        panel.update_data(data);
+        let r = panel.trash_rect();
+        let (x, y) = (r.x() + 2, r.y() + 2);
+        panel.handle_event(&UiEvent::MouseMove { x, y });
+        (panel, x, y)
+    }
+
+    fn left_click(x: i32, y: i32, shift: bool) -> UiEvent {
+        UiEvent::MouseClick {
+            x,
+            y,
+            button: MouseButton::Left,
+            modifiers: KeyModifiers {
+                shift,
+                ..KeyModifiers::default()
+            },
+        }
+    }
+
+    #[test]
+    fn trash_label_destroy_only_with_shift_and_non_gold_item() {
+        let (panel, _, _) = panel_over_trash(42);
+        assert_eq!(panel.hovered_label(true), Some("DESTROY"));
+        assert_eq!(panel.hovered_label(false), None);
+
+        let (gold_panel, _, _) = panel_over_trash(MONEY_CURSOR_SPRITES[0]);
+        assert_eq!(gold_panel.hovered_label(true), None);
+
+        let (empty_panel, _, _) = panel_over_trash(0);
+        assert_eq!(empty_panel.hovered_label(true), None);
+    }
+
+    #[test]
+    fn shift_click_trash_emits_destroy_action() {
+        let (mut panel, x, y) = panel_over_trash(42);
+        assert_eq!(
+            panel.handle_event(&left_click(x, y, true)),
+            EventResponse::Consumed
+        );
+        let actions = panel.take_actions();
+        assert!(matches!(
+            actions.as_slice(),
+            [WidgetAction::InvAction {
+                a: INV_DESTROY_CITEM,
+                ..
+            }]
+        ));
+    }
+
+    #[test]
+    fn trash_click_without_shift_or_with_gold_does_nothing() {
+        let (mut panel, x, y) = panel_over_trash(42);
+        assert_eq!(
+            panel.handle_event(&left_click(x, y, false)),
+            EventResponse::Consumed
+        );
+        assert!(panel.take_actions().is_empty());
+
+        let (mut gold_panel, x, y) = panel_over_trash(MONEY_CURSOR_SPRITES[6]);
+        gold_panel.handle_event(&left_click(x, y, true));
+        assert!(gold_panel.take_actions().is_empty());
+    }
+
+    #[test]
+    fn sort_button_sends_sort_command() {
+        let mut panel = InventoryPanel::new(Bounds::new(0, 0, 190, 280), Color::RGBA(0, 0, 0, 180));
+        panel.toggle();
+        panel.update_data(test_data());
+        panel.set_position(30, 40);
+        let b = *panel.sort_button.bounds();
+        panel.handle_event(&left_click(b.x + 1, b.y + 1, false));
+        let actions = panel.take_actions();
+        assert!(matches!(
+            actions.as_slice(),
+            [WidgetAction::InvAction { a: INV_SORT, .. }]
+        ));
     }
 }

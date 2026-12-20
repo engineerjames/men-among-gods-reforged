@@ -1133,6 +1133,11 @@ impl GameState {
         self.do_character_log(
             cn,
             core::types::FontColor::Green,
+            "#trash                 destroy carried item.\n",
+        );
+        self.do_character_log(
+            cn,
+            core::types::FontColor::Green,
             "#wave                  you'll wave.\n",
         );
         self.do_character_log(

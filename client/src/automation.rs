@@ -23,6 +23,7 @@
 //! | `wheel <delta> [<x> <y> \| @<target>]` | Scroll (positive = up) at the target or the last mouse position. |
 //! | `type <text...>` | Deliver text input one character at a time. |
 //! | `key <name> [ctrl] [shift] [alt]` | Press and release a key by SDL name (`Return`, `Escape`, `a`, `F1`, ...). |
+//! | `keydown <name>` / `keyup <name>` | Press or release a single key (e.g. hold `"Left Shift"` across clicks). |
 //! | `profile [secs]` | Start the game scene's render profiler. |
 //! | `action <name> [args...]` | Invoke a scene-specific [`Scene::automation_action`]. |
 //! | `screenshot <path>` | Save the next presented frame as PNG. |
@@ -106,6 +107,9 @@ pub enum Command {
         keycode: Keycode,
         modifiers: Modifiers,
     },
+    /// Press (`down == true`) or release a single key without its pair,
+    /// e.g. to hold Shift across later mouse commands.
+    KeyState { keycode: Keycode, down: bool },
     /// Scene-specific action with arguments.
     Action { name: String, args: Vec<String> },
     /// Capture the next presented frame to this path.
@@ -352,6 +356,10 @@ impl AutomationDriver {
                 for event in key_press_events(*keycode, *modifiers) {
                     self.dispatch(scenes, app_state, event);
                 }
+                Ok(true)
+            }
+            Command::KeyState { keycode, down } => {
+                self.dispatch(scenes, app_state, key_event(*down, *keycode, Mod::NOMOD));
                 Ok(true)
             }
             Command::Action { name, args } => {
@@ -632,8 +640,7 @@ pub fn parse_script(
                     .pop()
                     .ok_or_else(|| format!("{line}: end: no open `repeat` block"))?;
                 let body = instructions.split_off(start);
-                if body.len().saturating_mul(count) + instructions.len()
-                    > MAX_EXPANDED_INSTRUCTIONS
+                if body.len().saturating_mul(count) + instructions.len() > MAX_EXPANDED_INSTRUCTIONS
                 {
                     return Err(format!(
                         "{line}: repeat: script expands past {MAX_EXPANDED_INSTRUCTIONS} instructions"
@@ -798,6 +805,17 @@ fn parse_command(tokens: &[String]) -> Result<Command, String> {
                 }
             }
             Ok(Command::Key { keycode, modifiers })
+        }
+        cmd @ ("keydown" | "keyup") => {
+            let name = args
+                .first()
+                .ok_or_else(|| format!("{cmd}: missing key name"))?;
+            let keycode = Keycode::from_name(name)
+                .ok_or_else(|| format!("{cmd}: unknown key name `{name}`"))?;
+            Ok(Command::KeyState {
+                keycode,
+                down: cmd == "keydown",
+            })
         }
         "profile" => Ok(Command::Action {
             name: "profile".to_owned(),
@@ -998,19 +1016,44 @@ log done
     #[test]
     fn repeat_blocks_report_malformed_structure() {
         let err = parse_script("repeat 2\nlog a\n", no_env).unwrap_err();
-        assert!(err.starts_with("1:") && err.contains("missing `end`"), "{err}");
+        assert!(
+            err.starts_with("1:") && err.contains("missing `end`"),
+            "{err}"
+        );
         let err = parse_script("log a\nend\n", no_env).unwrap_err();
-        assert!(err.starts_with("2:") && err.contains("no open `repeat`"), "{err}");
+        assert!(
+            err.starts_with("2:") && err.contains("no open `repeat`"),
+            "{err}"
+        );
         for bad in ["repeat\nend\n", "repeat x\nend\n", "repeat 10001\nend\n"] {
             let err = parse_script(bad, no_env).unwrap_err();
             assert!(err.contains("repeat <count>"), "{err}");
         }
-        let err = parse_script(
-            "repeat 10000\nrepeat 10000\nwait 0\nend\nend\n",
-            no_env,
-        )
-        .unwrap_err();
+        let err =
+            parse_script("repeat 10000\nrepeat 10000\nwait 0\nend\nend\n", no_env).unwrap_err();
         assert!(err.contains("expands past"), "{err}");
+    }
+
+    #[test]
+    fn keydown_keyup_parse_single_key_state() {
+        let parsed =
+            parse_script("keydown \"Left Shift\"\nkeyup \"Left Shift\"\n", no_env).unwrap();
+        assert_eq!(
+            parsed[0].command,
+            Command::KeyState {
+                keycode: Keycode::LShift,
+                down: true
+            }
+        );
+        assert_eq!(
+            parsed[1].command,
+            Command::KeyState {
+                keycode: Keycode::LShift,
+                down: false
+            }
+        );
+        let err = parse_script("keydown NotAKey\n", no_env).unwrap_err();
+        assert!(err.contains("keydown: unknown key name"), "{err}");
     }
 
     #[test]
