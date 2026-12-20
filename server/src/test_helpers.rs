@@ -93,6 +93,34 @@ pub(crate) fn attach_test_socket(gs: &mut GameState, nr: usize) {
     gs.players[nr].sock = Some(GameStream::Plain(server));
 }
 
+/// Split a player's queued tick buffer into packets, sized by their command byte.
+///
+/// Sound packets are 13 bytes; every other packet is treated as 16 bytes.
+///
+/// # Arguments
+///
+/// * `gs` - Active test game state.
+/// * `nr` - Player slot whose outgoing buffer is inspected.
+///
+/// # Returns
+///
+/// * The queued packets in order.
+fn queued_packets(gs: &GameState, nr: usize) -> Vec<&[u8]> {
+    let mut rest = &gs.players[nr].tbuf[..gs.players[nr].tptr];
+    let mut packets = Vec::new();
+    while !rest.is_empty() {
+        let len = if rest[0] == ServerCommandType::PlaySound as u8 {
+            13
+        } else {
+            16
+        };
+        let (packet, tail) = rest.split_at(len.min(rest.len()));
+        packets.push(packet);
+        rest = tail;
+    }
+    packets
+}
+
 /// Collect the chat-log text queued for a player since the last tick flush.
 ///
 /// # Arguments
@@ -105,16 +133,31 @@ pub(crate) fn attach_test_socket(gs: &mut GameState, nr: usize) {
 /// * Concatenated text of all queued `Log*` packets.
 pub(crate) fn logged_text(gs: &GameState, nr: usize) -> String {
     let mut bytes = Vec::new();
-    for packet in gs.players[nr].tbuf[..gs.players[nr].tptr].chunks(16) {
-        if packet.is_empty() {
-            continue;
-        }
+    for packet in queued_packets(gs, nr) {
         let log_start = ServerCommandType::Log0 as u8;
         if (log_start..=log_start + 3).contains(&packet[0]) {
             bytes.extend(packet[1..].iter().copied().filter(|b| *b != 0));
         }
     }
     String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// Collect the sound effects queued for a player since the last tick flush.
+///
+/// # Arguments
+///
+/// * `gs` - Active test game state.
+/// * `nr` - Player slot whose outgoing buffer is inspected.
+///
+/// # Returns
+///
+/// * The sound number of every queued `PlaySound` packet, in order.
+pub(crate) fn played_sounds(gs: &GameState, nr: usize) -> Vec<i32> {
+    queued_packets(gs, nr)
+        .into_iter()
+        .filter(|packet| packet[0] == ServerCommandType::PlaySound as u8 && packet.len() >= 5)
+        .map(|packet| i32::from_le_bytes(packet[1..5].try_into().expect("four bytes")))
+        .collect()
 }
 
 /// Overwrite a player's incoming packet buffer for a direct handler call.

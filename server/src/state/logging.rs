@@ -231,6 +231,21 @@ impl GameState {
         crate::network_manager::xsend(gs, player_id, &buf, 13);
     }
 
+    /// Volume and stereo pan of a sound at `(xs, ys)` heard from `(x, y)`.
+    ///
+    /// # Arguments
+    /// * `xs, ys` - Coordinates of the sound source
+    /// * `x, y` - Coordinates of the listener
+    ///
+    /// # Returns
+    /// * `(volume, pan)` for [`Self::char_play_sound`]; volume falls off with the
+    ///   squared distance down to -5000, pan is -500, 0 or 500.
+    pub(crate) fn sound_mix(xs: i32, ys: i32, x: i32, y: i32) -> (i32, i32) {
+        let pan = (ys - y + xs - x).signum() * 500;
+        let dist2 = (ys - y) * (ys - y) + (xs - x) * (xs - x);
+        (cmp::max(-150 - dist2 * 30, -5000), pan)
+    }
+
     /// Port of `do_area_sound(cn, co, xs, ys, nr)` from the original server.
     ///
     /// Broadcasts a sound event to nearby characters within an 8-tile radius,
@@ -259,21 +274,7 @@ impl GameState {
                     continue;
                 }
 
-                let s = ys - y + xs - x;
-                let xpan = if s < 0 {
-                    -500
-                } else if s > 0 {
-                    500
-                } else {
-                    0
-                };
-
-                let dist2 = (ys - y) * (ys - y) + (xs - x) * (xs - x);
-                let mut xvol = -150 - dist2 * 30;
-                if xvol < -5000 {
-                    xvol = -5000;
-                }
-
+                let (xvol, xpan) = Self::sound_mix(xs, ys, x, y);
                 recipients.push((cc, xvol, xpan));
             }
         }

@@ -92,8 +92,12 @@
     new_enemy: "I'll teach you to attack my mistress, {target}!"
     calling_help: "Guards! Protect the shop!"
 
-# The temple guard at the altar stays silent but warns about sacred swords.
+# The altar guard greets on sight with the temple chime (legacy "#15#" greeting),
+# then warns about sacred swords. The other temple guards only answer when addressed.
 - npc: 14 # Guard, Temple of Skua altar
+  introduction:
+    - text: "Mayest thou pass the last gate, {player}."
+      sound: 15
   barks: &skua_temple
     killed: "Another sacrifice for my God! May the death of {target} please thee, Skua!"
     new_enemy: "I shall teach thee to desecrate the Temple of Skua, {target}!"

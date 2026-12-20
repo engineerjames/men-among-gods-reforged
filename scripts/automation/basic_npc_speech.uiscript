@@ -1,6 +1,7 @@
 # basic_npc_speech.uiscript — UI test for ambient NPC speech (npc_speech.yaml).
 #
-# A brand-new character says the god password, then teleports next to a bank
+# A brand-new character says the god password, then teleports into the Temple
+# of Skua (where only the altar guard greets, with sound 15), next to a bank
 # Manager, the Aston Barkeeper, a Black Stronghold path Cityguard, the small
 # branch Manager and the Mages of Time Barkeeper. Each should greet privately
 # with its YAML introduction; the last two also answer their stop phrases.
@@ -17,6 +18,7 @@
 #
 # NPCs are visited at their spawn tiles in server/assets/world_seed.wsnap; the
 # god lands on the nearest free tile:
+#   512 512  Temple of Skua: altar Guard (template 14), Guards (templates 15-17)
 #   495 485  Manager (template 322)      508 487  Barkeeper, Aston (template 9)
 #   514 363  Cityguard (template 512)    795 164  Manager, small branch (template 963)
 #   55 833   Barkeeper, Mages of Time (template 1083)
@@ -63,6 +65,13 @@ key Return
 type ${MAG_GOD_PASSWORD}
 key Return
 wait 2
+
+# --- Temple of Skua: only the altar guard greets, with its chime (15.wav) ------
+key Return
+type /goto 512 512
+key Return
+wait 3
+screenshot ${MAG_AUTO_RUN_DIR}/screens/00-temple-guard.png
 
 # --- Bank manager --------------------------------------------------------------
 key Return
