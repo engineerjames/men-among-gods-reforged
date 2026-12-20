@@ -541,8 +541,7 @@ pub fn plr_logout(gs: &mut GameState, character_id: usize, player_id: usize, rea
 
     // Remove any active aura source so it stops pulsing after logout.
     if valid_character {
-        gs.conversations
-            .retain(|&(player, _), _| player != character_id);
+        crate::dialogue::leave(gs, character_id);
         crate::aura::logic::remove_aura(gs, character_id);
     }
 

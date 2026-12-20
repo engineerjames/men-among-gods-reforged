@@ -114,7 +114,7 @@ The file is a list. Each `-` item binds one speaker:
 | `introduction` | always | First meeting. Its first line must not have an action gate. |
 | `reminder` | `quest` only | Return visit or explicit greeting before the hand-in. |
 | `ready_to_complete` | `quest` only | Player greets while carrying or wearing the requested item. An automatic (sight) turn-in also plays it first, then the completion after its delay. |
-| `completion` | `quest` only | Item accepted and reward granted. |
+| `completion` | `quest` only | Item accepted. The reward ("You learned ...", experience) is announced right after its last line, so the story never pushes it out of view; leaving or logging out early still grants it. |
 | `completed` | `quest` only | Greeting after the quest is finished. |
 | `wrong_item` | `quest` only | Player offers the wrong item. |
 | `seyan_first_lesson` | dual trainers only | Seyan'Du's first lesson from a Stun/Curse trainer (Ingrid, Gordon); required there, rejected elsewhere. |

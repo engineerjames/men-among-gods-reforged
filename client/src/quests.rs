@@ -50,8 +50,8 @@ impl QuestLog {
     ///
     /// * Only the tutorial objective while the player is in the starting
     ///   area; otherwise up to [`MAX_QUEST_LOG_ENTRIES`] current steps of
-    ///   unfinished chains at most one rank above the player, lowest
-    ///   `min_rank` first.
+    ///   unfinished chains, started chains first (whatever their rank), then
+    ///   chains at most one rank above the player, lowest `min_rank` first.
     pub fn build(completion: &CompletionSnapshot, points_total: u32) -> Self {
         let mut log = Self::build_from(quest_chains(), completion, points_total);
         if completion.tutorial_step == TUTORIAL_STEP_LEFT {
@@ -72,8 +72,10 @@ impl QuestLog {
     ///
     /// * Only the tutorial chain while the player is still in the starting
     ///   area; otherwise up to [`MAX_QUEST_LOG_ENTRIES`] current steps of
-    ///   unlocked, unfinished chains whose `min_rank` is at most one above the
-    ///   player's, sorted by `min_rank` (catalog order within a rank).
+    ///   unlocked, unfinished chains. Chains with any step done (e.g. the
+    ///   NPC already gave the quest) come first and ignore the rank limit;
+    ///   the rest need a `min_rank` at most one above the player's. Each
+    ///   group is sorted by `min_rank` (catalog order within a rank).
     fn build_from<'a>(
         chains: impl IntoIterator<Item = &'a QuestChain>,
         completion: &CompletionSnapshot,
@@ -81,17 +83,21 @@ impl QuestLog {
     ) -> Self {
         let in_tutorial = completion.tutorial_step != TUTORIAL_STEP_LEFT;
         let max_rank = points2rank(points_total) as usize + 1;
-        let mut eligible: Vec<&QuestChain> = chains
+        let mut eligible: Vec<(bool, &QuestChain)> = chains
             .into_iter()
-            .filter(|chain| chain.min_rank.index() <= max_rank)
             .filter(|chain| !in_tutorial || chain.is_tutorial())
             .filter(|chain| chain.is_unlocked(completion))
+            .map(|chain| {
+                let started = chain.steps.iter().any(|s| s.done_when.is_set(completion));
+                (started, chain)
+            })
+            .filter(|&(started, chain)| started || chain.min_rank.index() <= max_rank)
             .collect();
         // Stable: chains of equal rank keep catalog order.
-        eligible.sort_by_key(|chain| chain.min_rank.index());
+        eligible.sort_by_key(|&(started, chain)| (!started, chain.min_rank.index()));
         let entries = eligible
             .into_iter()
-            .filter_map(|chain| {
+            .filter_map(|(_, chain)| {
                 chain.current_step(completion).map(|step| {
                     let subtasks: Vec<&'static SubTask> = step
                         .subtasks
@@ -171,10 +177,10 @@ mod tests {
     }
 
     fn jamil(completion: &CompletionSnapshot) -> Option<String> {
-        QuestLog::build(completion, 0)
+        let chain = quest_chains().filter(|c| c.name == "Bartering (Jamil)");
+        QuestLog::build_from(chain, completion, 0)
             .entries
-            .into_iter()
-            .find(|e| e.description.contains("Jamil"))
+            .pop()
             .map(|e| e.description)
     }
 
@@ -267,6 +273,37 @@ mod tests {
         );
         let left = chains(TUTORIAL_STEP_LEFT, (1 << 14) | (1 << 15));
         assert!(!left.contains(&"Light and Protect") && !left.contains(&"Spend Experience"));
+    }
+
+    #[test]
+    fn started_quests_lead_the_log_even_above_the_player_rank() {
+        let serena = 1 << 9;
+        let names = |started, obtained| -> Vec<String> {
+            QuestLog::build(&completion(started, obtained, 0), 0)
+                .entries
+                .into_iter()
+                .map(|e| e.description)
+                .collect()
+        };
+        // A Private isn't offered Serena's quest until she gives it.
+        assert!(!names(0, 0).iter().any(|d| d.contains("Serena")));
+        assert_eq!(
+            names(serena, 0)[0],
+            "Find the Sword of Stealth Serena wants"
+        );
+        assert_eq!(
+            names(serena, serena)[0],
+            "Return the Sword of Stealth to Serena"
+        );
+        // Lower-rank suggestions still fill the remaining slots.
+        assert_eq!(names(serena, 0).len(), MAX_QUEST_LOG_ENTRIES);
+        let turned_in = QuestLog::build(&completion(serena, serena, serena), 0);
+        assert!(
+            !turned_in
+                .entries
+                .iter()
+                .any(|e| e.chain == "Resist (Serena)")
+        );
     }
 
     #[test]

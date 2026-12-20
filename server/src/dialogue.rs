@@ -422,6 +422,87 @@ pub(crate) fn finished(quest: &QuestDef, player: &Character, skill: usize) -> bo
     (completed && !second_lesson) || (skill != 0 && player.skill[skill][0] != 0)
 }
 
+/// What an accepted turn-in grants, announced after the speaker's completion speech.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Reward {
+    /// Skill to teach; `0` for none.
+    pub skill: usize,
+    /// Experience to award; `0` for none.
+    pub exp: i32,
+}
+
+/// Teach a reward's skill and award its experience, announcing both to the player.
+///
+/// # Arguments
+/// * `gs` - Active world.
+/// * `player` - Recipient.
+/// * `reward` - Skill and experience to grant.
+pub(crate) fn grant(gs: &mut GameState, player: usize, reward: Reward) {
+    if reward.skill != 0 {
+        gs.characters[player].skill[reward.skill][0] = 1;
+        gs.do_character_log(
+            player,
+            core::types::FontColor::Green,
+            &format!("You learned {}!\n", skills::get_skill_name(reward.skill)),
+        );
+        gs.characters[player].set_do_update_flags();
+    }
+    if reward.exp != 0 {
+        gs.do_give_exp(player, reward.exp, 0, -1);
+    }
+}
+
+/// Grant `reward` once `npc` has finished speaking to `player`.
+///
+/// A sighted turn-in queues the completion story behind the ready line; holding
+/// the reward until it is told keeps "You learned ..." and the experience below
+/// the story in the chat log instead of scrolled away by it.
+///
+/// # Arguments
+/// * `gs` - Active world.
+/// * `npc` - Speaker that accepted the item.
+/// * `player` - Recipient.
+/// * `reward` - Skill and experience to grant.
+pub(crate) fn grant_after_speech(gs: &mut GameState, npc: usize, player: usize, reward: Reward) {
+    match gs.conversations.get_mut(&(player, npc)) {
+        Some(active) if active.next < active.lines.len() && active.reward.is_none() => {
+            active.reward = Some(reward);
+        }
+        _ => grant(gs, player, reward),
+    }
+}
+
+/// Discard a conversation, still granting any reward its unfinished speech was holding.
+///
+/// # Arguments
+/// * `gs` - Active world.
+/// * `player` - Listener.
+/// * `conversation` - Conversation being dropped.
+fn close(gs: &mut GameState, player: usize, conversation: Conversation) {
+    if let Some(reward) = conversation.reward {
+        grant(gs, player, reward);
+    }
+}
+
+/// End every conversation `player` is part of, e.g. on logout, granting held rewards.
+///
+/// # Arguments
+/// * `gs` - Active world.
+/// * `player` - Departing listener.
+pub(crate) fn leave(gs: &mut GameState, player: usize) {
+    let mut rewards = Vec::new();
+    gs.conversations.retain(|&(listener, _), conversation| {
+        if listener != player {
+            return true;
+        }
+        rewards.extend(conversation.reward.take());
+        false
+    });
+    for reward in rewards {
+        grant(gs, player, reward);
+    }
+}
+
 /// Pending sequence or, after the last line, a per-encounter greeting suppression marker.
 pub(crate) struct Conversation {
     speaker: u16,
@@ -431,6 +512,8 @@ pub(crate) struct Conversation {
     next: usize,
     due: i32,
     skill: usize,
+    /// Turn-in reward granted right after the final line is told.
+    reward: Option<Reward>,
 }
 
 impl Conversation {
@@ -476,6 +559,11 @@ impl Conversation {
             .replace("{npc}", gs.characters[npc].get_name())
             .replace("{player}", gs.characters[player].get_name());
         tell(gs, npc, player, &rendered);
+        if self.next == self.lines.len()
+            && let Some(reward) = self.reward.take()
+        {
+            grant(gs, player, reward);
+        }
     }
 }
 
@@ -603,6 +691,9 @@ pub(crate) fn interact(gs: &mut GameState, npc: usize, player: usize, event: Eve
         {
             active.next = active.lines.len();
             active.then = &[];
+            if let Some(reward) = active.reward.take() {
+                grant(gs, player, reward);
+            }
         }
         return false;
     }
@@ -619,7 +710,11 @@ pub(crate) fn interact(gs: &mut GameState, npc: usize, player: usize, event: Eve
         next: 0,
         due: gs.globals.ticker,
         skill,
+        reward: None,
     };
+    if let Some(replaced) = gs.conversations.remove(&key) {
+        close(gs, player, replaced);
+    }
     conversation.advance(gs, npc, player, false);
     gs.conversations.insert(key, conversation);
     if quest.is_some() && matches!(event, Event::Sight | Event::Greeting) {
@@ -642,6 +737,8 @@ pub(crate) fn look(gs: &mut GameState, npc: usize, player: usize) {
         {
             conversation.advance(gs, npc, player, true);
             gs.conversations.insert(key, conversation);
+        } else {
+            close(gs, player, conversation);
         }
     }
 }
@@ -665,6 +762,9 @@ pub(crate) fn tick(gs: &mut GameState) {
             || (speaker.flags | listener.flags) & CharacterFlags::Body.bits() != 0
             || !within_hearing(speaker, listener)
         {
+            if let Some(reward) = conversation.reward.take() {
+                grant(gs, player, reward);
+            }
             return false;
         }
         conversation.advance(gs, npc, player, false);
@@ -835,6 +935,56 @@ mod tests {
         });
     }
 
+    /// Serena (NPC 2) stands next to a socketed player carrying her Sword of Stealth.
+    fn serena_and_player_with_sword(gs: &mut GameState) -> (usize, usize) {
+        let (player, nr) = add_test_player(gs);
+        attach_test_socket(gs, nr);
+        gs.characters[2].used = USE_ACTIVE;
+        gs.characters[2].temp = 109;
+        (gs.characters[2].x, gs.characters[2].y) = (400, 400);
+        (gs.characters[player].x, gs.characters[player].y) = (401, 400);
+        gs.items[20].used = USE_ACTIVE;
+        gs.items[20].temp = core::constants::IT_SWORD_OF_STEALTH as u16;
+        gs.items[20].carried = player as u16;
+        gs.characters[player].item[0] = 20;
+        (player, nr)
+    }
+
+    #[test]
+    fn sighted_turn_in_announces_the_lesson_after_the_story() {
+        with_test_gs(|gs| {
+            let (player, nr) = serena_and_player_with_sword(gs);
+            assert!(crate::driver::npc_sight_turn_in(gs, 2, player, 20));
+            assert_eq!(gs.characters[player].skill[skills::SK_RESIST][0], 0);
+
+            // The hand-in queues non-log packets, so inspect only the delayed beat.
+            gs.players[nr].tptr = 0;
+            gs.globals.ticker += DEFAULT_DELAY_SECONDS as i32 * TICKS;
+            tick(gs);
+            let log = logged_text(gs, nr);
+            let story = log.find("What an incredible show").unwrap();
+            let lesson = log.find("You learned Resistance!").unwrap();
+            assert!(story < lesson, "{log}");
+            assert_eq!(gs.characters[player].skill[skills::SK_RESIST][0], 1);
+        });
+    }
+
+    #[test]
+    fn leaving_before_the_story_ends_still_grants_the_lesson() {
+        with_test_gs(|gs| {
+            let (player, nr) = serena_and_player_with_sword(gs);
+            assert!(crate::driver::npc_sight_turn_in(gs, 2, player, 20));
+            gs.players[nr].tptr = 0;
+            gs.characters[player].x += HEARING_RADIUS + 1;
+            tick(gs);
+            let log = logged_text(gs, nr);
+            assert!(log.contains("You learned Resistance!"), "{log}");
+            assert!(!log.contains("What an incredible show"), "{log}");
+            assert_eq!(gs.characters[player].skill[skills::SK_RESIST][0], 1);
+            assert!(!gs.conversations.contains_key(&(player, 2)));
+        });
+    }
+
     #[test]
     fn dual_trainer_completion_depends_on_the_taught_skill() {
         with_test_gs(|gs| {
@@ -884,6 +1034,7 @@ mod tests {
                     next: 0,
                     due: gs.globals.ticker,
                     skill: 0,
+                    reward: None,
                 },
             );
             tick(gs);

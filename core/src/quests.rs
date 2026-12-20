@@ -675,7 +675,7 @@ pub const QUEST_DEFS: &[QuestDef] = &[
         explore_exp: None,
         chain: QuestChain {
             name: "Resist (Serena)",
-            min_rank: Rank::FirstSergeant,
+            min_rank: Rank::StaffSergeant,
             steps: &fetch_quest(
                 9,
                 ("Talk to Serena", 527, 452),

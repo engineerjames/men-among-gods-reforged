@@ -985,15 +985,13 @@ fn accept_turn_in(gs: &mut GameState, cn: usize, co: usize, in_item: usize, owne
                 sighted: owner == co,
             },
         );
-    }
-    if quest.is_some() && skill_nr == 0 {
         gs.items[in_item].used = core::constants::USE_EMPTY;
-        if let Some(turn) = turn
-            && turn.exp != 0
-        {
-            gs.do_give_exp(co, turn.exp, 0, -1);
-        }
-        if gs.characters[cn].temp != 518 {
+        let reward = dialogue::Reward {
+            skill: skill_nr,
+            exp: turn.map_or(0, |t| t.exp),
+        };
+        dialogue::grant_after_speech(gs, cn, co, reward);
+        if skill_nr != 0 || gs.characters[cn].temp != 518 {
             return true;
         }
         gs.characters[co].data[43] += 1;
@@ -1013,23 +1011,15 @@ fn accept_turn_in(gs: &mut GameState, cn: usize, co: usize, in_item: usize, owne
     }
 
     if skill_nr != 0 {
-        let skill_name = skills::get_skill_name(skill_nr);
-        if quest.is_none() {
-            gs.do_sayx(cn, &format!("Now I'll teach you {}.", skill_name));
-        }
-
-        // Teach and consume.
-        gs.characters[co].skill[skill_nr][0] = 1;
-        gs.do_character_log(
-            co,
-            core::types::FontColor::Green,
-            &format!("You learned {}!\n", skill_name),
+        gs.do_sayx(
+            cn,
+            &format!("Now I'll teach you {}.", skills::get_skill_name(skill_nr)),
         );
-        gs.characters[co].set_do_update_flags();
-        let give_exp = turn.map_or(gs.characters[cn].data[51], |t| t.exp);
-        if give_exp != 0 {
-            gs.do_give_exp(co, give_exp, 0, -1);
-        }
+        let reward = dialogue::Reward {
+            skill: skill_nr,
+            exp: gs.characters[cn].data[51],
+        };
+        dialogue::grant(gs, co, reward);
         gs.items[in_item].used = core::constants::USE_EMPTY;
         return true;
     }
@@ -3426,6 +3416,9 @@ mod tests {
                 setup_item(gs, item, 127, "Greater Healing Potion", 2);
                 gs.characters[2].item[0] = item as u32;
                 assert_eq!(npc_scan_player_items(gs, 1, 2), item != 5);
+                // A sighted lesson is granted once Ingrid finishes her completion line.
+                gs.globals.ticker += 3 * core::constants::TICKS;
+                crate::dialogue::tick(gs);
             }
             assert_eq!(gs.characters[2].skill[skills::SK_STUN][0], 1);
             assert_eq!(gs.characters[2].skill[skills::SK_IMMUN][0], 1);
