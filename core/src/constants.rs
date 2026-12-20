@@ -679,6 +679,9 @@ pub const COMPANION_TIMEOUT: i32 = 5 * 60 * TICKS;
 pub const IT_TOMBSTONE: i32 = 170;
 pub const IT_LAGSCROLL: i32 = 500;
 pub const IT_FLASK: usize = 100;
+pub const IT_BRONZE_DAGGER: usize = 27;
+pub const IT_CLOTH_SLEEVES: usize = 44;
+pub const IT_LEATHER_HELMET: usize = 51;
 
 pub const IT_BRONZE_HELMET: usize = 57;
 pub const IT_BRONZE_ARMOR: usize = 59;
@@ -688,15 +691,18 @@ pub const IT_GOLD_HELMET: usize = 69;
 pub const IT_GOLD_ARMOR: usize = 71;
 pub const IT_CRYSTAL_HELMET: usize = 75;
 pub const IT_CRYSTAL_ARMOR: usize = 76;
+pub const IT_CRYSTAL_BOOTS: usize = 80;
 pub const IT_TORCH: usize = 91;
 pub const IT_TITANIUM_HELMET: usize = 94;
 pub const IT_TITANIUM_ARMOR: usize = 95;
+pub const IT_TITANIUM_BOOTS: usize = 99;
 pub const IT_EMERALD_HELMET: usize = 981;
 pub const IT_EMERALD_ARMOR: usize = 982;
 pub const IT_RED_FLOWER: usize = 18;
 pub const IT_PURPLE_FLOWER: usize = 46;
 pub const IT_HEALING_POTION: usize = 101;
 pub const IT_MANA_POTION: usize = 102;
+pub const IT_TITANIUM_TWO_HANDED: usize = 125;
 pub const IT_GREATER_HEALING_POTION: usize = 127;
 pub const IT_GREATER_MANA_POTION: usize = 131;
 pub const IT_STRENGTH_POTION: usize = 135;
@@ -709,6 +715,7 @@ pub const IT_BLUE_POTION: usize = 145;
 pub const IT_BLACK_POTION: usize = 146;
 pub const IT_ORANGE_POTION: usize = 147;
 pub const IT_POTION_OF_LIFE: usize = 148;
+pub const IT_STEEL_AXE: usize = 158;
 pub const IT_JUNGLE_FLOWER_PINK: usize = 197;
 pub const IT_JUNGLE_FLOWER_BLUE: usize = 198;
 pub const IT_JUNGLE_FLOWER_YELLOW: usize = 199;
@@ -774,6 +781,13 @@ pub const IT_HUGE_SAPPHIRE: usize = 489;
 pub const IT_GOLDEN_HUGE_RUBY_RING: usize = 490;
 pub const IT_GOLDEN_HUGE_EMERALD_RING: usize = 491;
 pub const IT_GOLDEN_HUGE_SAPPHIRE_RING: usize = 492;
+
+pub const IT_BRONZE_AXE: usize = 501;
+pub const IT_BURNING_TWO_HANDED: usize = 503;
+pub const IT_TITANIUM_DAGGER: usize = 523;
+pub const IT_TITANIUM_SWORD: usize = 524;
+pub const IT_ICE_TWO_HANDED: usize = 813;
+pub const IT_EMERALD_BOOTS: usize = 986;
 
 /// Item template IDs whose contents are stored in a reusable flask.
 ///
