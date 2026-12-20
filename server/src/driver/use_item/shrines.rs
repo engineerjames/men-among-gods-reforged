@@ -3,8 +3,9 @@ use crate::game_state::GameState;
 use crate::god::God;
 use crate::helpers::{self};
 use core::constants::{
-    AT_AGIL, AT_BRAVE, AT_INT, AT_STREN, AT_WILL, CharacterFlags, ItemFlags, MAXITEM, USE_ACTIVE,
-    USE_EMPTY, WN_RHAND,
+    AT_AGIL, AT_BRAVE, AT_INT, AT_STREN, AT_WILL, CharacterFlags, IT_GREATER_HEALING_POTION,
+    IT_GREATER_HEALING_POTION_2, IT_GREATER_MANA_POTION, IT_GREATER_MANA_POTION_2,
+    IT_POTION_OF_LIFE, ItemFlags, MAXITEM, USE_ACTIVE, USE_EMPTY, WN_RHAND,
 };
 use core::skills::{SK_IMMUN, SK_RESIST};
 use core::string_operations::c_string_to_str;
@@ -411,9 +412,8 @@ pub fn use_seyan_shrine(gs: &mut GameState, cn: usize, item_idx: usize) -> bool 
         }
         in2 = new_sword;
         God::give_character_item(gs, cn, in2);
-        {
-            gs.items[in2].data[0] = cn as u32;
-        };
+        gs.items[in2].data[0] = cn as u32;
+
         gs.do_character_log(
             cn,
             core::types::FontColor::Yellow,
@@ -566,12 +566,8 @@ pub fn use_lab8_shrine(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     }
 
     // Accept offering
-    {
-        gs.characters[cn].citem = 0;
-    };
-    {
-        gs.items[offer].used = USE_EMPTY;
-    };
+    gs.characters[cn].citem = 0;
+    gs.items[offer].used = USE_EMPTY;
 
     // Log the offering
     let (offer_ref, shrine_ref) = {
@@ -588,12 +584,8 @@ pub fn use_lab8_shrine(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
 
     if !God::give_character_item(gs, cn, gift.unwrap()) {
         // If inventory full, put in carried
-        {
-            gs.characters[cn].citem = gift.unwrap() as u32;
-        };
-        {
-            gs.items[gift.unwrap()].carried = cn as u16;
-        };
+        gs.characters[cn].citem = gift.unwrap() as u32;
+        gs.items[gift.unwrap()].carried = cn as u16;
     }
 
     let gift_ref = { c_string_to_str(&gs.items[gift.unwrap()].reference).to_owned() };
@@ -667,9 +659,7 @@ pub fn use_lab8_moneyshrine(gs: &mut GameState, cn: usize, item_idx: usize) -> b
     log::info!("offered {}G at {}", amount / 100, shrine_ref);
 
     // Accept money and teleport
-    {
-        gs.characters[cn].citem = 0;
-    };
+    gs.characters[cn].citem = 0;
 
     let (dest_x, dest_y) = (gs.items[item_idx].data[1], gs.items[item_idx].data[2]);
     God::transfer_char(gs, cn, dest_x as usize, dest_y as usize);
@@ -683,9 +673,8 @@ pub fn use_lab8_moneyshrine(gs: &mut GameState, cn: usize, item_idx: usize) -> b
     };
 
     if a_mana < max_mana {
-        {
-            gs.characters[cn].a_mana = i32::from(gs.characters[cn].mana[5]) * 1000;
-        };
+        gs.characters[cn].a_mana = i32::from(gs.characters[cn].mana[5]) * 1000;
+
         gs.do_character_log(
             cn,
             core::types::FontColor::Red,
@@ -957,11 +946,11 @@ pub fn shrine_of_change(gs: &mut GameState, cn: usize, _item_idx: usize) -> bool
     let (citem_temp, kindred) = {
         let temp = gs.items[citem].temp;
         let kindred = gs.characters[cn].kindred;
-        (temp, kindred)
+        (temp as usize, kindred)
     };
 
     // Potion of life -> Archtemplar/Archharakim
-    if citem_temp == 148 {
+    if citem_temp == IT_POTION_OF_LIFE {
         if (kindred as u32 & traits::KIN_TEMPLAR) != 0 {
             change_to_archtemplar(gs, cn);
         } else if (kindred as u32 & traits::KIN_HARAKIM) != 0 {
@@ -977,7 +966,7 @@ pub fn shrine_of_change(gs: &mut GameState, cn: usize, _item_idx: usize) -> bool
     }
 
     // Greater healing potion -> Warrior
-    if citem_temp == 127 || citem_temp == 274 {
+    if citem_temp == IT_GREATER_HEALING_POTION || citem_temp == IT_GREATER_HEALING_POTION_2 {
         if (kindred as u32 & traits::KIN_MERCENARY) != 0 {
             change_to_warrior(gs, cn);
         } else {
@@ -991,7 +980,7 @@ pub fn shrine_of_change(gs: &mut GameState, cn: usize, _item_idx: usize) -> bool
     }
 
     // Greater mana potion -> Sorcerer
-    if citem_temp == 131 || citem_temp == 273 {
+    if citem_temp == IT_GREATER_MANA_POTION || citem_temp == IT_GREATER_MANA_POTION_2 {
         if (kindred as u32 & traits::KIN_MERCENARY) != 0 {
             change_to_sorcerer(gs, cn);
         } else {
@@ -1037,18 +1026,17 @@ pub fn explorer_point(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
         let d1 = gs.items[item_idx].data[1];
         let d2 = gs.items[item_idx].data[2];
         let d3 = gs.items[item_idx].data[3];
-        {
-            (
-                d0,
-                d1,
-                d2,
-                d3,
-                gs.characters[cn].data[46],
-                gs.characters[cn].data[47],
-                gs.characters[cn].data[48],
-                gs.characters[cn].data[49],
-            )
-        }
+
+        (
+            d0,
+            d1,
+            d2,
+            d3,
+            gs.characters[cn].data[46],
+            gs.characters[cn].data[47],
+            gs.characters[cn].data[48],
+            gs.characters[cn].data[49],
+        )
     };
 
     if ((char_data46 & data0 as i32) == 0)

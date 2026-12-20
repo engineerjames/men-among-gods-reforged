@@ -5,10 +5,13 @@ use crate::god::God;
 use crate::helpers::{self};
 use crate::{chlog, populate};
 use core::constants::{
-    CharacterFlags, IT_BRONZE_ARMOR, IT_BRONZE_HELMET, IT_CRYSTAL_ARMOR, IT_CRYSTAL_HELMET,
-    IT_EMERALD_ARMOR, IT_EMERALD_HELMET, IT_GOLD_ARMOR, IT_GOLD_HELMET, IT_STEEL_ARMOR,
-    IT_STEEL_HELMET, IT_TITANIUM_ARMOR, IT_TITANIUM_HELMET, ItemFlags, MAXTITEM, TICKS, USE_ACTIVE,
-    USE_EMPTY,
+    CharacterFlags, IT_BIG_EMERALD, IT_BIG_RUBY, IT_BIG_SAPPHIRE, IT_BRONZE_ARMOR,
+    IT_BRONZE_HELMET, IT_CRYSTAL_ARMOR, IT_CRYSTAL_HELMET, IT_EMERALD_ARMOR, IT_EMERALD_HELMET,
+    IT_GOLD_ARMOR, IT_GOLD_HELMET, IT_HUGE_EMERALD, IT_HUGE_RUBY, IT_HUGE_SAPPHIRE,
+    IT_MEDIUM_EMERALD, IT_MEDIUM_RUBY, IT_MEDIUM_SAPPHIRE, IT_PIECE_OF_GOLD, IT_PIECE_OF_SILVER,
+    IT_RISING_GARGOYLE, IT_RISING_GOLEM, IT_RISING_SKELETON, IT_SMALL_EMERALD, IT_SMALL_RUBY,
+    IT_SMALL_SAPPHIRE, IT_STEEL_ARMOR, IT_STEEL_HELMET, IT_TITANIUM_ARMOR, IT_TITANIUM_HELMET,
+    ItemFlags, MAXTITEM, TICKS, USE_ACTIVE, USE_EMPTY,
 };
 use core::string_operations::c_string_to_str;
 use core::traits;
@@ -472,12 +475,8 @@ pub fn use_spawn(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
             }
 
             // Remove the required item
-            {
-                gs.items[citem as usize].used = USE_EMPTY;
-            };
-            {
-                gs.characters[cn].citem = 0;
-            };
+            gs.items[citem as usize].used = USE_EMPTY;
+            gs.characters[cn].citem = 0;
         }
     }
 
@@ -517,14 +516,98 @@ pub fn use_pile(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     // Item templates for rewards at different levels
     const FIND: [usize; 90] = [
         // Level 0 (0-29): silver, small jewels, skeleton
-        361, 361, 339, 342, 345, 339, 342, 345, 359, 359, 361, 361, 339, 342, 345, 339, 342, 345,
-        359, 359, 361, 361, 339, 342, 345, 339, 342, 345, 359, 359,
+        IT_PIECE_OF_SILVER,
+        IT_PIECE_OF_SILVER,
+        IT_SMALL_RUBY,
+        IT_SMALL_EMERALD,
+        IT_SMALL_SAPPHIRE,
+        IT_SMALL_RUBY,
+        IT_SMALL_EMERALD,
+        IT_SMALL_SAPPHIRE,
+        IT_RISING_SKELETON,
+        IT_RISING_SKELETON,
+        IT_PIECE_OF_SILVER,
+        IT_PIECE_OF_SILVER,
+        IT_SMALL_RUBY,
+        IT_SMALL_EMERALD,
+        IT_SMALL_SAPPHIRE,
+        IT_SMALL_RUBY,
+        IT_SMALL_EMERALD,
+        IT_SMALL_SAPPHIRE,
+        IT_RISING_SKELETON,
+        IT_RISING_SKELETON,
+        IT_PIECE_OF_SILVER,
+        IT_PIECE_OF_SILVER,
+        IT_SMALL_RUBY,
+        IT_SMALL_EMERALD,
+        IT_SMALL_SAPPHIRE,
+        IT_SMALL_RUBY,
+        IT_SMALL_EMERALD,
+        IT_SMALL_SAPPHIRE,
+        IT_RISING_SKELETON,
+        IT_RISING_SKELETON,
         // Level 1 (30-59): silver, med jewels, golem
-        361, 361, 361, 340, 343, 346, 371, 371, 371, 371, 361, 361, 361, 340, 343, 346, 371, 371,
-        371, 371, 361, 361, 361, 340, 343, 346, 371, 371, 371, 371,
+        IT_PIECE_OF_SILVER,
+        IT_PIECE_OF_SILVER,
+        IT_PIECE_OF_SILVER,
+        IT_MEDIUM_RUBY,
+        IT_MEDIUM_EMERALD,
+        IT_MEDIUM_SAPPHIRE,
+        IT_RISING_GOLEM,
+        IT_RISING_GOLEM,
+        IT_RISING_GOLEM,
+        IT_RISING_GOLEM,
+        IT_PIECE_OF_SILVER,
+        IT_PIECE_OF_SILVER,
+        IT_PIECE_OF_SILVER,
+        IT_MEDIUM_RUBY,
+        IT_MEDIUM_EMERALD,
+        IT_MEDIUM_SAPPHIRE,
+        IT_RISING_GOLEM,
+        IT_RISING_GOLEM,
+        IT_RISING_GOLEM,
+        IT_RISING_GOLEM,
+        IT_PIECE_OF_SILVER,
+        IT_PIECE_OF_SILVER,
+        IT_PIECE_OF_SILVER,
+        IT_MEDIUM_RUBY,
+        IT_MEDIUM_EMERALD,
+        IT_MEDIUM_SAPPHIRE,
+        IT_RISING_GOLEM,
+        IT_RISING_GOLEM,
+        IT_RISING_GOLEM,
+        IT_RISING_GOLEM,
         // Level 2 (60-89): gold, big jewels, gargoyle
-        360, 341, 344, 347, 372, 372, 372, 487, 372, 372, 360, 341, 344, 347, 372, 372, 372, 488,
-        372, 372, 360, 341, 344, 347, 372, 372, 372, 489, 372, 372,
+        IT_PIECE_OF_GOLD,
+        IT_BIG_RUBY,
+        IT_BIG_EMERALD,
+        IT_BIG_SAPPHIRE,
+        IT_RISING_GARGOYLE,
+        IT_RISING_GARGOYLE,
+        IT_RISING_GARGOYLE,
+        IT_HUGE_RUBY,
+        IT_RISING_GARGOYLE,
+        IT_RISING_GARGOYLE,
+        IT_PIECE_OF_GOLD,
+        IT_BIG_RUBY,
+        IT_BIG_EMERALD,
+        IT_BIG_SAPPHIRE,
+        IT_RISING_GARGOYLE,
+        IT_RISING_GARGOYLE,
+        IT_RISING_GARGOYLE,
+        IT_HUGE_EMERALD,
+        IT_RISING_GARGOYLE,
+        IT_RISING_GARGOYLE,
+        IT_PIECE_OF_GOLD,
+        IT_BIG_RUBY,
+        IT_BIG_EMERALD,
+        IT_BIG_SAPPHIRE,
+        IT_RISING_GARGOYLE,
+        IT_RISING_GARGOYLE,
+        IT_RISING_GARGOYLE,
+        IT_HUGE_SAPPHIRE,
+        IT_RISING_GARGOYLE,
+        IT_RISING_GARGOYLE,
     ];
 
     // Check if already active (already searched)
@@ -543,14 +626,10 @@ pub fn use_pile(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     };
 
     // Destroy this object
-    {
-        gs.items[item_idx].used = USE_EMPTY;
-    };
+    gs.items[item_idx].used = USE_EMPTY;
 
     let m = (x as usize) + (y as usize) * core::constants::SERVER_MAPX as usize;
-    {
-        gs.map[m].it = 0;
-    };
+    gs.map[m].it = 0;
 
     // Calculate chance based on player's luck
     let luck = gs.characters[cn].luck;
@@ -669,20 +748,14 @@ pub fn use_grave(gs: &mut GameState, _cn: usize, item_idx: usize) -> bool {
 
     if !God::drop_char_fuzzy(gs, cc, item_x as usize, item_y as usize) {
         God::destroy_items(gs, cc);
-        {
-            gs.characters[cc].used = USE_EMPTY;
-        };
+        gs.characters[cc].used = USE_EMPTY;
+
         return true;
     }
 
     // Create link between item and character
-    {
-        gs.characters[cc].data[0] = item_idx as i32;
-    };
-
-    {
-        gs.items[item_idx].data[0] = cc as u32;
-    };
+    gs.characters[cc].data[0] = item_idx as i32;
+    gs.items[item_idx].data[0] = cc as u32;
 
     true
 }
@@ -726,9 +799,8 @@ pub fn use_gargoyle(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
 
     // Try to drop near character
     if !God::drop_char_fuzzy(gs, cc, ch_x as usize, ch_y as usize) {
-        {
-            gs.characters[cc].used = USE_EMPTY;
-        };
+        gs.characters[cc].used = USE_EMPTY;
+
         God::destroy_items(gs, cc);
         gs.do_character_log(
             cn,
@@ -740,19 +812,15 @@ pub fn use_gargoyle(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
 
     // Remove item
     take_item_from_char(gs, item_idx, cn);
-    {
-        gs.items[item_idx].used = USE_EMPTY;
-    };
+    gs.items[item_idx].used = USE_EMPTY;
 
     // Configure gargoyle
     let ticker = gs.globals.ticker;
-    {
-        gs.characters[cc].data[42] = 65536 + cn as i32; // set group
-        gs.characters[cc].data[59] = 65536 + cn as i32; // protect all members
-        gs.characters[cc].data[63] = cn as i32; // obey and protect char
-        gs.characters[cc].data[69] = cn as i32; // follow char
-        gs.characters[cc].data[64] = ticker + (TICKS * 60 * 15);
-    };
+    gs.characters[cc].data[42] = 65536 + cn as i32; // set group
+    gs.characters[cc].data[59] = 65536 + cn as i32; // protect all members
+    gs.characters[cc].data[63] = cn as i32; // obey and protect char
+    gs.characters[cc].data[69] = cn as i32; // follow char
+    gs.characters[cc].data[64] = ticker + (TICKS * 60 * 15);
 
     true
 }
@@ -796,9 +864,8 @@ pub fn use_grolm(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
 
     // Try to drop near character
     if !God::drop_char_fuzzy(gs, cc, ch_x as usize, ch_y as usize) {
-        {
-            gs.characters[cc].used = USE_EMPTY;
-        };
+        gs.characters[cc].used = USE_EMPTY;
+
         God::destroy_items(gs, cc);
         gs.do_character_log(
             cn,
@@ -810,19 +877,16 @@ pub fn use_grolm(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
 
     // Remove item
     take_item_from_char(gs, item_idx, cn);
-    {
-        gs.items[item_idx].used = USE_EMPTY;
-    };
+    gs.items[item_idx].used = USE_EMPTY;
 
     // Configure grolm
     let ticker = gs.globals.ticker;
-    {
-        gs.characters[cc].data[42] = 65536 + cn as i32; // set group
-        gs.characters[cc].data[59] = 65536 + cn as i32; // protect all members
-        gs.characters[cc].data[63] = cn as i32; // obey and protect char
-        gs.characters[cc].data[69] = cn as i32; // follow char
-        gs.characters[cc].data[64] = ticker + (TICKS * 60 * 15);
-    };
+
+    gs.characters[cc].data[42] = 65536 + cn as i32; // set group
+    gs.characters[cc].data[59] = 65536 + cn as i32; // protect all members
+    gs.characters[cc].data[63] = cn as i32; // obey and protect char
+    gs.characters[cc].data[69] = cn as i32; // follow char
+    gs.characters[cc].data[64] = ticker + (TICKS * 60 * 15);
 
     true
 }

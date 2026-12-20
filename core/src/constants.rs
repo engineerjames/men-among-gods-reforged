@@ -753,6 +753,7 @@ pub const IT_SILVER_BIG_EMERALD_RING: usize = 353;
 pub const IT_SILVER_SMALL_SAPPHIRE_RING: usize = 354;
 pub const IT_SILVER_MEDIUM_SAPPHIRE_RING: usize = 355;
 pub const IT_SILVER_BIG_SAPPHIRE_RING: usize = 356;
+pub const IT_RISING_SKELETON: usize = 359;
 pub const IT_PIECE_OF_GOLD: usize = 360;
 pub const IT_PIECE_OF_SILVER: usize = 361;
 pub const IT_GOLDEN_SMALL_RUBY_RING: usize = 362;
@@ -764,6 +765,8 @@ pub const IT_GOLDEN_BIG_EMERALD_RING: usize = 367;
 pub const IT_GOLDEN_SMALL_SAPPHIRE_RING: usize = 368;
 pub const IT_GOLDEN_MEDIUM_SAPPHIRE_RING: usize = 369;
 pub const IT_GOLDEN_BIG_SAPPHIRE_RING: usize = 370;
+pub const IT_RISING_GOLEM: usize = 371;
+pub const IT_RISING_GARGOYLE: usize = 372;
 pub const IT_GOLEM_POTION: usize = 449;
 pub const IT_MINE_PICKAXE: usize = 458;
 
