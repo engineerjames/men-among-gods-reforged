@@ -676,8 +676,8 @@ pub const COMPANION_TIMEOUT: i32 = 5 * 60 * TICKS;
 // =============================================================================
 // Item template IDs (from numbers.h)
 // =============================================================================
-pub const IT_TOMBSTONE: i32 = 170;
-pub const IT_LAGSCROLL: i32 = 500;
+pub const IT_TOMBSTONE: usize = 170;
+pub const IT_LAGSCROLL: usize = 500;
 pub const IT_FLASK: usize = 100;
 pub const IT_BRONZE_DAGGER: usize = 27;
 pub const IT_CLOTH_SLEEVES: usize = 44;
@@ -929,7 +929,7 @@ pub const AUTOLOOT_SCROLL_TEMPLATE_IDS: &[usize] = &[
     IT_SCROLL_OF_ENDURANCE,
     IT_SCROLL_OF_MANA,
     IT_TAVERN_SCROLL,
-    IT_LAGSCROLL as usize,
+    IT_LAGSCROLL,
     IT_GORN_SCROLL,
     IT_FOREST_SCROLL,
     IT_STAFFERS_CORNER_SCROLL,

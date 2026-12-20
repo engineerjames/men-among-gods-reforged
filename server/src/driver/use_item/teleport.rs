@@ -3,7 +3,10 @@ use crate::effect::EffectManager;
 use crate::game_state::GameState;
 use crate::god::God;
 use crate::helpers::{self};
-use core::constants::{CharacterFlags, ItemFlags, TICKS, USE_EMPTY};
+use core::constants::{
+    CharacterFlags, IT_ARENA_SCROLL, IT_ASTONIAN_INN_SCROLL, IT_FOREST_SCROLL, IT_GORN_SCROLL,
+    IT_LAGSCROLL, IT_STAFFERS_CORNER_SCROLL, IT_TAVERN_SCROLL, ItemFlags, TICKS, USE_EMPTY,
+};
 use core::skills::{self};
 use core::string_operations::c_string_to_str;
 use core::traits;
@@ -140,16 +143,16 @@ pub fn is_nolab_item(gs: &mut GameState, item_idx: usize) -> bool {
     if !core::types::Item::is_sane_item(item_idx) {
         return false;
     }
-    let temp = gs.items[item_idx].temp;
+    let temp = gs.items[item_idx].temp as usize;
     matches!(
         temp,
-        331   // tavern scroll
-        | 500   // lag scroll
-        | 592   // gorn scroll
-        | 903   // forest scroll
-        | 1114  // staffers corner scroll
-        | 1118  // inn scroll
-        | 1144 // arena scroll
+        IT_TAVERN_SCROLL   // tavern scroll
+        | IT_LAGSCROLL   // lag scroll
+        | IT_GORN_SCROLL   // gorn scroll
+        | IT_FOREST_SCROLL   // forest scroll
+        | IT_STAFFERS_CORNER_SCROLL  // staffers corner scroll
+        | IT_ASTONIAN_INN_SCROLL  // inn scroll
+        | IT_ARENA_SCROLL // arena scroll
     )
 }
 
@@ -289,20 +292,18 @@ pub fn teleport2(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
         }
     };
 
-    {
-        let spell = &mut gs.items[spell_item];
-        let name = b"Teleport";
-        let recall_duration = core::constants::scale_legacy_ticks_u32(180);
-        spell.name[..name.len()].copy_from_slice(name);
-        spell.flags |= ItemFlags::IF_SPELL.bits();
-        spell.sprite[1] = 90;
-        spell.duration = recall_duration;
-        spell.active = recall_duration;
-        spell.temp = skills::SK_RECALL as u16;
-        spell.power = power;
-        spell.data[0] = dest_x;
-        spell.data[1] = dest_y;
-    }
+    let spell = &mut gs.items[spell_item];
+    let name = b"Teleport";
+    let recall_duration = core::constants::scale_legacy_ticks_u32(180);
+    spell.name[..name.len()].copy_from_slice(name);
+    spell.flags |= ItemFlags::IF_SPELL.bits();
+    spell.sprite[1] = 90;
+    spell.duration = recall_duration;
+    spell.active = recall_duration;
+    spell.temp = skills::SK_RECALL as u16;
+    spell.power = power;
+    spell.data[0] = dest_x;
+    spell.data[1] = dest_y;
 
     let added = driver::add_spell(gs, cn, spell_item);
     if added == 0 {
