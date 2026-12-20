@@ -4,7 +4,9 @@ use crate::game_state::GameState;
 use crate::god::God;
 use crate::helpers::{self};
 use crate::{player, points, populate};
-use core::constants::{CharacterFlags, ItemFlags, SERVER_MAPX, TICKS, USE_EMPTY};
+use core::constants::{
+    AT_STREN, CharacterFlags, IT_MINE_PICKAXE, ItemFlags, SERVER_MAPX, TICKS, USE_EMPTY, WN_RHAND,
+};
 use core::skills::{self};
 
 /// Handles the legacy `use_crystal_sub` item-use hook.
@@ -29,25 +31,24 @@ pub fn use_crystal_sub(gs: &mut GameState, _cn: usize, item_idx: usize) -> i32 {
     // Count existing NPCs in the same group and bucket their base values
     let mut baseg = [0i32; 20];
     let mut cnt = 0i32;
-    {
-        for n in 1..core::constants::MAXCHARS {
-            let ch = &gs.characters[n];
-            if ch.used == core::constants::USE_ACTIVE
-                && (ch.flags & CharacterFlags::Body.bits()) == 0
-                && ch.data[42] == group as i32
-            {
-                let mut base = ch.data[0];
-                if base > 99 {
-                    base = 99;
-                }
-                let idx = (base / 5) as usize;
-                if idx < baseg.len() {
-                    baseg[idx] += 1;
-                }
-                cnt += 1;
+
+    for n in 1..core::constants::MAXCHARS {
+        let ch = &gs.characters[n];
+        if ch.used == core::constants::USE_ACTIVE
+            && (ch.flags & CharacterFlags::Body.bits()) == 0
+            && ch.data[42] == group as i32
+        {
+            let mut base = ch.data[0];
+            if base > 99 {
+                base = 99;
             }
+            let idx = (base / 5) as usize;
+            if idx < baseg.len() {
+                baseg[idx] += 1;
+            }
+            cnt += 1;
         }
-    };
+    }
 
     // compute how many are still missing
     let need = gs.items[item_idx].data[1] as i32 - cnt;
@@ -87,16 +88,13 @@ pub fn use_crystal_sub(gs: &mut GameState, _cn: usize, item_idx: usize) -> i32 {
     let (item_x, item_y) = (gs.items[item_idx].x, gs.items[item_idx].y);
     if !God::drop_char_fuzzy(gs, cc, item_x as usize, item_y as usize) {
         God::destroy_items(gs, cc);
-        {
-            gs.characters[cc].used = core::constants::USE_EMPTY;
-        };
+        gs.characters[cc].used = core::constants::USE_EMPTY;
+
         return 0;
     }
 
     // set group
-    {
-        gs.characters[cc].data[42] = group as i32;
-    };
+    gs.characters[cc].data[42] = group as i32;
 
     // pick spawn tile until valid
     let m = loop {
@@ -108,399 +106,384 @@ pub fn use_crystal_sub(gs: &mut GameState, _cn: usize, item_idx: usize) -> i32 {
     };
 
     // configure the character
-    {
-        let ch = &mut gs.characters[cc];
-        ch.goto_x = (m % core::constants::SERVER_MAPX as usize) as u16;
-        ch.goto_y = (m / core::constants::SERVER_MAPX as usize) as u16;
-        ch.data[60] = TICKS * 20;
-        ch.data[62] = 1;
 
-        // texts (format strings)
-        let t0 = b"Yes! Die, %s!";
-        ch.text[0][..t0.len()].copy_from_slice(t0);
-        ch.text[0][t0.len()..].fill(0);
-        let t1 = b"Yahoo! An enemy! Prepare to die, %s!";
-        ch.text[1][..t1.len()].copy_from_slice(t1);
-        ch.text[1][t1.len()..].fill(0);
-        let t3 = b"Thank you %s! Everything is better than being here.";
-        ch.text[3][..t3.len()].copy_from_slice(t3);
-        ch.text[3][t3.len()..].fill(0);
-        ch.data[48] = 33;
+    let ch = &mut gs.characters[cc];
+    ch.goto_x = (m % core::constants::SERVER_MAPX as usize) as u16;
+    ch.goto_y = (m / core::constants::SERVER_MAPX as usize) as u16;
+    ch.data[60] = TICKS * 20;
+    ch.data[62] = 1;
 
-        // base and attributes
-        let base = (sbase * 5) as i32 + helpers::random_mod_i32(5);
-        ch.data[0] = base;
+    // texts (format strings)
+    let t0 = b"Yes! Die, %s!";
+    ch.text[0][..t0.len()].copy_from_slice(t0);
+    ch.text[0][t0.len()..].fill(0);
+    let t1 = b"Yahoo! An enemy! Prepare to die, %s!";
+    ch.text[1][..t1.len()].copy_from_slice(t1);
+    ch.text[1][t1.len()..].fill(0);
+    let t3 = b"Thank you %s! Everything is better than being here.";
+    ch.text[3][..t3.len()].copy_from_slice(t3);
+    ch.text[3][t3.len()..].fill(0);
+    ch.data[48] = 33;
 
-        for n in 0..5 {
-            let mut t = base + helpers::random_mod_i32(15);
-            let diff = std::cmp::max(1, i32::from(ch.attrib[n][3]));
-            t = t * 3 / diff;
-            let maxv = i32::from(ch.attrib[n][2]);
-            let v = std::cmp::max(10, std::cmp::min(maxv, t));
-            ch.attrib[n][0] = v as u16;
-        }
+    // base and attributes
+    let base = (sbase * 5) as i32 + helpers::random_mod_i32(5);
+    ch.data[0] = base;
 
-        for n in 0..core::skills::MAX_SKILLS {
-            let mut t = base + helpers::random_mod_i32(15);
-            let diff = std::cmp::max(1, i32::from(ch.skill[n][3]));
-            t = t * 3 / diff;
-            if ch.skill[n][2] != 0 {
-                let maxv = i32::from(ch.skill[n][2]);
-                ch.skill[n][0] = std::cmp::min(maxv, t) as u16;
-            }
-        }
+    for n in 0..5 {
+        let mut t = base + helpers::random_mod_i32(15);
+        let diff = std::cmp::max(1, i32::from(ch.attrib[n][3]));
+        t = t * 3 / diff;
+        let maxv = i32::from(ch.attrib[n][2]);
+        let v = std::cmp::max(10, std::cmp::min(maxv, t));
+        ch.attrib[n][0] = v as u16;
+    }
 
-        ch.hp[0] = std::cmp::max(
-            50,
-            std::cmp::min(i32::from(ch.hp[2]), base * 5 + helpers::random_mod_i32(50)),
-        ) as u16;
-        ch.end[0] = std::cmp::max(
-            50,
-            std::cmp::min(i32::from(ch.end[2]), base * 5 + helpers::random_mod_i32(50)),
-        ) as u16;
-        ch.mana[0] = std::cmp::max(
-            50,
-            std::cmp::min(
-                i32::from(ch.mana[2]),
-                base * 5 + helpers::random_mod_i32(50),
-            ),
-        ) as u16;
+    for n in 0..core::skills::MAX_SKILLS {
+        let mut t = base + helpers::random_mod_i32(15);
+        let diff = std::cmp::max(1, i32::from(ch.skill[n][3]));
+        t = t * 3 / diff;
+        if ch.skill[n][2] != 0 {
+            let maxv = i32::from(ch.skill[n][2]);
+            ch.skill[n][0] = std::cmp::min(maxv, t) as u16;
+        }
+    }
 
-        // calculate experience points
-        let mut pts = 0i32;
-        for z in 0..5 {
-            for m in 10..i32::from(ch.attrib[z][0]) {
-                pts += points::attrib_needed(m, 3);
-            }
-        }
-        for m in 50..i32::from(ch.hp[0]) {
-            pts += points::hp_needed(m, 3);
-        }
-        for m in 50..i32::from(ch.end[0]) {
-            pts += points::end_needed(m, 2);
-        }
-        for m in 50..i32::from(ch.mana[0]) {
-            pts += points::mana_needed(m, 3);
-        }
-        for z in 0..core::skills::MAX_SKILLS {
-            for m in 1..i32::from(ch.skill[z][0]) {
-                pts += points::skill_needed(m, 2);
-            }
-        }
+    ch.hp[0] = std::cmp::max(
+        50,
+        std::cmp::min(i32::from(ch.hp[2]), base * 5 + helpers::random_mod_i32(50)),
+    ) as u16;
+    ch.end[0] = std::cmp::max(
+        50,
+        std::cmp::min(i32::from(ch.end[2]), base * 5 + helpers::random_mod_i32(50)),
+    ) as u16;
+    ch.mana[0] = std::cmp::max(
+        50,
+        std::cmp::min(
+            i32::from(ch.mana[2]),
+            base * 5 + helpers::random_mod_i32(50),
+        ),
+    ) as u16;
 
-        ch.points_tot = pts;
-        ch.gold = base * base + 1;
-        ch.a_hp = 999999;
-        ch.a_end = 999999;
-        if ch.skill[skills::SK_MEDIT][0] > 0 {
-            ch.a_mana = 1000000;
-        } else {
-            let mut v = 1i32;
-            for _ in 0..6 {
-                v *= helpers::random_mod_i32(4);
-            }
-            ch.a_mana = v * 100;
+    // calculate experience points
+    let mut pts = 0i32;
+    for z in 0..5 {
+        for m in 10..i32::from(ch.attrib[z][0]) {
+            pts += points::attrib_needed(m, 3);
         }
+    }
+    for m in 50..i32::from(ch.hp[0]) {
+        pts += points::hp_needed(m, 3);
+    }
+    for m in 50..i32::from(ch.end[0]) {
+        pts += points::end_needed(m, 2);
+    }
+    for m in 50..i32::from(ch.mana[0]) {
+        pts += points::mana_needed(m, 3);
+    }
+    for z in 0..core::skills::MAX_SKILLS {
+        for m in 1..i32::from(ch.skill[z][0]) {
+            pts += points::skill_needed(m, 2);
+        }
+    }
 
-        ch.alignment = -(helpers::random_mod_i32(7500) as i16);
-    };
+    ch.points_tot = pts;
+    ch.gold = base * base + 1;
+    ch.a_hp = 999999;
+    ch.a_end = 999999;
+    if ch.skill[skills::SK_MEDIT][0] > 0 {
+        ch.a_mana = 1000000;
+    } else {
+        let mut v = 1i32;
+        for _ in 0..6 {
+            v *= helpers::random_mod_i32(4);
+        }
+        ch.a_mana = v * 100;
+    }
+
+    ch.alignment = -(helpers::random_mod_i32(7500) as i16);
 
     log::info!("Created random dungeon NPC from crystal (template {})", tmp);
 
     // Equip character based on attributes/skills
+    if i32::from(gs.characters[cc].attrib[core::constants::AT_AGIL as usize][0]) >= 90
+        && i32::from(gs.characters[cc].attrib[core::constants::AT_STREN as usize][0]) >= 90
     {
-        {
-            let _ch = gs.characters[cc];
-        };
+        let tmp = populate::pop_create_item(gs, 94, cc);
+        if tmp != 0 {
+            gs.characters[cc].worn[core::constants::WN_HEAD] = tmp as u32;
+            gs.items[tmp].carried = cc as u16;
+        }
+        let tmp = populate::pop_create_item(gs, 95, cc);
+        if tmp != 0 {
+            gs.characters[cc].worn[core::constants::WN_BODY] = tmp as u32;
+            gs.items[tmp].carried = cc as u16;
+        }
+        let tmp = populate::pop_create_item(gs, 98, cc);
+        if tmp != 0 {
+            gs.characters[cc].worn[core::constants::WN_ARMS] = tmp as u32;
+            gs.items[tmp].carried = cc as u16;
+        }
+        let tmp = populate::pop_create_item(gs, 97, cc);
+        if tmp != 0 {
+            gs.characters[cc].worn[core::constants::WN_LEGS] = tmp as u32;
+            gs.items[tmp].carried = cc as u16;
+        }
+        let tmp = populate::pop_create_item(gs, 99, cc);
+        if tmp != 0 {
+            gs.characters[cc].worn[core::constants::WN_FEET] = tmp as u32;
+            gs.items[tmp].carried = cc as u16;
+        }
+        let tmp = populate::pop_create_item(gs, 96, cc);
+        if tmp != 0 {
+            gs.characters[cc].worn[core::constants::WN_CLOAK] = tmp as u32;
+            gs.items[tmp].carried = cc as u16;
+        }
+    } else if i32::from(gs.characters[cc].attrib[core::constants::AT_AGIL as usize][0]) >= 72
+        && i32::from(gs.characters[cc].attrib[core::constants::AT_STREN as usize][0]) >= 72
+    {
+        let tmp = populate::pop_create_item(gs, 75, cc);
+        if tmp != 0 {
+            gs.characters[cc].worn[core::constants::WN_HEAD] = tmp as u32;
+            gs.items[tmp].carried = cc as u16;
+        }
+        let tmp = populate::pop_create_item(gs, 76, cc);
+        if tmp != 0 {
+            gs.characters[cc].worn[core::constants::WN_BODY] = tmp as u32;
+            gs.items[tmp].carried = cc as u16;
+        }
+        let tmp = populate::pop_create_item(gs, 79, cc);
+        if tmp != 0 {
+            gs.characters[cc].worn[core::constants::WN_ARMS] = tmp as u32;
+            gs.items[tmp].carried = cc as u16;
+        }
+        let tmp = populate::pop_create_item(gs, 78, cc);
+        if tmp != 0 {
+            gs.characters[cc].worn[core::constants::WN_LEGS] = tmp as u32;
+            gs.items[tmp].carried = cc as u16;
+        }
+        let tmp = populate::pop_create_item(gs, 80, cc);
+        if tmp != 0 {
+            gs.characters[cc].worn[core::constants::WN_FEET] = tmp as u32;
+            gs.items[tmp].carried = cc as u16;
+        }
+        let tmp = populate::pop_create_item(gs, 77, cc);
+        if tmp != 0 {
+            gs.characters[cc].worn[core::constants::WN_CLOAK] = tmp as u32;
+            gs.items[tmp].carried = cc as u16;
+        }
+    } else if i32::from(gs.characters[cc].attrib[core::constants::AT_AGIL as usize][0]) >= 40
+        && i32::from(gs.characters[cc].attrib[core::constants::AT_STREN as usize][0]) >= 40
+    {
+        let tmp = populate::pop_create_item(gs, 69, cc);
+        if tmp != 0 {
+            gs.characters[cc].worn[core::constants::WN_HEAD] = tmp as u32;
+            gs.items[tmp].carried = cc as u16;
+        }
+        let tmp = populate::pop_create_item(gs, 71, cc);
+        if tmp != 0 {
+            gs.characters[cc].worn[core::constants::WN_BODY] = tmp as u32;
+            gs.items[tmp].carried = cc as u16;
+        }
+        let tmp = populate::pop_create_item(gs, 73, cc);
+        if tmp != 0 {
+            gs.characters[cc].worn[core::constants::WN_ARMS] = tmp as u32;
+            gs.items[tmp].carried = cc as u16;
+        }
+        let tmp = populate::pop_create_item(gs, 72, cc);
+        if tmp != 0 {
+            gs.characters[cc].worn[core::constants::WN_LEGS] = tmp as u32;
+            gs.items[tmp].carried = cc as u16;
+        }
+        let tmp = populate::pop_create_item(gs, 74, cc);
+        if tmp != 0 {
+            gs.characters[cc].worn[core::constants::WN_FEET] = tmp as u32;
+            gs.items[tmp].carried = cc as u16;
+        }
+        let tmp = populate::pop_create_item(gs, 70, cc);
+        if tmp != 0 {
+            gs.characters[cc].worn[core::constants::WN_CLOAK] = tmp as u32;
+            gs.items[tmp].carried = cc as u16;
+        }
+    } else if i32::from(gs.characters[cc].attrib[core::constants::AT_AGIL as usize][0]) >= 24
+        && i32::from(gs.characters[cc].attrib[core::constants::AT_STREN as usize][0]) >= 24
+    {
+        let tmp = populate::pop_create_item(gs, 63, cc);
+        if tmp != 0 {
+            gs.characters[cc].worn[core::constants::WN_HEAD] = tmp as u32;
+            gs.items[tmp].carried = cc as u16;
+        }
+        let tmp = populate::pop_create_item(gs, 65, cc);
+        if tmp != 0 {
+            gs.characters[cc].worn[core::constants::WN_BODY] = tmp as u32;
+            gs.items[tmp].carried = cc as u16;
+        }
+        let tmp = populate::pop_create_item(gs, 67, cc);
+        if tmp != 0 {
+            gs.characters[cc].worn[core::constants::WN_ARMS] = tmp as u32;
+            gs.items[tmp].carried = cc as u16;
+        }
+        let tmp = populate::pop_create_item(gs, 66, cc);
+        if tmp != 0 {
+            gs.characters[cc].worn[core::constants::WN_LEGS] = tmp as u32;
+            gs.items[tmp].carried = cc as u16;
+        }
+        let tmp = populate::pop_create_item(gs, 68, cc);
+        if tmp != 0 {
+            gs.characters[cc].worn[core::constants::WN_FEET] = tmp as u32;
+            gs.items[tmp].carried = cc as u16;
+        }
+        let tmp = populate::pop_create_item(gs, 64, cc);
+        if tmp != 0 {
+            gs.characters[cc].worn[core::constants::WN_CLOAK] = tmp as u32;
+            gs.items[tmp].carried = cc as u16;
+        }
+    } else if i32::from(gs.characters[cc].attrib[core::constants::AT_AGIL as usize][0]) >= 16
+        && i32::from(gs.characters[cc].attrib[core::constants::AT_STREN as usize][0]) >= 16
+    {
+        let tmp = populate::pop_create_item(gs, 57, cc);
+        if tmp != 0 {
+            gs.characters[cc].worn[core::constants::WN_HEAD] = tmp as u32;
+            gs.items[tmp].carried = cc as u16;
+        }
+        let tmp = populate::pop_create_item(gs, 59, cc);
+        if tmp != 0 {
+            gs.characters[cc].worn[core::constants::WN_BODY] = tmp as u32;
+            gs.items[tmp].carried = cc as u16;
+        }
+        let tmp = populate::pop_create_item(gs, 61, cc);
+        if tmp != 0 {
+            gs.characters[cc].worn[core::constants::WN_ARMS] = tmp as u32;
+            gs.items[tmp].carried = cc as u16;
+        }
+        let tmp = populate::pop_create_item(gs, 60, cc);
+        if tmp != 0 {
+            gs.characters[cc].worn[core::constants::WN_LEGS] = tmp as u32;
+            gs.items[tmp].carried = cc as u16;
+        }
+        let tmp = populate::pop_create_item(gs, 62, cc);
+        if tmp != 0 {
+            gs.characters[cc].worn[core::constants::WN_FEET] = tmp as u32;
+            gs.items[tmp].carried = cc as u16;
+        }
+        let tmp = populate::pop_create_item(gs, 58, cc);
+        if tmp != 0 {
+            gs.characters[cc].worn[core::constants::WN_CLOAK] = tmp as u32;
+            gs.items[tmp].carried = cc as u16;
+        }
+    } else if i32::from(gs.characters[cc].attrib[core::constants::AT_AGIL as usize][0]) >= 12
+        && i32::from(gs.characters[cc].attrib[core::constants::AT_STREN as usize][0]) >= 12
+    {
+        let tmp = populate::pop_create_item(gs, 51, cc);
+        if tmp != 0 {
+            gs.characters[cc].worn[core::constants::WN_HEAD] = tmp as u32;
+            gs.items[tmp].carried = cc as u16;
+        }
+        let tmp = populate::pop_create_item(gs, 53, cc);
+        if tmp != 0 {
+            gs.characters[cc].worn[core::constants::WN_BODY] = tmp as u32;
+            gs.items[tmp].carried = cc as u16;
+        }
+        let tmp = populate::pop_create_item(gs, 55, cc);
+        if tmp != 0 {
+            gs.characters[cc].worn[core::constants::WN_ARMS] = tmp as u32;
+            gs.items[tmp].carried = cc as u16;
+        }
+        let tmp = populate::pop_create_item(gs, 54, cc);
+        if tmp != 0 {
+            gs.characters[cc].worn[core::constants::WN_LEGS] = tmp as u32;
+            gs.items[tmp].carried = cc as u16;
+        }
+        let tmp = populate::pop_create_item(gs, 56, cc);
+        if tmp != 0 {
+            gs.characters[cc].worn[core::constants::WN_FEET] = tmp as u32;
+            gs.items[tmp].carried = cc as u16;
+        }
+        let tmp = populate::pop_create_item(gs, 52, cc);
+        if tmp != 0 {
+            gs.characters[cc].worn[core::constants::WN_CLOAK] = tmp as u32;
+            gs.items[tmp].carried = cc as u16;
+        }
+    } else if i32::from(gs.characters[cc].attrib[core::constants::AT_AGIL as usize][0]) >= 10
+        && i32::from(gs.characters[cc].attrib[core::constants::AT_STREN as usize][0]) >= 10
+    {
+        let tmp = populate::pop_create_item(gs, 39, cc);
+        if tmp != 0 {
+            gs.characters[cc].worn[core::constants::WN_HEAD] = tmp as u32;
+            gs.items[tmp].carried = cc as u16;
+        }
+        let tmp = populate::pop_create_item(gs, 42, cc);
+        if tmp != 0 {
+            gs.characters[cc].worn[core::constants::WN_BODY] = tmp as u32;
+            gs.items[tmp].carried = cc as u16;
+        }
+        let tmp = populate::pop_create_item(gs, 44, cc);
+        if tmp != 0 {
+            gs.characters[cc].worn[core::constants::WN_ARMS] = tmp as u32;
+            gs.items[tmp].carried = cc as u16;
+        }
+        let tmp = populate::pop_create_item(gs, 43, cc);
+        if tmp != 0 {
+            gs.characters[cc].worn[core::constants::WN_LEGS] = tmp as u32;
+            gs.items[tmp].carried = cc as u16;
+        }
+        let tmp = populate::pop_create_item(gs, 41, cc);
+        if tmp != 0 {
+            gs.characters[cc].worn[core::constants::WN_FEET] = tmp as u32;
+            gs.items[tmp].carried = cc as u16;
+        }
+        let tmp = populate::pop_create_item(gs, 40, cc);
+        if tmp != 0 {
+            gs.characters[cc].worn[core::constants::WN_CLOAK] = tmp as u32;
+            gs.items[tmp].carried = cc as u16;
+        }
+    }
 
-        {
-            if i32::from(gs.characters[cc].attrib[core::constants::AT_AGIL as usize][0]) >= 90
-                && i32::from(gs.characters[cc].attrib[core::constants::AT_STREN as usize][0]) >= 90
-            {
-                let tmp = populate::pop_create_item(gs, 94, cc);
-                if tmp != 0 {
-                    gs.characters[cc].worn[core::constants::WN_HEAD] = tmp as u32;
-                    gs.items[tmp].carried = cc as u16;
-                }
-                let tmp = populate::pop_create_item(gs, 95, cc);
-                if tmp != 0 {
-                    gs.characters[cc].worn[core::constants::WN_BODY] = tmp as u32;
-                    gs.items[tmp].carried = cc as u16;
-                }
-                let tmp = populate::pop_create_item(gs, 98, cc);
-                if tmp != 0 {
-                    gs.characters[cc].worn[core::constants::WN_ARMS] = tmp as u32;
-                    gs.items[tmp].carried = cc as u16;
-                }
-                let tmp = populate::pop_create_item(gs, 97, cc);
-                if tmp != 0 {
-                    gs.characters[cc].worn[core::constants::WN_LEGS] = tmp as u32;
-                    gs.items[tmp].carried = cc as u16;
-                }
-                let tmp = populate::pop_create_item(gs, 99, cc);
-                if tmp != 0 {
-                    gs.characters[cc].worn[core::constants::WN_FEET] = tmp as u32;
-                    gs.items[tmp].carried = cc as u16;
-                }
-                let tmp = populate::pop_create_item(gs, 96, cc);
-                if tmp != 0 {
-                    gs.characters[cc].worn[core::constants::WN_CLOAK] = tmp as u32;
-                    gs.items[tmp].carried = cc as u16;
-                }
-            } else if i32::from(gs.characters[cc].attrib[core::constants::AT_AGIL as usize][0])
-                >= 72
-                && i32::from(gs.characters[cc].attrib[core::constants::AT_STREN as usize][0]) >= 72
-            {
-                let tmp = populate::pop_create_item(gs, 75, cc);
-                if tmp != 0 {
-                    gs.characters[cc].worn[core::constants::WN_HEAD] = tmp as u32;
-                    gs.items[tmp].carried = cc as u16;
-                }
-                let tmp = populate::pop_create_item(gs, 76, cc);
-                if tmp != 0 {
-                    gs.characters[cc].worn[core::constants::WN_BODY] = tmp as u32;
-                    gs.items[tmp].carried = cc as u16;
-                }
-                let tmp = populate::pop_create_item(gs, 79, cc);
-                if tmp != 0 {
-                    gs.characters[cc].worn[core::constants::WN_ARMS] = tmp as u32;
-                    gs.items[tmp].carried = cc as u16;
-                }
-                let tmp = populate::pop_create_item(gs, 78, cc);
-                if tmp != 0 {
-                    gs.characters[cc].worn[core::constants::WN_LEGS] = tmp as u32;
-                    gs.items[tmp].carried = cc as u16;
-                }
-                let tmp = populate::pop_create_item(gs, 80, cc);
-                if tmp != 0 {
-                    gs.characters[cc].worn[core::constants::WN_FEET] = tmp as u32;
-                    gs.items[tmp].carried = cc as u16;
-                }
-                let tmp = populate::pop_create_item(gs, 77, cc);
-                if tmp != 0 {
-                    gs.characters[cc].worn[core::constants::WN_CLOAK] = tmp as u32;
-                    gs.items[tmp].carried = cc as u16;
-                }
-            } else if i32::from(gs.characters[cc].attrib[core::constants::AT_AGIL as usize][0])
-                >= 40
-                && i32::from(gs.characters[cc].attrib[core::constants::AT_STREN as usize][0]) >= 40
-            {
-                let tmp = populate::pop_create_item(gs, 69, cc);
-                if tmp != 0 {
-                    gs.characters[cc].worn[core::constants::WN_HEAD] = tmp as u32;
-                    gs.items[tmp].carried = cc as u16;
-                }
-                let tmp = populate::pop_create_item(gs, 71, cc);
-                if tmp != 0 {
-                    gs.characters[cc].worn[core::constants::WN_BODY] = tmp as u32;
-                    gs.items[tmp].carried = cc as u16;
-                }
-                let tmp = populate::pop_create_item(gs, 73, cc);
-                if tmp != 0 {
-                    gs.characters[cc].worn[core::constants::WN_ARMS] = tmp as u32;
-                    gs.items[tmp].carried = cc as u16;
-                }
-                let tmp = populate::pop_create_item(gs, 72, cc);
-                if tmp != 0 {
-                    gs.characters[cc].worn[core::constants::WN_LEGS] = tmp as u32;
-                    gs.items[tmp].carried = cc as u16;
-                }
-                let tmp = populate::pop_create_item(gs, 74, cc);
-                if tmp != 0 {
-                    gs.characters[cc].worn[core::constants::WN_FEET] = tmp as u32;
-                    gs.items[tmp].carried = cc as u16;
-                }
-                let tmp = populate::pop_create_item(gs, 70, cc);
-                if tmp != 0 {
-                    gs.characters[cc].worn[core::constants::WN_CLOAK] = tmp as u32;
-                    gs.items[tmp].carried = cc as u16;
-                }
-            } else if i32::from(gs.characters[cc].attrib[core::constants::AT_AGIL as usize][0])
-                >= 24
-                && i32::from(gs.characters[cc].attrib[core::constants::AT_STREN as usize][0]) >= 24
-            {
-                let tmp = populate::pop_create_item(gs, 63, cc);
-                if tmp != 0 {
-                    gs.characters[cc].worn[core::constants::WN_HEAD] = tmp as u32;
-                    gs.items[tmp].carried = cc as u16;
-                }
-                let tmp = populate::pop_create_item(gs, 65, cc);
-                if tmp != 0 {
-                    gs.characters[cc].worn[core::constants::WN_BODY] = tmp as u32;
-                    gs.items[tmp].carried = cc as u16;
-                }
-                let tmp = populate::pop_create_item(gs, 67, cc);
-                if tmp != 0 {
-                    gs.characters[cc].worn[core::constants::WN_ARMS] = tmp as u32;
-                    gs.items[tmp].carried = cc as u16;
-                }
-                let tmp = populate::pop_create_item(gs, 66, cc);
-                if tmp != 0 {
-                    gs.characters[cc].worn[core::constants::WN_LEGS] = tmp as u32;
-                    gs.items[tmp].carried = cc as u16;
-                }
-                let tmp = populate::pop_create_item(gs, 68, cc);
-                if tmp != 0 {
-                    gs.characters[cc].worn[core::constants::WN_FEET] = tmp as u32;
-                    gs.items[tmp].carried = cc as u16;
-                }
-                let tmp = populate::pop_create_item(gs, 64, cc);
-                if tmp != 0 {
-                    gs.characters[cc].worn[core::constants::WN_CLOAK] = tmp as u32;
-                    gs.items[tmp].carried = cc as u16;
-                }
-            } else if i32::from(gs.characters[cc].attrib[core::constants::AT_AGIL as usize][0])
-                >= 16
-                && i32::from(gs.characters[cc].attrib[core::constants::AT_STREN as usize][0]) >= 16
-            {
-                let tmp = populate::pop_create_item(gs, 57, cc);
-                if tmp != 0 {
-                    gs.characters[cc].worn[core::constants::WN_HEAD] = tmp as u32;
-                    gs.items[tmp].carried = cc as u16;
-                }
-                let tmp = populate::pop_create_item(gs, 59, cc);
-                if tmp != 0 {
-                    gs.characters[cc].worn[core::constants::WN_BODY] = tmp as u32;
-                    gs.items[tmp].carried = cc as u16;
-                }
-                let tmp = populate::pop_create_item(gs, 61, cc);
-                if tmp != 0 {
-                    gs.characters[cc].worn[core::constants::WN_ARMS] = tmp as u32;
-                    gs.items[tmp].carried = cc as u16;
-                }
-                let tmp = populate::pop_create_item(gs, 60, cc);
-                if tmp != 0 {
-                    gs.characters[cc].worn[core::constants::WN_LEGS] = tmp as u32;
-                    gs.items[tmp].carried = cc as u16;
-                }
-                let tmp = populate::pop_create_item(gs, 62, cc);
-                if tmp != 0 {
-                    gs.characters[cc].worn[core::constants::WN_FEET] = tmp as u32;
-                    gs.items[tmp].carried = cc as u16;
-                }
-                let tmp = populate::pop_create_item(gs, 58, cc);
-                if tmp != 0 {
-                    gs.characters[cc].worn[core::constants::WN_CLOAK] = tmp as u32;
-                    gs.items[tmp].carried = cc as u16;
-                }
-            } else if i32::from(gs.characters[cc].attrib[core::constants::AT_AGIL as usize][0])
-                >= 12
-                && i32::from(gs.characters[cc].attrib[core::constants::AT_STREN as usize][0]) >= 12
-            {
-                let tmp = populate::pop_create_item(gs, 51, cc);
-                if tmp != 0 {
-                    gs.characters[cc].worn[core::constants::WN_HEAD] = tmp as u32;
-                    gs.items[tmp].carried = cc as u16;
-                }
-                let tmp = populate::pop_create_item(gs, 53, cc);
-                if tmp != 0 {
-                    gs.characters[cc].worn[core::constants::WN_BODY] = tmp as u32;
-                    gs.items[tmp].carried = cc as u16;
-                }
-                let tmp = populate::pop_create_item(gs, 55, cc);
-                if tmp != 0 {
-                    gs.characters[cc].worn[core::constants::WN_ARMS] = tmp as u32;
-                    gs.items[tmp].carried = cc as u16;
-                }
-                let tmp = populate::pop_create_item(gs, 54, cc);
-                if tmp != 0 {
-                    gs.characters[cc].worn[core::constants::WN_LEGS] = tmp as u32;
-                    gs.items[tmp].carried = cc as u16;
-                }
-                let tmp = populate::pop_create_item(gs, 56, cc);
-                if tmp != 0 {
-                    gs.characters[cc].worn[core::constants::WN_FEET] = tmp as u32;
-                    gs.items[tmp].carried = cc as u16;
-                }
-                let tmp = populate::pop_create_item(gs, 52, cc);
-                if tmp != 0 {
-                    gs.characters[cc].worn[core::constants::WN_CLOAK] = tmp as u32;
-                    gs.items[tmp].carried = cc as u16;
-                }
-            } else if i32::from(gs.characters[cc].attrib[core::constants::AT_AGIL as usize][0])
-                >= 10
-                && i32::from(gs.characters[cc].attrib[core::constants::AT_STREN as usize][0]) >= 10
-            {
-                let tmp = populate::pop_create_item(gs, 39, cc);
-                if tmp != 0 {
-                    gs.characters[cc].worn[core::constants::WN_HEAD] = tmp as u32;
-                    gs.items[tmp].carried = cc as u16;
-                }
-                let tmp = populate::pop_create_item(gs, 42, cc);
-                if tmp != 0 {
-                    gs.characters[cc].worn[core::constants::WN_BODY] = tmp as u32;
-                    gs.items[tmp].carried = cc as u16;
-                }
-                let tmp = populate::pop_create_item(gs, 44, cc);
-                if tmp != 0 {
-                    gs.characters[cc].worn[core::constants::WN_ARMS] = tmp as u32;
-                    gs.items[tmp].carried = cc as u16;
-                }
-                let tmp = populate::pop_create_item(gs, 43, cc);
-                if tmp != 0 {
-                    gs.characters[cc].worn[core::constants::WN_LEGS] = tmp as u32;
-                    gs.items[tmp].carried = cc as u16;
-                }
-                let tmp = populate::pop_create_item(gs, 41, cc);
-                if tmp != 0 {
-                    gs.characters[cc].worn[core::constants::WN_FEET] = tmp as u32;
-                    gs.items[tmp].carried = cc as u16;
-                }
-                let tmp = populate::pop_create_item(gs, 40, cc);
-                if tmp != 0 {
-                    gs.characters[cc].worn[core::constants::WN_CLOAK] = tmp as u32;
-                    gs.items[tmp].carried = cc as u16;
-                }
-            }
-
-            // choose weapon based on skills/attribs (partial port of original logic)
-            if i32::from(gs.characters[cc].skill[skills::SK_WEAPON][0]) >= 60
-                && i32::from(gs.characters[cc].attrib[core::constants::AT_AGIL as usize][0]) >= 50
-                && i32::from(gs.characters[cc].attrib[core::constants::AT_STREN as usize][0]) >= 75
-            {
-                let tmp = populate::pop_create_item(gs, 125, cc);
-                if tmp != 0 {
-                    gs.characters[cc].worn[core::constants::WN_RHAND] = tmp as u32;
-                    gs.items[tmp].carried = cc as u16;
-                }
-            } else if i32::from(gs.characters[cc].skill[skills::SK_WEAPON][0]) >= 45
-                && i32::from(gs.characters[cc].attrib[core::constants::AT_AGIL as usize][0]) >= 40
-                && i32::from(gs.characters[cc].attrib[core::constants::AT_STREN as usize][0]) >= 60
-            {
-                let tmp = populate::pop_create_item(gs, 38, cc);
-                if tmp != 0 {
-                    gs.characters[cc].worn[core::constants::WN_RHAND] = tmp as u32;
-                    gs.items[tmp].carried = cc as u16;
-                }
-            } else if i32::from(gs.characters[cc].skill[skills::SK_WEAPON][0]) >= 30
-                && i32::from(gs.characters[cc].attrib[core::constants::AT_AGIL as usize][0]) >= 30
-                && i32::from(gs.characters[cc].attrib[core::constants::AT_STREN as usize][0]) >= 40
-            {
-                let tmp = populate::pop_create_item(gs, 37, cc);
-                if tmp != 0 {
-                    gs.characters[cc].worn[core::constants::WN_RHAND] = tmp as u32;
-                    gs.items[tmp].carried = cc as u16;
-                }
-            } else if i32::from(gs.characters[cc].skill[skills::SK_WEAPON][0]) >= 15
-                && i32::from(gs.characters[cc].attrib[core::constants::AT_AGIL as usize][0]) >= 20
-                && i32::from(gs.characters[cc].attrib[core::constants::AT_STREN as usize][0]) >= 24
-            {
-                let tmp = populate::pop_create_item(gs, 36, cc);
-                if tmp != 0 {
-                    gs.characters[cc].worn[core::constants::WN_RHAND] = tmp as u32;
-                    gs.items[tmp].carried = cc as u16;
-                }
-            } else if i32::from(gs.characters[cc].skill[skills::SK_WEAPON][0]) >= 1
-                && i32::from(gs.characters[cc].attrib[core::constants::AT_AGIL as usize][0]) >= 10
-                && i32::from(gs.characters[cc].attrib[core::constants::AT_STREN as usize][0]) >= 12
-            {
-                let tmp = populate::pop_create_item(gs, 35, cc);
-                if tmp != 0 {
-                    gs.characters[cc].worn[core::constants::WN_RHAND] = tmp as u32;
-                    gs.items[tmp].carried = cc as u16;
-                }
-            }
-        };
+    // choose weapon based on skills/attribs (partial port of original logic)
+    if i32::from(gs.characters[cc].skill[skills::SK_WEAPON][0]) >= 60
+        && i32::from(gs.characters[cc].attrib[core::constants::AT_AGIL as usize][0]) >= 50
+        && i32::from(gs.characters[cc].attrib[core::constants::AT_STREN as usize][0]) >= 75
+    {
+        let tmp = populate::pop_create_item(gs, 125, cc);
+        if tmp != 0 {
+            gs.characters[cc].worn[core::constants::WN_RHAND] = tmp as u32;
+            gs.items[tmp].carried = cc as u16;
+        }
+    } else if i32::from(gs.characters[cc].skill[skills::SK_WEAPON][0]) >= 45
+        && i32::from(gs.characters[cc].attrib[core::constants::AT_AGIL as usize][0]) >= 40
+        && i32::from(gs.characters[cc].attrib[core::constants::AT_STREN as usize][0]) >= 60
+    {
+        let tmp = populate::pop_create_item(gs, 38, cc);
+        if tmp != 0 {
+            gs.characters[cc].worn[core::constants::WN_RHAND] = tmp as u32;
+            gs.items[tmp].carried = cc as u16;
+        }
+    } else if i32::from(gs.characters[cc].skill[skills::SK_WEAPON][0]) >= 30
+        && i32::from(gs.characters[cc].attrib[core::constants::AT_AGIL as usize][0]) >= 30
+        && i32::from(gs.characters[cc].attrib[core::constants::AT_STREN as usize][0]) >= 40
+    {
+        let tmp = populate::pop_create_item(gs, 37, cc);
+        if tmp != 0 {
+            gs.characters[cc].worn[core::constants::WN_RHAND] = tmp as u32;
+            gs.items[tmp].carried = cc as u16;
+        }
+    } else if i32::from(gs.characters[cc].skill[skills::SK_WEAPON][0]) >= 15
+        && i32::from(gs.characters[cc].attrib[core::constants::AT_AGIL as usize][0]) >= 20
+        && i32::from(gs.characters[cc].attrib[core::constants::AT_STREN as usize][0]) >= 24
+    {
+        let tmp = populate::pop_create_item(gs, 36, cc);
+        if tmp != 0 {
+            gs.characters[cc].worn[core::constants::WN_RHAND] = tmp as u32;
+            gs.items[tmp].carried = cc as u16;
+        }
+    } else if i32::from(gs.characters[cc].skill[skills::SK_WEAPON][0]) >= 1
+        && i32::from(gs.characters[cc].attrib[core::constants::AT_AGIL as usize][0]) >= 10
+        && i32::from(gs.characters[cc].attrib[core::constants::AT_STREN as usize][0]) >= 12
+    {
+        let tmp = populate::pop_create_item(gs, 35, cc);
+        if tmp != 0 {
+            gs.characters[cc].worn[core::constants::WN_RHAND] = tmp as u32;
+            gs.items[tmp].carried = cc as u16;
+        }
     }
 
     // occasional extra items (partial port)
@@ -631,9 +614,8 @@ pub fn use_mine_respawn(gs: &mut GameState, _cn: usize, item_idx: usize) -> bool
         log::warn!("use_mine_respawn ({},{}): drop_char failed", item_x, item_y);
         // cleanup on failure
         God::destroy_items(gs, cc);
-        {
-            gs.characters[cc].used = core::constants::USE_EMPTY;
-        };
+        gs.characters[cc].used = core::constants::USE_EMPTY;
+
         return false;
     }
 
@@ -707,16 +689,15 @@ pub fn mine_wall(gs: &mut GameState, cn: usize, item_idx: usize) -> i32 {
     // Replace the item with a copy of the item template (it_temp[temp]) and
     // restore position/carried/temp fields (this mirrors the original C++ behavior).
     let template_copy = gs.item_templates[temp];
-    {
-        gs.items[in_idx] = template_copy;
-        gs.items[in_idx].x = item_x as u16;
-        gs.items[in_idx].y = item_y as u16;
-        gs.items[in_idx].carried = carried;
-        gs.items[in_idx].temp = temp as u16;
-        if carried != 0 {
-            gs.items[in_idx].flags |= ItemFlags::IF_UPDATE.bits();
-        }
-    };
+
+    gs.items[in_idx] = template_copy;
+    gs.items[in_idx].x = item_x as u16;
+    gs.items[in_idx].y = item_y as u16;
+    gs.items[in_idx].carried = carried;
+    gs.items[in_idx].temp = temp as u16;
+    if carried != 0 {
+        gs.items[in_idx].flags |= ItemFlags::IF_UPDATE.bits();
+    }
 
     gs.items[in_idx].data[2] as i32
 }
@@ -737,8 +718,6 @@ pub fn mine_wall(gs: &mut GameState, cn: usize, item_idx: usize) -> i32 {
 ///
 /// * Panics if any legacy id or index parameter used by `use_mine` is outside the corresponding game-state collection.
 pub fn use_mine(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
-    use core::constants::{AT_STREN, WN_RHAND};
-
     // Get character strength
     let mut str = { i32::from(gs.characters[cn].attrib[AT_STREN as usize][5]) };
 
@@ -758,9 +737,9 @@ pub fn use_mine(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
             core::types::FontColor::Green,
             "You're too exhausted to continue digging.\n",
         );
-        {
-            gs.characters[cn].misc_action = 0; // DR_IDLE
-        };
+
+        gs.characters[cn].misc_action = 0; // DR_IDLE
+
         return false;
     }
 
@@ -768,10 +747,8 @@ pub fn use_mine(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     let (has_pickaxe, has_weapon) = {
         let in2 = gs.characters[cn].worn[WN_RHAND] as usize;
         if in2 != 0 {
-            {
-                let temp = gs.items[in2].temp;
-                (temp == 458, true) // 458 is pickaxe
-            }
+            let temp = gs.items[in2].temp as usize;
+            (temp == IT_MINE_PICKAXE, true)
         } else {
             (false, false)
         }

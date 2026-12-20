@@ -406,22 +406,14 @@ pub fn use_lab8_key(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
 
     // Remove both old parts
     God::take_from_char(gs, item_idx, cn);
-    {
-        gs.items[item_idx].used = USE_EMPTY;
-    };
-
-    {
-        gs.characters[cn].citem = 0;
-    };
-    {
-        gs.items[citem].used = USE_EMPTY;
-    };
+    gs.items[item_idx].used = USE_EMPTY;
+    gs.characters[cn].citem = 0;
+    gs.items[citem].used = USE_EMPTY;
 
     // Create and give new key
     let new_key = God::create_item(gs, result_template as usize);
-    {
-        gs.items[new_key.unwrap()].flags |= core::constants::ItemFlags::IF_UPDATE.bits();
-    };
+    gs.items[new_key.unwrap()].flags |= core::constants::ItemFlags::IF_UPDATE.bits();
+
     God::give_character_item(gs, cn, new_key.unwrap());
 
     true

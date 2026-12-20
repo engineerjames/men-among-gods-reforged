@@ -765,6 +765,7 @@ pub const IT_GOLDEN_SMALL_SAPPHIRE_RING: usize = 368;
 pub const IT_GOLDEN_MEDIUM_SAPPHIRE_RING: usize = 369;
 pub const IT_GOLDEN_BIG_SAPPHIRE_RING: usize = 370;
 pub const IT_GOLEM_POTION: usize = 449;
+pub const IT_MINE_PICKAXE: usize = 458;
 
 /// Lab 5 Amulet Pieces
 pub const IT_LAB5_AMULET_COMPLETED: usize = 466;
