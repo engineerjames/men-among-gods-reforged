@@ -242,6 +242,14 @@ impl TalentSkillProfile {
         raise_difficulty: 5,
     };
 
+    /// Parry passive granted with Gunpowder Flash; trains to 105 like the
+    /// other Mercenary talent skills.
+    pub const PARRY: Self = Self {
+        base: 1,
+        max_value: 105,
+        raise_difficulty: 5,
+    };
+
     pub const MERC_SURROUND_HIT: Self = Self {
         base: 1,
         max_value: 105,
