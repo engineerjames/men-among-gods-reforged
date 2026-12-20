@@ -1292,6 +1292,19 @@ pub fn npc_msg(
     dat3: i32,
     dat4: i32,
 ) -> bool {
+    // Terrified NPCs (Soul Reflection) ignore everything that would make them
+    // pick a fight; they only stay awake so the flee logic keeps running.
+    if npc_fear_source(&gs.characters[cn], &gs.items).is_some()
+        && [
+            NT_GOTHIT, NT_GOTMISS, NT_SEE, NT_SEEHIT, NT_SEEMISS, NT_SHOUT, NT_HITME,
+        ]
+        .iter()
+        .any(|&nt| i32::from(nt) == msg_type)
+    {
+        gs.characters[cn].data[92] = TICKS * 60;
+        return true;
+    }
+
     // Check for special driver
     let special_driver = gs.characters[cn].data[25];
 
@@ -1445,6 +1458,117 @@ pub fn npc_is_stunned(cn: &Character, items: &[core::types::Item]) -> bool {
     }
 
     false
+}
+
+/// Returns the character an NPC is fleeing from because of Soul Reflection.
+///
+/// Soul Reflection attaches an [`skills::SK_SOUL_REFLECTION2`] spell item to
+/// every routed NPC and records the caster index in `data[0]`.
+///
+/// # Arguments
+///
+/// * `cn` - NPC to inspect.
+/// * `items` - Global item table holding the NPC's spell items.
+///
+/// # Returns
+///
+/// * `Some(caster)` while the fear effect is active, otherwise `None`.
+pub fn npc_fear_source(cn: &Character, items: &[core::types::Item]) -> Option<usize> {
+    cn.spell[..20]
+        .iter()
+        .map(|&in_| in_ as usize)
+        .find(|&in_| in_ != 0 && items[in_].temp == skills::SK_SOUL_REFLECTION2 as u16)
+        .map(|in_| items[in_].data[0] as usize)
+}
+
+/// How far (in tiles) a terrified NPC tries to run per flee leg.
+const FEAR_FLEE_STEPS: [i32; 3] = [6, 4, 2];
+
+/// Compass directions in rotational order, used to fan out flee candidates.
+const FEAR_DIRS: [(i32, i32); 8] = [
+    (1, 0),
+    (1, 1),
+    (0, 1),
+    (-1, 1),
+    (-1, 0),
+    (-1, -1),
+    (0, -1),
+    (1, -1),
+];
+
+/// Drives a terrified NPC away from the character that frightened it.
+///
+/// Drops the NPC's current target and, unless its current destination already
+/// leads away from `src`, picks a free tile up to six steps away whose
+/// Chebyshev distance to `src` is larger than the NPC's current distance.
+/// Directions are tried straight away from `src` first, then fanning out.
+/// A cornered NPC keeps no destination and simply cowers in place.
+///
+/// # Arguments
+///
+/// * `gs` - Active game state.
+/// * `cn` - Terrified NPC index.
+/// * `src` - Character index the NPC is fleeing from.
+///
+/// # Panics
+///
+/// * Panics if `cn` is outside the character table.
+pub fn npc_flee_from(gs: &mut GameState, cn: usize, src: usize) {
+    gs.characters[cn].attack_cn = 0;
+    gs.characters[cn].skill_nr = 0;
+    gs.characters[cn].data[58] = 2;
+    if gs.characters[cn].a_end > 10000 && gs.characters[cn].mode != 2 {
+        gs.characters[cn].mode = 2;
+        gs.do_update_char(cn);
+    }
+
+    let x = i32::from(gs.characters[cn].x);
+    let y = i32::from(gs.characters[cn].y);
+    let (sx, sy) = if src != 0 && src < MAXCHARS && gs.characters[src].used != USE_EMPTY {
+        (i32::from(gs.characters[src].x), i32::from(gs.characters[src].y))
+    } else {
+        (x, y)
+    };
+    let dist_to_src = |tx: i32, ty: i32| (tx - sx).abs().max((ty - sy).abs());
+    let current = dist_to_src(x, y);
+
+    let goto_x = i32::from(gs.characters[cn].goto_x);
+    if goto_x != 0 && dist_to_src(goto_x, i32::from(gs.characters[cn].goto_y)) > current {
+        return;
+    }
+    gs.characters[cn].goto_x = 0;
+    gs.characters[cn].goto_y = 0;
+
+    let away = ((x - sx).signum(), (y - sy).signum());
+    let base = FEAR_DIRS
+        .iter()
+        .position(|&d| d == away)
+        .unwrap_or_else(|| helpers::random_mod_usize(FEAR_DIRS.len()));
+    // Randomise which side of the straight line is tried first so blocked
+    // NPCs don't all pile into the same corner.
+    let sign = if helpers::random_mod_i32(2) == 0 { 1 } else { -1 };
+
+    for steps in FEAR_FLEE_STEPS {
+        for rot in [0, sign, -sign, 2 * sign, -2 * sign] {
+            let (dx, dy) = FEAR_DIRS[(base as i32 + rot).rem_euclid(8) as usize];
+            let (tx, ty) = (x + dx * steps, y + dy * steps);
+            if tx < 1 || ty < 1 || tx >= SERVER_MAPX || ty >= SERVER_MAPY {
+                continue;
+            }
+            if dist_to_src(tx, ty) <= current {
+                continue;
+            }
+            let m = (tx + ty * SERVER_MAPX) as usize;
+            if gs.map[m].flags & u64::from(MF_NOMONST) != 0
+                || !player::commands::plr_check_target(gs, m)
+            {
+                continue;
+            }
+            gs.characters[cn].goto_x = tx as u16;
+            gs.characters[cn].goto_y = ty as u16;
+            return;
+        }
+    }
 }
 
 /// Handles the legacy `npc_is_blessed` NPC driver hook.
@@ -1752,6 +1876,11 @@ pub fn die_companion(gs: &mut GameState, cn: usize) {
 ///
 /// * Panics if any legacy id or index parameter used by `npc_driver_high` is outside the corresponding game-state collection.
 pub fn npc_driver_high(gs: &mut GameState, cn: usize) -> bool {
+    if let Some(src) = npc_fear_source(&gs.characters[cn], &gs.items) {
+        npc_flee_from(gs, cn, src);
+        return true;
+    }
+
     // Check for special driver
     let special_driver = gs.characters[cn].data[25];
     if special_driver != 0 {
@@ -2235,6 +2364,12 @@ pub fn npc_driver_high(gs: &mut GameState, cn: usize) -> bool {
 ///
 /// * Panics if any legacy id or index parameter used by `npc_driver_low` is outside the corresponding game-state collection.
 pub fn npc_driver_low(gs: &mut GameState, cn: usize) {
+    // A cornered, terrified NPC cowers instead of patrolling or returning to
+    // its last known enemy position.
+    if npc_fear_source(&gs.characters[cn], &gs.items).is_some() {
+        return;
+    }
+
     // Check for special driver
     let special_driver = gs.characters[cn].data[25];
 
