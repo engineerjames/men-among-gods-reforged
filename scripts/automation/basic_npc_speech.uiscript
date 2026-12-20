@@ -1,0 +1,111 @@
+# basic_npc_speech.uiscript — UI test for ambient NPC speech (npc_speech.yaml).
+#
+# A brand-new character says the god password, then teleports next to a bank
+# Manager, the Aston Barkeeper, a Black Stronghold path Cityguard, the small
+# branch Manager and the Mages of Time Barkeeper. Each should greet privately
+# with its YAML introduction; the last two also answer their stop phrases.
+#
+# Run it through the driver, which picks the character name, runs
+# perf_client.sh and asserts on the chat lines the client echoes to its log
+# under automation (`AUTOMATION_CHAT <line>`):
+#
+#   ./scripts/automation/basic_npc_speech.sh [--skip-build] [--skip-stack] [--down-stack]
+#
+#   MAG_GOD_PASSWORD        from .env (never screenshotted or logged)
+#   MAG_AUTO_CHARACTER      full character name
+#   + the MAG_AUTO_* account variables from create_account_and_play.uiscript
+#
+# NPCs are visited at their spawn tiles in server/assets/world_seed.wsnap; the
+# god lands on the nearest free tile:
+#   495 485  Manager (template 322)      508 487  Barkeeper, Aston (template 9)
+#   514 363  Cityguard (template 512)    795 164  Manager, small branch (template 963)
+#   55 833   Barkeeper, Mages of Time (template 1083)
+#
+# Chat lines go through the server's say throttle (~7 burst, then 1/s), so
+# every command waits at least 1.3 s; greetings get 3 s to arrive on sight.
+
+# --- Register, log in, create a character, enter the world -------------------
+wait_scene login 30
+click @login.new_account
+wait_scene new_account
+click @new_account.email
+type ${MAG_AUTO_EMAIL}
+click @new_account.username
+type ${MAG_AUTO_USERNAME}
+click @new_account.password
+type ${MAG_AUTO_PASSWORD}
+click @new_account.confirm_password
+type ${MAG_AUTO_PASSWORD}
+click @new_account.create
+wait_scene login 90
+click @login.username
+type ${MAG_AUTO_USERNAME}
+click @login.password
+type ${MAG_AUTO_PASSWORD}
+click @login.login
+wait_scene char_select 90
+wait 2
+click @char_select.create
+wait_scene char_create
+click @char_create.name
+type ${MAG_AUTO_CHARACTER}
+click @char_create.class_mercenary
+click @char_create.create
+wait_scene char_select 90
+wait 3
+click @char_select.play
+wait_scene game 90
+wait 5
+
+# --- Become a god --------------------------------------------------------------
+# The password is typed straight into chat; no screenshot until it is sent.
+key Return
+type ${MAG_GOD_PASSWORD}
+key Return
+wait 2
+
+# --- Bank manager --------------------------------------------------------------
+key Return
+type /goto 495 485
+key Return
+wait 3
+screenshot ${MAG_AUTO_RUN_DIR}/screens/01-bank-manager.png
+
+# --- Aston tavern --------------------------------------------------------------
+key Return
+type /goto 508 487
+key Return
+wait 3
+screenshot ${MAG_AUTO_RUN_DIR}/screens/02-aston-barkeeper.png
+
+# --- Black Stronghold path guard -----------------------------------------------
+key Return
+type /goto 514 363
+key Return
+wait 3
+screenshot ${MAG_AUTO_RUN_DIR}/screens/03-path-cityguard.png
+
+# --- Small branch manager and its stop phrase ----------------------------------
+key Return
+type /goto 795 164
+key Return
+wait 3
+key Return
+type bank
+key Return
+wait 2
+screenshot ${MAG_AUTO_RUN_DIR}/screens/04-small-branch-manager.png
+
+# --- Mages of Time barkeeper and its stop phrase -------------------------------
+key Return
+type /goto 55 833
+key Return
+wait 3
+key Return
+type mages of time
+key Return
+wait 2
+screenshot ${MAG_AUTO_RUN_DIR}/screens/05-mages-of-time-barkeeper.png
+
+log AUTOMATION_STEP done
+quit

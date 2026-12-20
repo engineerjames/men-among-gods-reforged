@@ -268,18 +268,23 @@ pub fn npc_remove_enemy(gs: &mut GameState, npc: usize, enemy: usize) -> bool {
     found
 }
 
-/// Handles the legacy `npc_saytext_n` NPC driver hook.
+/// Says one of an NPC's stock lines aloud, such as a combat cry.
+///
+/// A line from `npc_speech.yaml` for the NPC's template replaces the legacy
+/// `Character.text[n]` slot, which still speaks for templates the file does not cover.
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used by this legacy driver hook.
-/// * `npc` - Value passed through to the legacy `npc_saytext_n` hook.
-/// * `n` - Value passed through to the legacy `npc_saytext_n` hook.
-/// * `name` - Value passed through to the legacy `npc_saytext_n` hook.
+/// * `gs` - Active game state.
+/// * `npc` - Speaking NPC.
+/// * `n` - Legacy text slot (0 killed, 1 new enemy, 3 dying, 4 calling for help,
+///   5 answering help, 8 intruder warning).
+/// * `name` - Name substituted for `{target}` (legacy `%s`). A YAML line that needs
+///   a target is skipped without one.
 ///
 /// # Panics
 ///
-/// * Panics if any legacy id or index parameter used by `npc_saytext_n` is outside the corresponding game-state collection.
+/// * Panics if `npc` is outside the character array.
 pub fn npc_saytext_n(gs: &mut GameState, npc: usize, n: usize, name: Option<&str>) {
     let ch_npc = &gs.characters[npc];
 
@@ -291,15 +296,22 @@ pub fn npc_saytext_n(gs: &mut GameState, npc: usize, n: usize, name: Option<&str
         return;
     }
 
-    let base_text = c_string_to_str(&ch_npc.text[n]);
-    if base_text.is_empty() {
-        return;
-    }
-
-    let text = if let Some(name_str) = name {
-        base_text.replace("%s", name_str)
+    let text = if let Some(bark) = crate::npc_speech::speech(ch_npc.temp).and_then(|s| s.bark(n)) {
+        let bark = bark.replace("{npc}", ch_npc.get_name());
+        match name {
+            Some(name) => bark.replace("{target}", name),
+            None if bark.contains("{target}") => return,
+            None => bark,
+        }
     } else {
-        base_text.to_owned()
+        let base_text = c_string_to_str(&ch_npc.text[n]);
+        if base_text.is_empty() {
+            return;
+        }
+        match name {
+            Some(name_str) => base_text.replace("%s", name_str),
+            None => base_text.to_owned(),
+        }
     };
 
     let temp = ch_npc.temp;
@@ -3325,10 +3337,15 @@ pub fn npc_see(gs: &mut GameState, cn: usize, co: usize) -> bool {
     let data_37 = gs.characters[cn].data[37];
     let data_56 = gs.characters[cn].data[56];
 
-    if dialogue::scripted(temp) {
+    if let Some(reach) = dialogue::scripted(temp) {
+        // Ambient greetings keep the legacy range: anywhere the NPC sees the player.
+        let in_reach = match reach {
+            dialogue::Reach::Talk => in_talk_range,
+            dialogue::Reach::Sight => true,
+        };
         if attack_cn == 0
             && indoor1 == indoor2
-            && in_talk_range
+            && in_reach
             && (data_37 != 0 || crate::quest_completion::find_by_npc_temp(temp).is_some())
         {
             dialogue::interact(gs, cn, co, Event::Sight);
@@ -3351,7 +3368,6 @@ pub fn npc_see(gs: &mut GameState, cn: usize, co: usize) -> bool {
         }
 
         if !already_talked {
-            let co_name = gs.characters[co].get_name().to_owned();
             crate::talk::answer_greeting(gs, cn, co);
 
             gs.characters[cn].data[40] = gs.characters[cn].data[39];
@@ -3360,26 +3376,15 @@ pub fn npc_see(gs: &mut GameState, cn: usize, co: usize) -> bool {
             gs.characters[cn].data[37] = co as i32;
             gs.characters[cn].data[56] = ticker + (TICKS * 30);
 
-            let data_26 = gs.characters[cn].data[26];
-            if data_26 == 5 {
+            if gs.characters[cn].data[26] == crate::npc_speech::SACRED_WEAPON_CHECK {
                 let cnt = count_uniques(&gs.characters[co], &gs.items);
-
-                if cnt == 1 {
-                    gs.do_sayx(
-                        cn,
-                        &format!(
-                            "I see you have a sword dedicated to the gods. Make good use of it, {}.",
-                            co_name
-                        ),
-                    );
-                } else if cnt > 1 {
-                    gs.do_sayx(
-                        cn,
-                        &format!(
-                            "I see you have several swords dedicated to the gods. They will get angry if you keep more than one, {}.",
-                            co_name
-                        ),
-                    );
+                if let Some(warning) =
+                    crate::npc_speech::speech(temp).and_then(|s| s.sacred_weapon(cnt as usize))
+                {
+                    let warning = warning
+                        .replace("{npc}", gs.characters[cn].get_name())
+                        .replace("{player}", gs.characters[co].get_name());
+                    gs.do_sayx(cn, &warning);
                 }
             }
         }

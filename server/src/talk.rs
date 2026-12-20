@@ -4009,10 +4009,22 @@ fn replace_synonym(word: &mut String) {
 /// * `co` - Player who spoke to the NPC
 /// * `text` - Text that the player spoke
 pub fn npc_hear(gs: &mut GameState, cn: usize, co: usize, text: &str) {
-    // Check for stop keyword
-    let stop_keyword = c_string_to_str(&gs.characters[cn].text[6]).to_owned();
+    // A stop phrase calls the NPC off its fight; YAML replaces legacy slots 6 and 7.
+    let stop =
+        match crate::npc_speech::speech(gs.characters[cn].temp).and_then(|s| s.stop_reply(text)) {
+            Some(reply) => reply.map(|reply| {
+                reply
+                    .replace("{npc}", gs.characters[cn].get_name())
+                    .replace("{player}", gs.characters[co].get_name())
+            }),
+            None => {
+                let keyword = c_string_to_str(&gs.characters[cn].text[6]);
+                (!keyword.is_empty() && text.eq_ignore_ascii_case(keyword))
+                    .then(|| c_string_to_str(&gs.characters[cn].text[7]).to_owned())
+            }
+        };
 
-    if !stop_keyword.is_empty() && text.eq_ignore_ascii_case(&stop_keyword) {
+    if let Some(response) = stop {
         for n in 80..92 {
             gs.characters[cn].data[n] = 0;
         }
@@ -4023,7 +4035,6 @@ pub fn npc_hear(gs: &mut GameState, cn: usize, co: usize, text: &str) {
         gs.characters[cn].data[78] = 0;
         gs.characters[cn].data[27] = gs.globals.ticker;
 
-        let response = c_string_to_str(&gs.characters[cn].text[7]).to_owned();
         if !response.is_empty() {
             gs.do_sayx(cn, &response);
         }

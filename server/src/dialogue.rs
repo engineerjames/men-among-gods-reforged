@@ -2,7 +2,8 @@
 
 use crate::{game_state::GameState, helpers, quest_completion};
 use core::constants::{
-    CharacterFlags, MAXTCHARS, POTION_TEMPLATE_IDS, TICKS, USE_ACTIVE, USE_EMPTY, WN_BODY, WN_RHAND,
+    CharacterFlags, MAXTCHARS, MF_INDOORS, POTION_TEMPLATE_IDS, SERVER_MAPX, TICKS, USE_ACTIVE,
+    USE_EMPTY, WN_BODY, WN_RHAND,
 };
 use core::quests::{QUEST_DEFS, QuestDef};
 use core::{skills, traits, types::Character};
@@ -20,6 +21,9 @@ pub(crate) const TALK_RANGE: f32 = 3.5;
 /// Conversations last while the listener stays inside it, so a greeting heard from
 /// afar plays to the end, and walking along the talk-range edge does not re-greet.
 const HEARING_RADIUS: i16 = 6;
+
+/// Chebyshev radius of an ambient encounter; `char_can_see` sees no farther (distance² > 1000).
+const SIGHT_RADIUS: i16 = 32;
 
 /// Reports whether `listener` is still close enough to hear `speaker`.
 ///
@@ -46,7 +50,7 @@ pub(crate) enum Gate {
 }
 
 /// An authored beat, independent of the number of chat messages required to show it.
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Line {
     pub text: String,
@@ -54,6 +58,28 @@ pub(crate) struct Line {
     pub wait_for: Option<Gate>,
     pub reminder: Option<String>,
     pub reminder_seconds: Option<u32>,
+}
+
+/// Rejects empty text and any brace that is not one of the allowed placeholders.
+///
+/// # Arguments
+/// * `text` - Authored text.
+/// * `placeholders` - Allowed names without braces.
+///
+/// # Returns
+/// * An error describing the problem.
+pub(crate) fn check_text(text: &str, placeholders: &[&str]) -> Result<(), String> {
+    if text.trim().is_empty() {
+        return Err("empty dialogue".into());
+    }
+    let mut literal = text.to_owned();
+    for name in placeholders {
+        literal = literal.replace(&format!("{{{name}}}"), "");
+    }
+    if literal.contains(['{', '}']) {
+        return Err(format!("unknown or malformed placeholder in {text:?}"));
+    }
+    Ok(())
 }
 
 impl Line {
@@ -77,16 +103,7 @@ impl Line {
             return Err("reminder_seconds requires reminder text".into());
         }
         for text in std::iter::once(&self.text).chain(&self.reminder) {
-            if text.trim().is_empty() {
-                return Err("empty dialogue".into());
-            }
-            let mut literal = text.clone();
-            for name in placeholders {
-                literal = literal.replace(&format!("{{{name}}}"), "");
-            }
-            if literal.contains(['{', '}']) {
-                return Err(format!("unknown or malformed placeholder in {text:?}"));
-            }
+            check_text(text, placeholders)?;
         }
         Ok(())
     }
@@ -162,7 +179,7 @@ pub(crate) fn tell(gs: &mut GameState, npc: usize, player: usize, message: &str)
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Script {
     quest: Option<u8>,
@@ -184,11 +201,51 @@ struct Script {
     /// Dual trainer's `completion` when teaching the alternate skill (Immunity, Surround Hit).
     #[serde(default)]
     alternate_completion: Vec<Line>,
+    /// Greeting from `npc_speech.yaml`: heard at sight range, kept while the NPC could see.
+    #[serde(skip)]
+    ambient: bool,
 }
 
 type Scripts = HashMap<u16, Script>;
-static SCRIPTS: LazyLock<Result<Scripts, String>> =
-    LazyLock::new(|| parse(core::quests::QUEST_DIALOGUE_YAML));
+static SCRIPTS: LazyLock<Result<Scripts, String>> = LazyLock::new(|| {
+    let mut scripts = parse(core::quests::QUEST_DIALOGUE_YAML)
+        .map_err(|e| format!("core/src/quests/dialogue.yaml: {e}"))?;
+    add_ambient_greetings(&mut scripts, crate::npc_speech::catalog()?)?;
+    Ok(scripts)
+});
+
+/// Add `npc_speech.yaml` greetings as ambient untracked scripts.
+///
+/// # Arguments
+/// * `scripts` - Validated quest dialogue.
+/// * `speech` - Validated ambient speech.
+///
+/// # Returns
+/// * An error if a speaker greets in both files.
+fn add_ambient_greetings(
+    scripts: &mut Scripts,
+    speech: &crate::npc_speech::Catalog,
+) -> Result<(), String> {
+    for (npc, entry) in speech.speakers() {
+        if entry.introduction.is_empty() {
+            continue;
+        }
+        if scripts.contains_key(&npc) {
+            return Err(format!(
+                "NPC {npc} greets in both dialogue.yaml and npc_speech.yaml"
+            ));
+        }
+        let script = Script {
+            npc: Some(npc),
+            introduction: entry.introduction.clone(),
+            reminder: entry.reminder.clone(),
+            ambient: true,
+            ..Script::default()
+        };
+        scripts.insert(npc, script);
+    }
+    Ok(())
+}
 
 /// Resolve stable quest IDs to speakers once, rejecting missing or ambiguous bindings.
 ///
@@ -284,15 +341,12 @@ fn parse(source: &str) -> Result<Scripts, String> {
     Ok(scripts)
 }
 
-/// Force validation before opening the game world.
+/// Force validation of both dialogue files before opening the game world.
 ///
 /// # Returns
 /// * A file-qualified error on invalid dialogue.
 pub(crate) fn validate() -> Result<(), String> {
-    SCRIPTS
-        .as_ref()
-        .map(|_| ())
-        .map_err(|e| format!("core/src/quests/dialogue.yaml: {e}"))
+    SCRIPTS.as_ref().map(|_| ()).map_err(Clone::clone)
 }
 
 /// Check that every template the dialogue and quest catalog rely on exists in the loaded world.
@@ -364,18 +418,37 @@ pub(crate) fn validate_world(
     }
 }
 
+/// How far away a scripted NPC notices a player for a sight greeting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reach {
+    /// Quest dialogue: within [`TALK_RANGE`].
+    Talk,
+    /// Ambient greeting: wherever the NPC can see the player.
+    Sight,
+}
+
 /// Check whether an NPC uses per-player rather than template greeting suppression.
 ///
 /// # Arguments
 /// * `npc` - Speaker template.
 ///
 /// # Returns
-/// * Whether a validated script exists.
-pub(crate) fn scripted(npc: u16) -> bool {
+/// * The sight-greeting reach of its validated script, or `None` without one.
+///
+/// # Panics
+/// * Panics if dialogue failed validation, which stops the server at startup.
+pub(crate) fn scripted(npc: u16) -> Option<Reach> {
     SCRIPTS
         .as_ref()
         .expect("validated dialogue")
-        .contains_key(&npc)
+        .get(&npc)
+        .map(|script| {
+            if script.ambient {
+                Reach::Sight
+            } else {
+                Reach::Talk
+            }
+        })
 }
 
 /// Resolve class variants once for both speech and the actual reward.
@@ -514,9 +587,38 @@ pub(crate) struct Conversation {
     skill: usize,
     /// Turn-in reward granted right after the final line is told.
     reward: Option<Reward>,
+    /// Ambient greeting, kept while the NPC could still see the listener.
+    ambient: bool,
 }
 
 impl Conversation {
+    /// Reports whether the listener is still part of this encounter.
+    ///
+    /// Quest dialogue lasts while the listener can hear. An ambient greeting starts
+    /// wherever the NPC sees the player, so it lasts while the listener stays within
+    /// sight distance on the speaker's side of a building wall; otherwise it would
+    /// end on the next tick and the NPC would greet again on every sight.
+    ///
+    /// # Arguments
+    /// * `gs` - World with the map's indoor flags.
+    /// * `speaker` - NPC delivering the conversation.
+    /// * `listener` - Player receiving it.
+    ///
+    /// # Returns
+    /// * Whether to keep the conversation.
+    fn in_range(&self, gs: &GameState, speaker: &Character, listener: &Character) -> bool {
+        if !self.ambient {
+            return within_hearing(speaker, listener);
+        }
+        let indoors = |ch: &Character| {
+            gs.map
+                .get(ch.x as usize + ch.y as usize * SERVER_MAPX as usize)
+                .is_some_and(|tile| tile.flags & u64::from(MF_INDOORS) != 0)
+        };
+        (speaker.x - listener.x).abs() <= SIGHT_RADIUS
+            && (speaker.y - listener.y).abs() <= SIGHT_RADIUS
+            && indoors(speaker) == indoors(listener)
+    }
     /// Deliver at most one beat, allowing a satisfied action to bypass the reminder timer.
     ///
     /// # Arguments
@@ -711,6 +813,7 @@ pub(crate) fn interact(gs: &mut GameState, npc: usize, player: usize, event: Eve
         due: gs.globals.ticker,
         skill,
         reward: None,
+        ambient: script.ambient,
     };
     if let Some(replaced) = gs.conversations.remove(&key) {
         close(gs, player, replaced);
@@ -733,7 +836,7 @@ pub(crate) fn look(gs: &mut GameState, npc: usize, player: usize) {
     let key = (player, npc);
     if let Some(mut conversation) = gs.conversations.remove(&key) {
         if conversation.speaker == gs.characters[npc].temp
-            && helpers::get_distance(gs, npc, player) < TALK_RANGE
+            && (conversation.ambient || helpers::get_distance(gs, npc, player) < TALK_RANGE)
         {
             conversation.advance(gs, npc, player, true);
             gs.conversations.insert(key, conversation);
@@ -760,7 +863,7 @@ pub(crate) fn tick(gs: &mut GameState) {
             || listener.used != USE_ACTIVE
             || !listener.is_player()
             || (speaker.flags | listener.flags) & CharacterFlags::Body.bits() != 0
-            || !within_hearing(speaker, listener)
+            || !conversation.in_range(gs, speaker, listener)
         {
             if let Some(reward) = conversation.reward.take() {
                 grant(gs, player, reward);
@@ -903,6 +1006,46 @@ mod tests {
     }
 
     #[test]
+    fn ambient_greeting_reaches_sight_range_and_lasts_while_the_npc_could_see() {
+        with_test_gs(|gs| {
+            let (player, nr) = add_test_player(gs);
+            attach_test_socket(gs, nr);
+            for (npc, temp, y) in [(2, 322, 400), (3, 50, 401)] {
+                // Bank manager (ambient) and Inga (quest giver), ten tiles away.
+                gs.characters[npc].used = USE_ACTIVE;
+                gs.characters[npc].temp = temp;
+                gs.characters[npc].data[37] = 1;
+                gs.characters[npc].flags |= CharacterFlags::Infrared.bits();
+                (gs.characters[npc].x, gs.characters[npc].y) = (400, y);
+            }
+            (gs.characters[player].x, gs.characters[player].y) = (410, 400);
+
+            crate::driver::npc_see(gs, 3, player);
+            assert!(gs.conversations.is_empty());
+            crate::driver::npc_see(gs, 2, player);
+            assert!(logged_text(gs, nr).contains("First Bank of Aston"));
+
+            gs.players[nr].tptr = 0;
+            look(gs, 2, player);
+            tick(gs);
+            crate::driver::npc_see(gs, 2, player);
+            assert!(logged_text(gs, nr).is_empty());
+
+            let tile = 410 + 400 * SERVER_MAPX as usize;
+            gs.map[tile].flags |= u64::from(MF_INDOORS);
+            tick(gs);
+            assert!(!gs.conversations.contains_key(&(player, 2)));
+            gs.map[tile].flags &= !u64::from(MF_INDOORS);
+            crate::driver::npc_see(gs, 2, player);
+            assert!(logged_text(gs, nr).contains("First Bank of Aston"));
+
+            gs.characters[player].x = 400 + SIGHT_RADIUS + 1;
+            tick(gs);
+            assert!(!gs.conversations.contains_key(&(player, 2)));
+        });
+    }
+
+    #[test]
     fn sight_turn_in_says_ready_before_the_completion() {
         with_test_gs(|gs| {
             let (player, _) = add_test_player(gs);
@@ -1035,6 +1178,7 @@ mod tests {
                     due: gs.globals.ticker,
                     skill: 0,
                     reward: None,
+                    ambient: false,
                 },
             );
             tick(gs);
