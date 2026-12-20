@@ -244,12 +244,9 @@ pub fn item_damage_citem(gs: &mut GameState, cn: usize, damage: i32) {
                 );
             }
             5 => {
-                {
-                    gs.characters[cn].citem = 0;
-                };
-                {
-                    gs.items[citem_idx].used = USE_EMPTY;
-                };
+                gs.characters[cn].citem = 0;
+                gs.items[citem_idx].used = USE_EMPTY;
+
                 gs.do_character_log(
                     cn,
                     core::types::FontColor::Red,
