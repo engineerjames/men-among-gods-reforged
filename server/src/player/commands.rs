@@ -718,7 +718,7 @@ pub fn plr_cmd_inv(gs: &mut GameState, nr: usize) {
             && tmp < gs.items.len()
             && gs.items[tmp].used == core::constants::USE_ACTIVE
         {
-            i32::from(gs.items[tmp].temp) == core::constants::IT_LAGSCROLL
+            gs.items[tmp].temp as usize == core::constants::IT_LAGSCROLL
         } else {
             false
         };

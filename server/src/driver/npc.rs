@@ -1950,313 +1950,291 @@ pub fn npc_driver_high(gs: &mut GameState, cn: usize) -> bool {
     }
 
     // self destruct
-    {
-        let mut do_die = false;
-        let d64 = gs.characters[cn].data[64];
-        if d64 != 0 {
-            if d64 < (TICKS * 60 * 15) {
-                gs.characters[cn].data[64] = d64 + ticker;
-            }
-            if gs.characters[cn].data[64] < ticker {
-                // NPC should self-destruct
-                do_die = true;
-            }
+    let mut do_die = false;
+    let d64 = gs.characters[cn].data[64];
+    if d64 != 0 {
+        if d64 < (TICKS * 60 * 15) {
+            gs.characters[cn].data[64] = d64 + ticker;
         }
-        if do_die {
-            gs.do_sayx(cn, "Free!");
-            God::destroy_items(gs, cn);
-            player::map::plr_map_remove(gs, cn);
-            gs.characters[cn].used = USE_EMPTY;
-            npc_remove_enemy(gs, cn, 0);
-            return true;
+        if gs.characters[cn].data[64] < ticker {
+            // NPC should self-destruct
+            do_die = true;
         }
+    }
+    if do_die {
+        gs.do_sayx(cn, "Free!");
+        God::destroy_items(gs, cn);
+        player::map::plr_map_remove(gs, cn);
+        gs.characters[cn].used = USE_EMPTY;
+        npc_remove_enemy(gs, cn, 0);
+        return true;
     }
 
     // Count down master-no-see timer for player ghost companions
-    {
-        let temp = gs.characters[cn].temp;
-        let data64 = gs.characters[cn].data[64];
-        let is_body = gs.characters[cn].flags & CharacterFlags::Body.bits() != 0;
-        if temp == CT_COMPANION as u16 && data64 == 0 && !is_body {
-            let co = gs.characters[cn].data[CHD_MASTER];
-            let master_ok = {
-                let co_usize = co as usize;
-                if co_usize >= gs.characters.len() {
-                    false
-                } else {
-                    // Kindred Spirit lets a master keep two companions at once,
-                    // tracked in separate slots; either one is a valid link.
-                    gs.characters[co_usize].used != USE_EMPTY
-                        && (gs.characters[co_usize].data[CHD_COMPANION] == cn as i32
-                            || gs.characters[co_usize].data[CHD_COMPANION2] == cn as i32)
-                }
-            };
-            if !master_ok {
-                log::warn!("{} killed for bad master({})", cn, co);
-                die_companion(gs, cn);
-                return true;
+    let temp = gs.characters[cn].temp;
+    let data64 = gs.characters[cn].data[64];
+    let is_body = gs.characters[cn].flags & CharacterFlags::Body.bits() != 0;
+    if temp == CT_COMPANION as u16 && data64 == 0 && !is_body {
+        let co = gs.characters[cn].data[CHD_MASTER];
+        let master_ok = {
+            let co_usize = co as usize;
+            if co_usize >= gs.characters.len() {
+                false
+            } else {
+                // Kindred Spirit lets a master keep two companions at once,
+                // tracked in separate slots; either one is a valid link.
+                gs.characters[co_usize].used != USE_EMPTY
+                    && (gs.characters[co_usize].data[CHD_COMPANION] == cn as i32
+                        || gs.characters[co_usize].data[CHD_COMPANION2] == cn as i32)
             }
+        };
+        if !master_ok {
+            log::warn!("{} killed for bad master({})", cn, co);
+            die_companion(gs, cn);
+            return true;
+        }
 
-            let should_self_destruct = gs.globals.ticker > gs.characters[cn].data[98];
-            if should_self_destruct {
-                let co = gs.characters[cn].data[CHD_MASTER] as usize;
-                if co < gs.characters.len() {
-                    gs.characters[co].luck -= 1;
-                }
-                log::info!("{} Self-destructed because of neglect by master", cn);
-                die_companion(gs, cn);
-                return true;
+        let should_self_destruct = gs.globals.ticker > gs.characters[cn].data[98];
+        if should_self_destruct {
+            let co = gs.characters[cn].data[CHD_MASTER] as usize;
+            if co < gs.characters.len() {
+                gs.characters[co].luck -= 1;
             }
+            log::info!("{} Self-destructed because of neglect by master", cn);
+            die_companion(gs, cn);
+            return true;
         }
     }
 
     // Count down riddle timeout for riddle givers
+    let area_of_knowledge = gs.characters[cn].data[72];
+    if (core::constants::RIDDLE_MIN_AREA..=core::constants::RIDDLE_MAX_AREA)
+        .contains(&area_of_knowledge)
     {
-        let area_of_knowledge = gs.characters[cn].data[72];
-        if (core::constants::RIDDLE_MIN_AREA..=core::constants::RIDDLE_MAX_AREA)
-            .contains(&area_of_knowledge)
-        {
-            crate::lab9::lab9_tick_riddle_timeout(gs, cn);
-        }
+        crate::lab9::lab9_tick_riddle_timeout(gs, cn);
     }
 
     // heal us if we're hurt
-    {
-        let a_hp = gs.characters[cn].a_hp;
-        let hp5 = gs.characters[cn].hp[5];
-        if a_hp < i32::from(hp5) * 600 && npc_try_spell(gs, cn, cn, skills::SK_HEAL) {
-            return true;
-        }
+
+    let a_hp = gs.characters[cn].a_hp;
+    let hp5 = gs.characters[cn].hp[5];
+    if a_hp < i32::from(hp5) * 600 && npc_try_spell(gs, cn, cn, skills::SK_HEAL) {
+        return true;
     }
 
     // donate/destroy citem if that's our job
-    {
-        let citem = gs.characters[cn].citem as usize;
-        let donate_dest = gs.characters[cn].data[47];
-        if citem != 0 && donate_dest != 0 {
-            let it = &gs.items[citem];
-            let take_action = it.damage_state != 0
-                || (it.flags & ItemFlags::IF_SHOPDESTROY.bits() != 0)
-                || (it.flags & ItemFlags::IF_DONATE.bits() == 0);
-            if take_action {
-                gs.items[citem].used = USE_EMPTY;
-                gs.characters[cn].citem = 0;
-            } else {
-                // reset ages/damage
-                gs.items[citem].current_age[0] = 0;
-                gs.items[citem].current_age[1] = 0;
-                gs.items[citem].current_damage = 0;
-                God::donate_item(gs, citem, donate_dest);
-                gs.characters[cn].citem = 0;
-            }
+    let citem = gs.characters[cn].citem as usize;
+    let donate_dest = gs.characters[cn].data[47];
+    if citem != 0 && donate_dest != 0 {
+        let it = &gs.items[citem];
+        let take_action = it.damage_state != 0
+            || (it.flags & ItemFlags::IF_SHOPDESTROY.bits() != 0)
+            || (it.flags & ItemFlags::IF_DONATE.bits() == 0);
+        if take_action {
+            gs.items[citem].used = USE_EMPTY;
+            gs.characters[cn].citem = 0;
+        } else {
+            // reset ages/damage
+            gs.items[citem].current_age[0] = 0;
+            gs.items[citem].current_age[1] = 0;
+            gs.items[citem].current_damage = 0;
+            God::donate_item(gs, citem, donate_dest);
+            gs.characters[cn].citem = 0;
         }
     }
 
     // donate item[39]
-    {
-        let it39 = gs.characters[cn].item[39] as usize;
-        let donate_dest = gs.characters[cn].data[47];
-        if it39 != 0 && donate_dest != 0 {
-            let it = &gs.items[it39];
-            let take_action = it.damage_state != 0
-                || (it.flags & ItemFlags::IF_SHOPDESTROY.bits() != 0)
-                || (it.flags & ItemFlags::IF_DONATE.bits() == 0);
-            if take_action {
-                gs.items[it39].used = USE_EMPTY;
-                gs.characters[cn].citem = 0;
-            } else {
-                gs.items[it39].current_age[0] = 0;
-                gs.items[it39].current_age[1] = 0;
-                gs.items[it39].current_damage = 0;
-                God::donate_item(gs, it39, donate_dest);
-                gs.characters[cn].item[39] = 0;
-            }
+    let it39 = gs.characters[cn].item[39] as usize;
+    let donate_dest = gs.characters[cn].data[47];
+    if it39 != 0 && donate_dest != 0 {
+        let it = &gs.items[it39];
+        let take_action = it.damage_state != 0
+            || (it.flags & ItemFlags::IF_SHOPDESTROY.bits() != 0)
+            || (it.flags & ItemFlags::IF_DONATE.bits() == 0);
+        if take_action {
+            gs.items[it39].used = USE_EMPTY;
+            gs.characters[cn].citem = 0;
+        } else {
+            gs.items[it39].current_age[0] = 0;
+            gs.items[it39].current_age[1] = 0;
+            gs.items[it39].current_damage = 0;
+            God::donate_item(gs, it39, donate_dest);
+            gs.characters[cn].item[39] = 0;
         }
     }
 
     // generic spell management
-    {
-        let a_mana = gs.characters[cn].a_mana;
-        let med_skill = gs.characters[cn].skill[skills::SK_MEDIT][0];
-        if a_mana > i32::from(gs.characters[cn].mana[5]) * 850 && med_skill != 0 {
-            if a_mana > 75000 && npc_try_spell(gs, cn, cn, skills::SK_BLESS) {
-                return true;
-            }
-            if npc_try_spell(gs, cn, cn, skills::SK_PROTECT) {
-                return true;
-            }
-            if npc_try_spell(gs, cn, cn, skills::SK_MSHIELD) {
-                return true;
-            }
-            if npc_try_spell(gs, cn, cn, skills::SK_ENHANCE) {
-                return true;
-            }
-            if npc_try_spell(gs, cn, cn, skills::SK_BLESS) {
-                return true;
-            }
+    let a_mana = gs.characters[cn].a_mana;
+    let med_skill = gs.characters[cn].skill[skills::SK_MEDIT][0];
+    if a_mana > i32::from(gs.characters[cn].mana[5]) * 850 && med_skill != 0 {
+        if a_mana > 75000 && npc_try_spell(gs, cn, cn, skills::SK_BLESS) {
+            return true;
+        }
+        if npc_try_spell(gs, cn, cn, skills::SK_PROTECT) {
+            return true;
+        }
+        if npc_try_spell(gs, cn, cn, skills::SK_MSHIELD) {
+            return true;
+        }
+        if npc_try_spell(gs, cn, cn, skills::SK_ENHANCE) {
+            return true;
+        }
+        if npc_try_spell(gs, cn, cn, skills::SK_BLESS) {
+            return true;
         }
     }
 
     // generic endurance management (mode switching)
-    {
-        let data58 = gs.characters[cn].data[58];
-        let a_end = gs.characters[cn].a_end;
-        if data58 > 1 && a_end > 10000 {
-            if gs.characters[cn].mode != 2 {
-                gs.characters[cn].mode = 2;
-                gs.do_update_char(cn);
-            }
-        } else if data58 == 1 && a_end > 10000 {
-            if gs.characters[cn].mode != 1 {
-                gs.characters[cn].mode = 1;
-                gs.do_update_char(cn);
-            }
-        } else {
-            if gs.characters[cn].mode != 0 {
-                gs.characters[cn].mode = 0;
-                gs.do_update_char(cn);
-            }
+    let data58 = gs.characters[cn].data[58];
+    let a_end = gs.characters[cn].a_end;
+    if data58 > 1 && a_end > 10000 {
+        if gs.characters[cn].mode != 2 {
+            gs.characters[cn].mode = 2;
+            gs.do_update_char(cn);
+        }
+    } else if data58 == 1 && a_end > 10000 {
+        if gs.characters[cn].mode != 1 {
+            gs.characters[cn].mode = 1;
+            gs.do_update_char(cn);
+        }
+    } else {
+        if gs.characters[cn].mode != 0 {
+            gs.characters[cn].mode = 0;
+            gs.do_update_char(cn);
         }
     }
 
     // create light
-    {
-        let data62 = gs.characters[cn].data[62];
-        let _data58 = gs.characters[cn].data[58];
-        if data62 > _data58 {
-            let cx = gs.characters[cn].x as usize;
-            let cy = gs.characters[cn].y as usize;
-            let light = gs.check_dlight(cx, cy);
-            let idx = cx + cy * SERVER_MAPX as usize;
-            let map_light = gs.map[idx].light;
-            if light < 20 && map_light < 20 && npc_try_spell(gs, cn, cn, skills::SK_LIGHT) {
-                return true;
-            }
+    let data62 = gs.characters[cn].data[62];
+    let _data58 = gs.characters[cn].data[58];
+    if data62 > _data58 {
+        let cx = gs.characters[cn].x as usize;
+        let cy = gs.characters[cn].y as usize;
+        let light = gs.check_dlight(cx, cy);
+        let idx = cx + cy * SERVER_MAPX as usize;
+        let map_light = gs.map[idx].light;
+        if light < 20 && map_light < 20 && npc_try_spell(gs, cn, cn, skills::SK_LIGHT) {
+            return true;
         }
     }
 
     // make sure protected character survives
-    {
-        let co = gs.characters[cn].data[63] as usize;
-        if co != 0 {
-            let a_hp = gs.characters[co].a_hp;
-            let hp5 = gs.characters[co].hp[5];
-            if a_hp < i32::from(hp5) * 600 && npc_try_spell(gs, cn, co, skills::SK_HEAL) {
-                return true;
-            }
+
+    let co = gs.characters[cn].data[63] as usize;
+    if co != 0 {
+        let a_hp = gs.characters[co].a_hp;
+        let hp5 = gs.characters[co].hp[5];
+        if a_hp < i32::from(hp5) * 600 && npc_try_spell(gs, cn, co, skills::SK_HEAL) {
+            return true;
         }
     }
 
     // help friend
-    {
-        let co = gs.characters[cn].data[65] as usize;
-        if co != 0 {
-            let cc = gs.characters[co].attack_cn as usize;
+    let co = gs.characters[cn].data[65] as usize;
+    if co != 0 {
+        let cc = gs.characters[co].attack_cn as usize;
 
-            if gs.characters[cn].a_mana
-                > (get_spellcost(&gs.characters[cn], skills::SK_BLESS) * 2
-                    + get_spellcost(&gs.characters[cn], skills::SK_PROTECT)
-                    + get_spellcost(&gs.characters[cn], skills::SK_ENHANCE))
-                && npc_try_spell(gs, cn, cn, skills::SK_BLESS)
-            {
-                return true;
-            }
-
-            if gs.characters[co].a_hp < i32::from(gs.characters[co].hp[5]) * 600
-                && npc_try_spell(gs, cn, co, skills::SK_HEAL)
-            {
-                return true;
-            }
-
-            if !npc_can_spell(&gs.characters[co], &gs.characters[cn], skills::SK_PROTECT)
-                && npc_try_spell(gs, cn, co, skills::SK_PROTECT)
-            {
-                return true;
-            }
-            if !npc_can_spell(&gs.characters[co], &gs.characters[cn], skills::SK_ENHANCE)
-                && npc_try_spell(gs, cn, co, skills::SK_ENHANCE)
-            {
-                return true;
-            }
-            if !npc_can_spell(&gs.characters[co], &gs.characters[cn], skills::SK_BLESS)
-                && npc_try_spell(gs, cn, co, skills::SK_BLESS)
-            {
-                return true;
-            }
-
-            if cc != 0
-                && gs.characters[co].a_hp < i32::from(gs.characters[co].hp[5]) * 650
-                && npc_is_enemy(&gs.characters[cn], &gs.characters[cc], cc)
-                && npc_try_spell(gs, cn, cc, skills::SK_BLAST)
-            {
-                return true;
-            }
-            gs.characters[cn].data[65] = 0;
+        if gs.characters[cn].a_mana
+            > (get_spellcost(&gs.characters[cn], skills::SK_BLESS) * 2
+                + get_spellcost(&gs.characters[cn], skills::SK_PROTECT)
+                + get_spellcost(&gs.characters[cn], skills::SK_ENHANCE))
+            && npc_try_spell(gs, cn, cn, skills::SK_BLESS)
+        {
+            return true;
         }
+
+        if gs.characters[co].a_hp < i32::from(gs.characters[co].hp[5]) * 600
+            && npc_try_spell(gs, cn, co, skills::SK_HEAL)
+        {
+            return true;
+        }
+
+        if !npc_can_spell(&gs.characters[co], &gs.characters[cn], skills::SK_PROTECT)
+            && npc_try_spell(gs, cn, co, skills::SK_PROTECT)
+        {
+            return true;
+        }
+        if !npc_can_spell(&gs.characters[co], &gs.characters[cn], skills::SK_ENHANCE)
+            && npc_try_spell(gs, cn, co, skills::SK_ENHANCE)
+        {
+            return true;
+        }
+        if !npc_can_spell(&gs.characters[co], &gs.characters[cn], skills::SK_BLESS)
+            && npc_try_spell(gs, cn, co, skills::SK_BLESS)
+        {
+            return true;
+        }
+
+        if cc != 0
+            && gs.characters[co].a_hp < i32::from(gs.characters[co].hp[5]) * 650
+            && npc_is_enemy(&gs.characters[cn], &gs.characters[cc], cc)
+            && npc_try_spell(gs, cn, cc, skills::SK_BLAST)
+        {
+            return true;
+        }
+        gs.characters[cn].data[65] = 0;
     }
 
     // generic fight-magic management
-    {
-        let co = gs.characters[cn].attack_cn as usize;
-        let in_fight = co != 0 || gs.characters[cn].data[78] != 0;
-        if in_fight {
-            if npc_quaff_potion(gs, cn, 833, 254) {
-                return true;
-            }
-            if npc_quaff_potion(gs, cn, 267, 254) {
-                return true;
-            }
+    let co = gs.characters[cn].attack_cn as usize;
+    let in_fight = co != 0 || gs.characters[cn].data[78] != 0;
+    if in_fight {
+        if npc_quaff_potion(gs, cn, 833, 254) {
+            return true;
+        }
+        if npc_quaff_potion(gs, cn, 267, 254) {
+            return true;
+        }
 
-            if co != 0
-                && (gs.characters[cn].a_hp < i32::from(gs.characters[cn].hp[5]) * 600
-                    || helpers::random_mod_i32(10) == 0)
-                && npc_try_spell(gs, cn, co, skills::SK_BLAST)
-            {
-                return true;
-            }
+        if co != 0
+            && (gs.characters[cn].a_hp < i32::from(gs.characters[cn].hp[5]) * 600
+                || helpers::random_mod_i32(10) == 0)
+            && npc_try_spell(gs, cn, co, skills::SK_BLAST)
+        {
+            return true;
+        }
 
-            if co != 0
-                && gs.globals.ticker > gs.characters[cn].data[75]
-                && npc_try_spell(gs, cn, co, skills::SK_STUN)
-            {
-                gs.characters[cn].data[75] = gs.globals.ticker
-                    + i32::from(gs.characters[cn].skill[skills::SK_STUN][5])
-                    + TICKS * 8;
-                return true;
-            }
+        if co != 0
+            && gs.globals.ticker > gs.characters[cn].data[75]
+            && npc_try_spell(gs, cn, co, skills::SK_STUN)
+        {
+            gs.characters[cn].data[75] = gs.globals.ticker
+                + i32::from(gs.characters[cn].skill[skills::SK_STUN][5])
+                + TICKS * 8;
+            return true;
+        }
 
-            if gs.characters[cn].a_mana > 75000 && npc_try_spell(gs, cn, cn, skills::SK_BLESS) {
-                return true;
-            }
-            if npc_try_spell(gs, cn, cn, skills::SK_PROTECT) {
-                return true;
-            }
-            if npc_try_spell(gs, cn, cn, skills::SK_MSHIELD) {
-                return true;
-            }
-            if npc_try_spell(gs, cn, cn, skills::SK_ENHANCE) {
-                return true;
-            }
-            if npc_try_spell(gs, cn, cn, skills::SK_BLESS) {
-                return true;
-            }
-            if co != 0 && npc_try_spell(gs, cn, co, skills::SK_CURSE) {
-                return true;
-            }
-            if co != 0
-                && gs.globals.ticker > gs.characters[cn].data[74] + (TICKS * 10)
-                && npc_try_spell(gs, cn, co, skills::SK_GHOST)
-            {
-                gs.characters[cn].data[74] = gs.globals.ticker;
-                return true;
-            }
+        if gs.characters[cn].a_mana > 75000 && npc_try_spell(gs, cn, cn, skills::SK_BLESS) {
+            return true;
+        }
+        if npc_try_spell(gs, cn, cn, skills::SK_PROTECT) {
+            return true;
+        }
+        if npc_try_spell(gs, cn, cn, skills::SK_MSHIELD) {
+            return true;
+        }
+        if npc_try_spell(gs, cn, cn, skills::SK_ENHANCE) {
+            return true;
+        }
+        if npc_try_spell(gs, cn, cn, skills::SK_BLESS) {
+            return true;
+        }
+        if co != 0 && npc_try_spell(gs, cn, co, skills::SK_CURSE) {
+            return true;
+        }
+        if co != 0
+            && gs.globals.ticker > gs.characters[cn].data[74] + (TICKS * 10)
+            && npc_try_spell(gs, cn, co, skills::SK_GHOST)
+        {
+            gs.characters[cn].data[74] = gs.globals.ticker;
+            return true;
+        }
 
-            if co != 0
-                && gs.characters[co].armor + 5 > gs.characters[cn].weapon
-                && npc_try_spell(gs, cn, co, skills::SK_BLAST)
-            {
-                return true;
-            }
+        if co != 0
+            && gs.characters[co].armor + 5 > gs.characters[cn].weapon
+            && npc_try_spell(gs, cn, co, skills::SK_BLAST)
+        {
+            return true;
         }
     }
 
@@ -2274,18 +2252,16 @@ pub fn npc_driver_high(gs: &mut GameState, cn: usize) -> bool {
     }
 
     // are we on protect and want to follow our master?
-    {
-        let co = gs.characters[cn].data[69] as usize;
-        if gs.characters[cn].attack_cn == 0 && co != 0 && driver::follow_driver(gs, cn, co) {
-            let (cn_x, cn_y, co_y) = (
-                gs.characters[cn].x,
-                gs.characters[cn].y,
-                gs.characters[co].y,
-            );
-            let dist = (cn_x - co_y).abs() + (cn_y - co_y).abs();
-            gs.characters[cn].data[58] = if dist > 6 { 2 } else { 1 };
-            return true;
-        }
+    let co = gs.characters[cn].data[69] as usize;
+    if gs.characters[cn].attack_cn == 0 && co != 0 && driver::follow_driver(gs, cn, co) {
+        let (cn_x, cn_y, co_y) = (
+            gs.characters[cn].x,
+            gs.characters[cn].y,
+            gs.characters[co].y,
+        );
+        let dist = (cn_x - co_y).abs() + (cn_y - co_y).abs();
+        gs.characters[cn].data[58] = if dist > 6 { 2 } else { 1 };
+        return true;
     }
 
     // don't scan if we don't use the information
@@ -3057,14 +3033,70 @@ pub fn shiva_activate_candle(gs: &mut GameState, cn: usize, in_idx: usize) -> bo
 ///
 /// * `true` when `is_unique_item` reports that it handled the legacy action, otherwise `false`.
 pub fn is_unique_item(it: &core::types::Item) -> bool {
-    const UNIQUE_TEMPS: [u16; 60] = [
-        280, 281, 282, 283, 284, 285, 286, 287, 288, 289, 290, 291, 292, 525, 526, 527, 528, 529,
-        530, 531, 532, 533, 534, 535, 536, 537, 538, 539, 540, 541, 542, 543, 544, 545, 546, 547,
-        548, 549, 550, 551, 552, 553, 554, 555, 556, 572, 573, 574, 575, 576, 577, 578, 579, 580,
-        581, 582, 583, 584, 585, 586,
+    const UNIQUE_TEMPS: [usize; 60] = [
+        IT_SKUA_BRONZE_DAGGER,
+        IT_SKUA_STEEL_DAGGER,
+        IT_SKUA_GOLD_DAGGER,
+        IT_SKUA_CRYSTAL_DAGGER,
+        IT_SKUA_BRONZE_SWORD,
+        IT_SKUA_STEEL_SWORD,
+        IT_SKUA_GOLD_SWORD,
+        IT_SKUA_CRYSTAL_SWORD,
+        IT_SKUA_BRONZE_TWO_HANDED,
+        IT_SKUA_STEEL_TWO_HANDED,
+        IT_SKUA_GOLD_TWO_HANDED,
+        IT_SKUA_CRYSTAL_TWO_HANDED,
+        IT_SKUA_TITANIUM_TWO_HANDED,
+        IT_SKUA_TITANIUM_DAGGER,
+        IT_SKUA_TITANIUM_SWORD,
+        IT_KWAI_BRONZE_DAGGER,
+        IT_KWAI_STEEL_DAGGER,
+        IT_KWAI_GOLD_DAGGER,
+        IT_KWAI_CRYSTAL_DAGGER,
+        IT_KWAI_TITANIUM_DAGGER,
+        IT_KWAI_BRONZE_SWORD,
+        IT_KWAI_STEEL_SWORD,
+        IT_KWAI_GOLD_SWORD,
+        IT_KWAI_CRYSTAL_SWORD,
+        IT_KWAI_TITANIUM_SWORD,
+        IT_KWAI_BRONZE_TWO_HANDED,
+        IT_KWAI_STEEL_TWO_HANDED,
+        IT_KWAI_GOLD_TWO_HANDED,
+        IT_KWAI_CRYSTAL_TWO_HANDED,
+        IT_KWAI_TITANIUM_TWO_HANDED,
+        IT_GORN_BRONZE_DAGGER,
+        IT_GORN_STEEL_DAGGER,
+        IT_GORN_GOLD_DAGGER,
+        IT_GORN_CRYSTAL_DAGGER,
+        IT_GORN_TITANIUM_DAGGER,
+        IT_GORN_BRONZE_SWORD,
+        IT_GORN_STEEL_SWORD,
+        IT_GORN_GOLD_SWORD,
+        IT_GORN_CRYSTAL_SWORD,
+        IT_GORN_TITANIUM_SWORD,
+        IT_GORN_BRONZE_TWO_HANDED,
+        IT_GORN_STEEL_TWO_HANDED,
+        IT_GORN_GOLD_TWO_HANDED,
+        IT_GORN_CRYSTAL_TWO_HANDED,
+        IT_GORN_TITANIUM_TWO_HANDED,
+        IT_PURPLE_ONE_BRONZE_DAGGER,
+        IT_PURPLE_ONE_STEEL_DAGGER,
+        IT_PURPLE_ONE_GOLD_DAGGER,
+        IT_PURPLE_ONE_CRYSTAL_DAGGER,
+        IT_PURPLE_ONE_TITANIUM_DAGGER,
+        IT_PURPLE_ONE_BRONZE_SWORD,
+        IT_PURPLE_ONE_STEEL_SWORD,
+        IT_PURPLE_ONE_GOLD_SWORD,
+        IT_PURPLE_ONE_CRYSTAL_SWORD,
+        IT_PURPLE_ONE_TITANIUM_SWORD,
+        IT_PURPLE_ONE_BRONZE_TWO_HANDED,
+        IT_PURPLE_ONE_STEEL_TWO_HANDED,
+        IT_PURPLE_ONE_GOLD_TWO_HANDED,
+        IT_PURPLE_ONE_CRYSTAL_TWO_HANDED,
+        IT_PURPLE_ONE_TITANIUM_TWO_HANDED,
     ];
 
-    UNIQUE_TEMPS.contains(&it.temp)
+    UNIQUE_TEMPS.contains(&(it.temp as usize))
 }
 
 /// Handles the legacy `count_uniques` NPC driver hook.

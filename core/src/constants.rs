@@ -676,9 +676,12 @@ pub const COMPANION_TIMEOUT: i32 = 5 * 60 * TICKS;
 // =============================================================================
 // Item template IDs (from numbers.h)
 // =============================================================================
-pub const IT_TOMBSTONE: i32 = 170;
-pub const IT_LAGSCROLL: i32 = 500;
+pub const IT_TOMBSTONE: usize = 170;
+pub const IT_LAGSCROLL: usize = 500;
 pub const IT_FLASK: usize = 100;
+pub const IT_BRONZE_DAGGER: usize = 27;
+pub const IT_CLOTH_SLEEVES: usize = 44;
+pub const IT_LEATHER_HELMET: usize = 51;
 
 pub const IT_BRONZE_HELMET: usize = 57;
 pub const IT_BRONZE_ARMOR: usize = 59;
@@ -688,15 +691,18 @@ pub const IT_GOLD_HELMET: usize = 69;
 pub const IT_GOLD_ARMOR: usize = 71;
 pub const IT_CRYSTAL_HELMET: usize = 75;
 pub const IT_CRYSTAL_ARMOR: usize = 76;
+pub const IT_CRYSTAL_BOOTS: usize = 80;
 pub const IT_TORCH: usize = 91;
 pub const IT_TITANIUM_HELMET: usize = 94;
 pub const IT_TITANIUM_ARMOR: usize = 95;
+pub const IT_TITANIUM_BOOTS: usize = 99;
 pub const IT_EMERALD_HELMET: usize = 981;
 pub const IT_EMERALD_ARMOR: usize = 982;
 pub const IT_RED_FLOWER: usize = 18;
 pub const IT_PURPLE_FLOWER: usize = 46;
 pub const IT_HEALING_POTION: usize = 101;
 pub const IT_MANA_POTION: usize = 102;
+pub const IT_TITANIUM_TWO_HANDED: usize = 125;
 pub const IT_GREATER_HEALING_POTION: usize = 127;
 pub const IT_GREATER_MANA_POTION: usize = 131;
 pub const IT_STRENGTH_POTION: usize = 135;
@@ -709,10 +715,12 @@ pub const IT_BLUE_POTION: usize = 145;
 pub const IT_BLACK_POTION: usize = 146;
 pub const IT_ORANGE_POTION: usize = 147;
 pub const IT_POTION_OF_LIFE: usize = 148;
+pub const IT_STEEL_AXE: usize = 158;
 pub const IT_JUNGLE_FLOWER_PINK: usize = 197;
 pub const IT_JUNGLE_FLOWER_BLUE: usize = 198;
 pub const IT_JUNGLE_FLOWER_YELLOW: usize = 199;
 
+pub const IT_LIZARDS_TOOTH_LAB2: usize = 206;
 pub const IT_YELLOW_AND_GREEN_POTION: usize = 218;
 pub const IT_RED_AND_GREEN_POTION: usize = 219;
 pub const IT_BLUE_AND_GREEN_POTION: usize = 220;
@@ -723,9 +731,130 @@ pub const IT_AGILITY_POTION: usize = 224;
 
 pub const IT_GREATER_MANA_POTION_2: usize = 273;
 pub const IT_GREATER_HEALING_POTION_2: usize = 274;
+
+/// Godly Weapons
+pub const IT_SKUA_BRONZE_DAGGER: usize = 280;
+pub const IT_SKUA_STEEL_DAGGER: usize = 281;
+pub const IT_SKUA_GOLD_DAGGER: usize = 282;
+pub const IT_SKUA_CRYSTAL_DAGGER: usize = 283;
+pub const IT_SKUA_BRONZE_SWORD: usize = 284;
+pub const IT_SKUA_STEEL_SWORD: usize = 285;
+pub const IT_SKUA_GOLD_SWORD: usize = 286;
+pub const IT_SKUA_CRYSTAL_SWORD: usize = 287;
+pub const IT_SKUA_BRONZE_TWO_HANDED: usize = 288;
+pub const IT_SKUA_STEEL_TWO_HANDED: usize = 289;
+pub const IT_SKUA_GOLD_TWO_HANDED: usize = 290;
+pub const IT_SKUA_CRYSTAL_TWO_HANDED: usize = 291;
+pub const IT_SKUA_TITANIUM_TWO_HANDED: usize = 292;
+pub const IT_SKUA_TITANIUM_DAGGER: usize = 525;
+pub const IT_SKUA_TITANIUM_SWORD: usize = 526;
+pub const IT_KWAI_BRONZE_DAGGER: usize = 527;
+pub const IT_KWAI_STEEL_DAGGER: usize = 528;
+pub const IT_KWAI_GOLD_DAGGER: usize = 529;
+pub const IT_KWAI_CRYSTAL_DAGGER: usize = 530;
+pub const IT_KWAI_TITANIUM_DAGGER: usize = 531;
+pub const IT_KWAI_BRONZE_SWORD: usize = 532;
+pub const IT_KWAI_STEEL_SWORD: usize = 533;
+pub const IT_KWAI_GOLD_SWORD: usize = 534;
+pub const IT_KWAI_CRYSTAL_SWORD: usize = 535;
+pub const IT_KWAI_TITANIUM_SWORD: usize = 536;
+pub const IT_KWAI_BRONZE_TWO_HANDED: usize = 537;
+pub const IT_KWAI_STEEL_TWO_HANDED: usize = 538;
+pub const IT_KWAI_GOLD_TWO_HANDED: usize = 539;
+pub const IT_KWAI_CRYSTAL_TWO_HANDED: usize = 540;
+pub const IT_KWAI_TITANIUM_TWO_HANDED: usize = 541;
+pub const IT_GORN_BRONZE_DAGGER: usize = 542;
+pub const IT_GORN_STEEL_DAGGER: usize = 543;
+pub const IT_GORN_GOLD_DAGGER: usize = 544;
+pub const IT_GORN_CRYSTAL_DAGGER: usize = 545;
+pub const IT_GORN_TITANIUM_DAGGER: usize = 546;
+pub const IT_GORN_BRONZE_SWORD: usize = 547;
+pub const IT_GORN_STEEL_SWORD: usize = 548;
+pub const IT_GORN_GOLD_SWORD: usize = 549;
+pub const IT_GORN_CRYSTAL_SWORD: usize = 550;
+pub const IT_GORN_TITANIUM_SWORD: usize = 551;
+pub const IT_GORN_BRONZE_TWO_HANDED: usize = 552;
+pub const IT_GORN_STEEL_TWO_HANDED: usize = 553;
+pub const IT_GORN_GOLD_TWO_HANDED: usize = 554;
+pub const IT_GORN_CRYSTAL_TWO_HANDED: usize = 555;
+pub const IT_GORN_TITANIUM_TWO_HANDED: usize = 556;
+pub const IT_PURPLE_ONE_BRONZE_DAGGER: usize = 572;
+pub const IT_PURPLE_ONE_STEEL_DAGGER: usize = 573;
+pub const IT_PURPLE_ONE_GOLD_DAGGER: usize = 574;
+pub const IT_PURPLE_ONE_CRYSTAL_DAGGER: usize = 575;
+pub const IT_PURPLE_ONE_TITANIUM_DAGGER: usize = 576;
+pub const IT_PURPLE_ONE_BRONZE_SWORD: usize = 577;
+pub const IT_PURPLE_ONE_STEEL_SWORD: usize = 578;
+pub const IT_PURPLE_ONE_GOLD_SWORD: usize = 579;
+pub const IT_PURPLE_ONE_CRYSTAL_SWORD: usize = 580;
+pub const IT_PURPLE_ONE_TITANIUM_SWORD: usize = 581;
+pub const IT_PURPLE_ONE_BRONZE_TWO_HANDED: usize = 582;
+pub const IT_PURPLE_ONE_STEEL_TWO_HANDED: usize = 583;
+pub const IT_PURPLE_ONE_GOLD_TWO_HANDED: usize = 584;
+pub const IT_PURPLE_ONE_CRYSTAL_TWO_HANDED: usize = 585;
+pub const IT_PURPLE_ONE_TITANIUM_TWO_HANDED: usize = 586;
+
 pub const IT_YELLOW_TULIP: usize = 294;
 pub const IT_YELLOW_TULIP_POTION: usize = 295;
+pub const IT_PLAIN_GOLDEN_RING: usize = 337;
+pub const IT_PLAIN_SILVER_RING: usize = 338;
+pub const IT_SMALL_RUBY: usize = 339;
+pub const IT_MEDIUM_RUBY: usize = 340;
+pub const IT_BIG_RUBY: usize = 341;
+pub const IT_SMALL_EMERALD: usize = 342;
+pub const IT_MEDIUM_EMERALD: usize = 343;
+pub const IT_BIG_EMERALD: usize = 344;
+pub const IT_SMALL_SAPPHIRE: usize = 345;
+pub const IT_MEDIUM_SAPPHIRE: usize = 346;
+pub const IT_BIG_SAPPHIRE: usize = 347;
+pub const IT_SILVER_SMALL_RUBY_RING: usize = 348;
+pub const IT_SILVER_MEDIUM_RUBY_RING: usize = 349;
+pub const IT_SILVER_BIG_RUBY_RING: usize = 350;
+pub const IT_SILVER_SMALL_EMERALD_RING: usize = 351;
+pub const IT_SILVER_MEDIUM_EMERALD_RING: usize = 352;
+pub const IT_SILVER_BIG_EMERALD_RING: usize = 353;
+pub const IT_SILVER_SMALL_SAPPHIRE_RING: usize = 354;
+pub const IT_SILVER_MEDIUM_SAPPHIRE_RING: usize = 355;
+pub const IT_SILVER_BIG_SAPPHIRE_RING: usize = 356;
+pub const IT_RISING_SKELETON: usize = 359;
+pub const IT_PIECE_OF_GOLD: usize = 360;
+pub const IT_PIECE_OF_SILVER: usize = 361;
+pub const IT_GOLDEN_SMALL_RUBY_RING: usize = 362;
+pub const IT_GOLDEN_MEDIUM_RUBY_RING: usize = 363;
+pub const IT_GOLDEN_BIG_RUBY_RING: usize = 364;
+pub const IT_GOLDEN_SMALL_EMERALD_RING: usize = 365;
+pub const IT_GOLDEN_MEDIUM_EMERALD_RING: usize = 366;
+pub const IT_GOLDEN_BIG_EMERALD_RING: usize = 367;
+pub const IT_GOLDEN_SMALL_SAPPHIRE_RING: usize = 368;
+pub const IT_GOLDEN_MEDIUM_SAPPHIRE_RING: usize = 369;
+pub const IT_GOLDEN_BIG_SAPPHIRE_RING: usize = 370;
+pub const IT_RISING_GOLEM: usize = 371;
+pub const IT_RISING_GARGOYLE: usize = 372;
 pub const IT_GOLEM_POTION: usize = 449;
+pub const IT_MINE_PICKAXE: usize = 458;
+
+/// Lab 5 Amulet Pieces
+pub const IT_LAB5_AMULET_COMPLETED: usize = 466;
+pub const IT_LAB5_AMULET_PIECE_1: usize = 471;
+pub const IT_LAB5_AMULET_PIECE_2: usize = 472;
+pub const IT_LAB5_AMULET_PIECE_3: usize = 473;
+pub const IT_LAB5_AMULET_PIECE_4: usize = 474;
+pub const IT_LAB5_AMULET_PIECE_5: usize = 475;
+pub const IT_LAB5_AMULET_PIECE_6: usize = 476;
+
+pub const IT_HUGE_RUBY: usize = 487;
+pub const IT_HUGE_EMERALD: usize = 488;
+pub const IT_HUGE_SAPPHIRE: usize = 489;
+pub const IT_GOLDEN_HUGE_RUBY_RING: usize = 490;
+pub const IT_GOLDEN_HUGE_EMERALD_RING: usize = 491;
+pub const IT_GOLDEN_HUGE_SAPPHIRE_RING: usize = 492;
+
+pub const IT_BRONZE_AXE: usize = 501;
+pub const IT_BURNING_TWO_HANDED: usize = 503;
+pub const IT_TITANIUM_DAGGER: usize = 523;
+pub const IT_TITANIUM_SWORD: usize = 524;
+pub const IT_ICE_TWO_HANDED: usize = 813;
+pub const IT_EMERALD_BOOTS: usize = 986;
 
 /// Item template IDs whose contents are stored in a reusable flask.
 ///
@@ -863,7 +992,7 @@ pub const AUTOLOOT_SCROLL_TEMPLATE_IDS: &[usize] = &[
     IT_SCROLL_OF_ENDURANCE,
     IT_SCROLL_OF_MANA,
     IT_TAVERN_SCROLL,
-    IT_LAGSCROLL as usize,
+    IT_LAGSCROLL,
     IT_GORN_SCROLL,
     IT_FOREST_SCROLL,
     IT_STAFFERS_CORNER_SCROLL,
@@ -978,7 +1107,6 @@ pub const IT_AMULET_OF_RESISTANCE: usize = 191;
 pub const IT_COCONUT: usize = 205;
 pub const IT_LIZARD_TEETH_NECKLACE: usize = 216;
 pub const IT_RATLING_EYE_COLLECTION: usize = 266;
-pub const IT_SILVER_SMALL_RUBY_RING: usize = 348;
 pub const IT_BLACK_CANDLE: usize = 740;
 pub const IT_ICE_EGG: usize = 908;
 pub const IT_BOOK_OF_WISDOM_1: usize = 1061;

@@ -713,9 +713,7 @@ pub fn plr_logout(gs: &mut GameState, character_id: usize, player_id: usize, rea
                         reason,
                     );
 
-                    if let Some(item_id) =
-                        God::create_item(gs, core::constants::IT_LAGSCROLL as usize)
-                    {
+                    if let Some(item_id) = God::create_item(gs, core::constants::IT_LAGSCROLL) {
                         let (char_x, char_y) =
                             (gs.characters[character_id].x, gs.characters[character_id].y);
 
@@ -1183,7 +1181,7 @@ mod tests {
             let (cn, nr) = add_test_player(gs);
             attach_test_socket(gs, nr);
             gs.globals.ticker = 1234;
-            gs.item_templates[core::constants::IT_LAGSCROLL as usize].used = USE_ACTIVE;
+            gs.item_templates[core::constants::IT_LAGSCROLL].used = USE_ACTIVE;
             setup_existing_character(gs, cn, nr as i32, USE_ACTIVE, "Laggy");
             gs.characters[cn].flags = CharacterFlags::Player.bits();
             gs.characters[cn].temple_x = 0;
@@ -1205,7 +1203,7 @@ mod tests {
             let (cn, nr) = add_test_player(gs);
             attach_test_socket(gs, nr);
             gs.globals.ticker = 1234;
-            gs.item_templates[core::constants::IT_LAGSCROLL as usize].used = USE_ACTIVE;
+            gs.item_templates[core::constants::IT_LAGSCROLL].used = USE_ACTIVE;
             setup_existing_character(gs, cn, nr as i32, USE_ACTIVE, "Laggy");
             gs.characters[cn].flags = CharacterFlags::Player.bits();
             gs.characters[cn].temple_x = 0;
@@ -1223,7 +1221,7 @@ mod tests {
         with_test_gs(|gs| {
             let (cn, _nr) = add_test_player(gs);
             gs.globals.ticker = 1234;
-            gs.item_templates[core::constants::IT_LAGSCROLL as usize].used = USE_ACTIVE;
+            gs.item_templates[core::constants::IT_LAGSCROLL].used = USE_ACTIVE;
             // Stale player slot left over from the crashed run; startup passes player_id 0.
             setup_existing_character(gs, cn, 7, USE_ACTIVE, "Crashed");
             gs.characters[cn].flags = CharacterFlags::Player.bits();
@@ -1250,7 +1248,7 @@ mod tests {
         with_test_gs(|gs| {
             let (cn, nr) = add_test_player(gs);
             attach_test_socket(gs, nr);
-            gs.item_templates[core::constants::IT_LAGSCROLL as usize].used = USE_ACTIVE;
+            gs.item_templates[core::constants::IT_LAGSCROLL].used = USE_ACTIVE;
             setup_existing_character(gs, cn, nr as i32, USE_ACTIVE, "Quitter");
             gs.characters[cn].flags = CharacterFlags::Player.bits();
             gs.characters[cn].temple_x = 0;

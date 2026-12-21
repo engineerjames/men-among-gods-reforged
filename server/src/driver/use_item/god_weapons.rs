@@ -59,14 +59,8 @@ pub fn skua_protect(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
             "How dare you to call on Skua to help you? Slave of the Purple One!\n",
         );
         gs.do_character_log(cn, core::types::FontColor::Green, "Your weapon vanished.\n");
-
-        {
-            gs.characters[cn].worn[slot] = 0;
-        };
-
-        {
-            gs.items[item_idx].used = core::constants::USE_EMPTY;
-        };
+        gs.characters[cn].worn[slot] = 0;
+        gs.items[item_idx].used = core::constants::USE_EMPTY;
     } else {
         gs.do_character_log(
             cn,
@@ -85,20 +79,13 @@ pub fn skua_protect(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
         let replacement_template = gs.items[item_idx].data[2] as usize;
 
         // Remove the Skua weapon
-        {
-            gs.items[item_idx].used = core::constants::USE_EMPTY;
-        };
+        gs.items[item_idx].used = core::constants::USE_EMPTY;
 
         // Create replacement weapon
         if let Some(new_weapon) = crate::god::God::create_item(gs, replacement_template) {
-            {
-                gs.items[new_weapon].carried = cn as u16;
-                gs.items[new_weapon].flags |= core::constants::ItemFlags::IF_UPDATE.bits();
-            };
-
-            {
-                gs.characters[cn].worn[slot] = new_weapon as u32;
-            };
+            gs.items[new_weapon].carried = cn as u16;
+            gs.items[new_weapon].flags |= core::constants::ItemFlags::IF_UPDATE.bits();
+            gs.characters[cn].worn[slot] = new_weapon as u32;
         }
     }
 
@@ -139,14 +126,8 @@ pub fn purple_protect(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
             "How dare you to call on the Purple One to help you? Slave of Skua!\n",
         );
         gs.do_character_log(cn, core::types::FontColor::Green, "Your weapon vanished.\n");
-
-        {
-            gs.characters[cn].worn[slot] = 0;
-        };
-
-        {
-            gs.items[item_idx].used = core::constants::USE_EMPTY;
-        };
+        gs.characters[cn].worn[slot] = 0;
+        gs.items[item_idx].used = core::constants::USE_EMPTY;
     } else {
         gs.do_character_log(
             cn,
@@ -165,20 +146,13 @@ pub fn purple_protect(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
         let replacement_template = gs.items[item_idx].data[2] as usize;
 
         // Remove the Purple One's weapon
-        {
-            gs.items[item_idx].used = core::constants::USE_EMPTY;
-        };
+        gs.items[item_idx].used = core::constants::USE_EMPTY;
 
         // Create replacement weapon
         if let Some(new_weapon) = crate::god::God::create_item(gs, replacement_template) {
-            {
-                gs.items[new_weapon].carried = cn as u16;
-                gs.items[new_weapon].flags |= core::constants::ItemFlags::IF_UPDATE.bits();
-            };
-
-            {
-                gs.characters[cn].worn[slot] = new_weapon as u32;
-            };
+            gs.items[new_weapon].carried = cn as u16;
+            gs.items[new_weapon].flags |= core::constants::ItemFlags::IF_UPDATE.bits();
+            gs.characters[cn].worn[slot] = new_weapon as u32;
         }
     }
 

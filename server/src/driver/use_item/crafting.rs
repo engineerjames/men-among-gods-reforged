@@ -4,13 +4,29 @@ use crate::game_state::GameState;
 use crate::god::God;
 use crate::helpers::{self};
 use core::constants::{
-    AT_STREN, IT_AGILITY_POTION, IT_BLACK_POTION, IT_BLUE_AND_GREEN_POTION, IT_BLUE_FLOWER,
-    IT_BLUE_POTION, IT_BLUE_RED_AND_GREEN_POTION, IT_BLUE_YELLOW_AND_GREEN_POTION, IT_FLASK,
-    IT_GREEN_FLOWER, IT_GREEN_POTION, IT_HEALING_POTION, IT_JUNGLE_FLOWER_BLUE,
-    IT_JUNGLE_FLOWER_PINK, IT_JUNGLE_FLOWER_YELLOW, IT_MANA_POTION, IT_ORANGE_POTION,
-    IT_POTION_OF_LIFE, IT_PURPLE_FLOWER, IT_RED_AND_GREEN_POTION, IT_RED_FLOWER,
-    IT_RED_YELLOW_AND_GREEN_POTION, IT_TORCH, IT_YELLOW_AND_GREEN_POTION, IT_YELLOW_FLOWER,
-    IT_YELLOW_POTION, IT_YELLOW_TULIP, IT_YELLOW_TULIP_POTION, ItemFlags, MAXTITEM, USE_EMPTY,
+    AT_STREN, IT_AGILITY_POTION, IT_BIG_EMERALD, IT_BIG_RUBY, IT_BIG_SAPPHIRE, IT_BLACK_POTION,
+    IT_BLUE_AND_GREEN_POTION, IT_BLUE_FLOWER, IT_BLUE_POTION, IT_BLUE_RED_AND_GREEN_POTION,
+    IT_BLUE_YELLOW_AND_GREEN_POTION, IT_BONE_SWORD, IT_BRONZE_AXE, IT_BRONZE_DAGGER,
+    IT_BURNING_TWO_HANDED, IT_CLOTH_SLEEVES, IT_CRYSTAL_BOOTS, IT_EMERALD_BOOTS, IT_EMERALD_HELMET,
+    IT_FLASK, IT_GOLDEN_BIG_EMERALD_RING, IT_GOLDEN_BIG_RUBY_RING, IT_GOLDEN_BIG_SAPPHIRE_RING,
+    IT_GOLDEN_HUGE_EMERALD_RING, IT_GOLDEN_HUGE_RUBY_RING, IT_GOLDEN_HUGE_SAPPHIRE_RING,
+    IT_GOLDEN_MEDIUM_EMERALD_RING, IT_GOLDEN_MEDIUM_RUBY_RING, IT_GOLDEN_MEDIUM_SAPPHIRE_RING,
+    IT_GOLDEN_SMALL_EMERALD_RING, IT_GOLDEN_SMALL_RUBY_RING, IT_GOLDEN_SMALL_SAPPHIRE_RING,
+    IT_GREEN_FLOWER, IT_GREEN_POTION, IT_HEALING_POTION, IT_HUGE_EMERALD, IT_HUGE_RUBY,
+    IT_HUGE_SAPPHIRE, IT_ICE_TWO_HANDED, IT_JUNGLE_FLOWER_BLUE, IT_JUNGLE_FLOWER_PINK,
+    IT_JUNGLE_FLOWER_YELLOW, IT_LAB5_AMULET_COMPLETED, IT_LAB5_AMULET_PIECE_1,
+    IT_LAB5_AMULET_PIECE_2, IT_LAB5_AMULET_PIECE_3, IT_LAB5_AMULET_PIECE_4, IT_LAB5_AMULET_PIECE_5,
+    IT_LAB5_AMULET_PIECE_6, IT_LEATHER_HELMET, IT_LIZARDS_TOOTH_LAB2, IT_MANA_POTION,
+    IT_MEDIUM_EMERALD, IT_MEDIUM_RUBY, IT_MEDIUM_SAPPHIRE, IT_ORANGE_POTION, IT_PIECE_OF_GOLD,
+    IT_PIECE_OF_SILVER, IT_PLAIN_GOLDEN_RING, IT_PLAIN_SILVER_RING, IT_POTION_OF_LIFE,
+    IT_PURPLE_FLOWER, IT_RED_AND_GREEN_POTION, IT_RED_FLOWER, IT_RED_YELLOW_AND_GREEN_POTION,
+    IT_SILVER_BIG_EMERALD_RING, IT_SILVER_BIG_RUBY_RING, IT_SILVER_BIG_SAPPHIRE_RING,
+    IT_SILVER_MEDIUM_EMERALD_RING, IT_SILVER_MEDIUM_RUBY_RING, IT_SILVER_MEDIUM_SAPPHIRE_RING,
+    IT_SILVER_SMALL_EMERALD_RING, IT_SILVER_SMALL_RUBY_RING, IT_SILVER_SMALL_SAPPHIRE_RING,
+    IT_SMALL_EMERALD, IT_SMALL_RUBY, IT_SMALL_SAPPHIRE, IT_STEEL_AXE, IT_TITANIUM_BOOTS,
+    IT_TITANIUM_DAGGER, IT_TITANIUM_HELMET, IT_TITANIUM_SWORD, IT_TITANIUM_TWO_HANDED, IT_TORCH,
+    IT_YELLOW_AND_GREEN_POTION, IT_YELLOW_FLOWER, IT_YELLOW_POTION, IT_YELLOW_TULIP,
+    IT_YELLOW_TULIP_POTION, ItemFlags, MAXTITEM, USE_EMPTY,
 };
 use core::skills::{self};
 use core::string_operations::c_string_to_str;
@@ -261,7 +277,7 @@ pub fn use_chain(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     }
 
     let citem_temp = gs.items[citem].temp;
-    if citem_temp != 206 {
+    if citem_temp as usize != IT_LIZARDS_TOOTH_LAB2 {
         gs.do_character_log(cn, core::types::FontColor::Blue, "Sorry?\n");
         return false;
     }
@@ -426,20 +442,14 @@ pub fn rat_eye(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     log::info!("Character {} added item to rat eye", cn);
 
     // Mark the slot as filled
-    {
-        gs.items[item_idx].data[slot] = 0;
-        gs.items[item_idx].sprite[0] += 1;
-        gs.items[item_idx].flags |= ItemFlags::IF_UPDATE.bits();
-        gs.items[item_idx].temp = 0;
-    };
+    gs.items[item_idx].data[slot] = 0;
+    gs.items[item_idx].sprite[0] += 1;
+    gs.items[item_idx].flags |= ItemFlags::IF_UPDATE.bits();
+    gs.items[item_idx].temp = 0;
 
     // Remove the citem
-    {
-        gs.items[citem as usize].used = USE_EMPTY;
-    };
-    {
-        gs.characters[cn].citem = 0;
-    };
+    gs.items[citem as usize].used = USE_EMPTY;
+    gs.characters[cn].citem = 0;
 
     // Check if all slots are filled
     let all_filled = (0..9).all(|n| gs.items[item_idx].data[n] == 0);
@@ -453,15 +463,12 @@ pub fn rat_eye(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
             None => return true,
         };
 
-        {
-            gs.items[in3].flags |= ItemFlags::IF_UPDATE.bits();
-        };
+        gs.items[in3].flags |= ItemFlags::IF_UPDATE.bits();
 
         // Remove the rat eye item
         take_item_from_char(gs, item_idx, cn);
-        {
-            gs.items[item_idx].used = USE_EMPTY;
-        };
+
+        gs.items[item_idx].used = USE_EMPTY;
 
         // Give the completed item to the character
         God::give_character_item(gs, cn, in3);
@@ -486,9 +493,6 @@ pub fn rat_eye(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
 ///
 /// * Panics if any legacy id or index parameter used by `build_ring` is outside the corresponding game-state collection.
 pub fn build_ring(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
-    use crate::god::God;
-    use core::constants::{ItemFlags, USE_EMPTY};
-
     // Get ring base template
     let t1 = gs.items[item_idx].temp;
 
@@ -504,40 +508,40 @@ pub fn build_ring(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     };
 
     // Determine result template
-    let r = if t1 == 360 && t2 == 0 {
-        337 // plain golden ring
-    } else if t1 == 361 && t2 == 0 {
-        338 // plain silver ring
-    } else if t1 == 337 {
+    let r = if t1 as usize == IT_PIECE_OF_GOLD && t2 == 0 {
+        IT_PLAIN_GOLDEN_RING
+    } else if t1 as usize == IT_PIECE_OF_SILVER && t2 == 0 {
+        IT_PLAIN_SILVER_RING
+    } else if t1 as usize == IT_PLAIN_GOLDEN_RING {
         // golden ring with gem
-        match t2 {
-            339 => 362, // small ruby
-            340 => 363, // med ruby
-            341 => 364, // big ruby
-            342 => 365, // small emerald
-            343 => 366, // med emerald
-            344 => 367, // big emerald
-            345 => 368, // small saphire
-            346 => 369, // med saphire
-            347 => 370, // big saphire
-            487 => 490, // huge ruby
-            488 => 491, // huge emerald
-            489 => 492, // huge saphire
+        match t2 as usize {
+            IT_SMALL_RUBY => IT_GOLDEN_SMALL_RUBY_RING,
+            IT_MEDIUM_RUBY => IT_GOLDEN_MEDIUM_RUBY_RING,
+            IT_BIG_RUBY => IT_GOLDEN_BIG_RUBY_RING,
+            IT_SMALL_EMERALD => IT_GOLDEN_SMALL_EMERALD_RING,
+            IT_MEDIUM_EMERALD => IT_GOLDEN_MEDIUM_EMERALD_RING,
+            IT_BIG_EMERALD => IT_GOLDEN_BIG_EMERALD_RING,
+            IT_SMALL_SAPPHIRE => IT_GOLDEN_SMALL_SAPPHIRE_RING,
+            IT_MEDIUM_SAPPHIRE => IT_GOLDEN_MEDIUM_SAPPHIRE_RING,
+            IT_BIG_SAPPHIRE => IT_GOLDEN_BIG_SAPPHIRE_RING,
+            IT_HUGE_RUBY => IT_GOLDEN_HUGE_RUBY_RING,
+            IT_HUGE_EMERALD => IT_GOLDEN_HUGE_EMERALD_RING,
+            IT_HUGE_SAPPHIRE => IT_GOLDEN_HUGE_SAPPHIRE_RING,
             _ => return false,
         }
-    } else if t1 == 338 {
+    } else if t1 as usize == IT_PLAIN_SILVER_RING {
         // silver ring with gem
-        match t2 {
-            339 => 348, // small ruby
-            340 => 349, // med ruby
-            341 => 350, // big ruby
-            342 => 351, // small emerald
-            343 => 352, // med emerald
-            344 => 353, // big emerald
-            345 => 354, // small saphire
-            346 => 355, // med saphire
-            347 => 356, // big saphire
-            487..=489 => {
+        match t2 as usize {
+            IT_SMALL_RUBY => IT_SILVER_SMALL_RUBY_RING,
+            IT_MEDIUM_RUBY => IT_SILVER_MEDIUM_RUBY_RING,
+            IT_BIG_RUBY => IT_SILVER_BIG_RUBY_RING,
+            IT_SMALL_EMERALD => IT_SILVER_SMALL_EMERALD_RING,
+            IT_MEDIUM_EMERALD => IT_SILVER_MEDIUM_EMERALD_RING,
+            IT_BIG_EMERALD => IT_SILVER_BIG_EMERALD_RING,
+            IT_SMALL_SAPPHIRE => IT_SILVER_SMALL_SAPPHIRE_RING,
+            IT_MEDIUM_SAPPHIRE => IT_SILVER_MEDIUM_SAPPHIRE_RING,
+            IT_BIG_SAPPHIRE => IT_SILVER_BIG_SAPPHIRE_RING,
+            IT_HUGE_RUBY..=IT_HUGE_SAPPHIRE => {
                 // Huge gems too powerful for silver
                 gs.do_character_log(
                     cn,
@@ -554,25 +558,17 @@ pub fn build_ring(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
 
     // Create result item
     if let Some(in3) = God::create_item(gs, r) {
-        {
-            gs.items[in3].flags |= ItemFlags::IF_UPDATE.bits();
-        };
+        gs.items[in3].flags |= ItemFlags::IF_UPDATE.bits();
 
         // Remove gem if used
         if in2 != 0 {
-            {
-                gs.characters[cn].citem = 0;
-            };
-            {
-                gs.items[in2].used = USE_EMPTY;
-            };
+            gs.characters[cn].citem = 0;
+            gs.items[in2].used = USE_EMPTY;
         }
 
         // Remove ring base
         take_item_from_char(gs, item_idx, cn);
-        {
-            gs.items[item_idx].used = USE_EMPTY;
-        };
+        gs.items[item_idx].used = USE_EMPTY;
 
         // Give result to character
         God::give_character_item(gs, cn, in3);
@@ -600,7 +596,7 @@ pub fn build_ring(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
 /// * Panics if any legacy id or index parameter used by `build_amulet` is outside the corresponding game-state collection.
 pub fn build_amulet(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     // Get amulet piece template
-    let t1 = gs.items[item_idx].temp;
+    let t1 = gs.items[item_idx].temp as usize;
 
     // Get citem
     let in2 = gs.characters[cn].citem as usize;
@@ -610,23 +606,29 @@ pub fn build_amulet(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
         return false;
     }
 
-    let t2 = gs.items[in2].temp;
+    let t2 = gs.items[in2].temp as usize;
 
     // Determine result based on combination
-    let r = if (t1 == 471 && t2 == 472) || (t1 == 472 && t2 == 471) {
-        476
-    } else if (t1 == 471 && t2 == 473) || (t1 == 473 && t2 == 471) {
-        474
-    } else if (t1 == 472 && t2 == 473) || (t1 == 473 && t2 == 472) {
-        475
-    } else if (t1 == 471 && t2 == 475)
-        || (t1 == 475 && t2 == 471)
-        || (t1 == 472 && t2 == 474)
-        || (t1 == 474 && t2 == 472)
-        || (t1 == 473 && t2 == 476)
-        || (t1 == 476 && t2 == 473)
+    let r = if (t1 == IT_LAB5_AMULET_PIECE_1 && t2 == IT_LAB5_AMULET_PIECE_2)
+        || (t1 == IT_LAB5_AMULET_PIECE_2 && t2 == IT_LAB5_AMULET_PIECE_1)
     {
-        466
+        IT_LAB5_AMULET_PIECE_6
+    } else if (t1 == IT_LAB5_AMULET_PIECE_1 && t2 == IT_LAB5_AMULET_PIECE_3)
+        || (t1 == IT_LAB5_AMULET_PIECE_3 && t2 == IT_LAB5_AMULET_PIECE_1)
+    {
+        IT_LAB5_AMULET_PIECE_4
+    } else if (t1 == IT_LAB5_AMULET_PIECE_2 && t2 == IT_LAB5_AMULET_PIECE_3)
+        || (t1 == IT_LAB5_AMULET_PIECE_3 && t2 == IT_LAB5_AMULET_PIECE_2)
+    {
+        IT_LAB5_AMULET_PIECE_5
+    } else if (t1 == IT_LAB5_AMULET_PIECE_1 && t2 == IT_LAB5_AMULET_PIECE_5)
+        || (t1 == IT_LAB5_AMULET_PIECE_5 && t2 == IT_LAB5_AMULET_PIECE_1)
+        || (t1 == IT_LAB5_AMULET_PIECE_2 && t2 == IT_LAB5_AMULET_PIECE_4)
+        || (t1 == IT_LAB5_AMULET_PIECE_4 && t2 == IT_LAB5_AMULET_PIECE_2)
+        || (t1 == IT_LAB5_AMULET_PIECE_3 && t2 == IT_LAB5_AMULET_PIECE_6)
+        || (t1 == IT_LAB5_AMULET_PIECE_6 && t2 == IT_LAB5_AMULET_PIECE_3)
+    {
+        IT_LAB5_AMULET_COMPLETED
     } else {
         gs.do_character_log(cn, core::types::FontColor::Yellow, "That doesn't fit.\n");
         return false;
@@ -634,22 +636,14 @@ pub fn build_amulet(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
 
     // Create result item
     if let Some(in3) = God::create_item(gs, r) {
-        {
-            gs.items[in3].flags |= ItemFlags::IF_UPDATE.bits();
-        };
+        gs.items[in3].flags |= ItemFlags::IF_UPDATE.bits();
 
         // Remove components
-        {
-            gs.characters[cn].citem = 0;
-        };
-        {
-            gs.items[in2].used = USE_EMPTY;
-        };
+        gs.characters[cn].citem = 0;
+        gs.items[in2].used = USE_EMPTY;
 
         take_item_from_char(gs, item_idx, cn);
-        {
-            gs.items[item_idx].used = USE_EMPTY;
-        };
+        gs.items[item_idx].used = USE_EMPTY;
 
         // Give result to character
         God::give_character_item(gs, cn, in3);
@@ -736,17 +730,15 @@ pub fn use_soulstone(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
         IT_RED_FLOWER => {
             // Red flower -> healing potion
             soul_transform(gs, cn, item_idx, in2, 101);
-            {
-                gs.items[item_idx].hp[0] += 10;
-            };
+            gs.items[item_idx].hp[0] += 10;
+
             true
         }
         IT_PURPLE_FLOWER => {
             // Purple flower -> mana potion
             soul_transform(gs, cn, item_idx, in2, 102);
-            {
-                gs.items[item_idx].mana[0] += 10;
-            };
+            gs.items[item_idx].mana[0] += 10;
+
             true
         }
         IT_TORCH => {
@@ -761,31 +753,29 @@ pub fn use_soulstone(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
         }
         IT_HEALING_POTION => {
             soul_destroy(gs, cn, item_idx);
-            {
-                gs.items[in2].hp[0] += 10;
-            };
+            gs.items[in2].hp[0] += 10;
+
             true
         }
         IT_MANA_POTION => {
             soul_destroy(gs, cn, item_idx);
-            {
-                gs.items[in2].mana[0] += 10;
-            };
+            gs.items[in2].mana[0] += 10;
+
             true
         }
         // Equipment items that can be enhanced (368..=370 | 492: golden sapphire rings)
-        27..=44
-        | 51..=80
-        | 94..=99
-        | 116
-        | 125
-        | 158
-        | 368..=370
-        | 492
-        | 501..=503
-        | 523..=524
-        | 813
-        | 981..=986 => {
+        IT_BRONZE_DAGGER..=IT_CLOTH_SLEEVES
+        | IT_LEATHER_HELMET..=IT_CRYSTAL_BOOTS
+        | IT_TITANIUM_HELMET..=IT_TITANIUM_BOOTS
+        | IT_BONE_SWORD
+        | IT_TITANIUM_TWO_HANDED
+        | IT_STEEL_AXE
+        | IT_GOLDEN_SMALL_SAPPHIRE_RING..=IT_GOLDEN_BIG_SAPPHIRE_RING
+        | IT_GOLDEN_HUGE_SAPPHIRE_RING
+        | IT_BRONZE_AXE..=IT_BURNING_TWO_HANDED
+        | IT_TITANIUM_DAGGER..=IT_TITANIUM_SWORD
+        | IT_ICE_TWO_HANDED
+        | IT_EMERALD_HELMET..=IT_EMERALD_BOOTS => {
             soul_trans_equipment(gs, cn, item_idx, in2);
             true
         }
