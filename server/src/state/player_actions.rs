@@ -998,6 +998,7 @@ impl GameState {
                 let bytes = msg.as_bytes();
                 let len_to_copy = std::cmp::min(bytes.len(), 48);
                 self.characters[cn].text[0][..len_to_copy].copy_from_slice(&bytes[..len_to_copy]);
+                self.characters[cn].text[0][len_to_copy] = b'\0';
 
                 let afk_text = c_string_to_str(&self.characters[cn].text[0]).to_owned();
                 self.do_character_log(
