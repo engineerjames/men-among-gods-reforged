@@ -161,7 +161,7 @@ pub fn skill_curse(gs: &mut GameState, cn: usize) {
         return;
     }
 
-    if spellcost(gs, cn, 35) != 0 {
+    if spellcost(gs, cn, 15) != 0 {
         return;
     }
 
@@ -391,7 +391,7 @@ mod tests {
 
             skill_curse(gs, cn);
 
-            assert_eq!(gs.characters[cn].a_mana, 65_000);
+            assert_eq!(gs.characters[cn].a_mana, 85_000);
             assert!(active_spell_item(gs, co, SK_CURSE).is_none());
             assert!(!is_exhausted(gs, cn));
         });
