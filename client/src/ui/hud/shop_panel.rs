@@ -4,7 +4,8 @@
 //! all use the same layout). Occupied slots are packed to the front and the
 //! panel only shows as many rows as needed, but every cell still maps back to
 //! its original server slot index so `CmdShop` packets are unchanged. Shows
-//! sell/buy price labels at the bottom. Clicking outside a grave closes it, while shops and depots remain
+//! sell/buy price labels at the bottom. The panel is dragged by its title bar.
+//! Clicking outside a grave closes it, while shops and depots remain
 //! open so other HUD panels can be used alongside them.
 
 use sdl2::pixels::Color;
@@ -13,6 +14,7 @@ use sdl2::render::BlendMode;
 use crate::font_cache;
 use crate::ui::RenderContext;
 use crate::ui::widget::{Bounds, EventResponse, MouseButton, UiEvent, Widget, WidgetAction};
+use crate::ui::widgets::title_bar::{TitleBar, clamp_to_viewport};
 
 // ---------------------------------------------------------------------------
 // Layout constants
@@ -34,7 +36,7 @@ const SHOP_SLOTS: usize = 62;
 const PAD_X: i32 = 8;
 
 /// Vertical offset from the panel top to the first grid row (leaves room for
-/// a small title / header area).
+/// the title bar).
 const PAD_TOP: i32 = 20;
 
 /// Extra height below the grid for the sell/buy price text.
@@ -74,21 +76,6 @@ const CONTROLLER_SELECT_COLOR: Color = Color::RGBA(255, 200, 50, 220);
 /// Bitmap font index (yellow, sprite 701).
 const UI_FONT: usize = 1;
 
-/// Size of the close button icon square in pixels (matches TitleBar).
-const CLOSE_ICON_SIZE: i32 = 12;
-
-/// Horizontal padding between the panel edge and the close icon.
-const CLOSE_ICON_PAD_X: i32 = 3;
-
-/// Outline color for the close icon box.
-const CLOSE_ICON_OUTLINE: Color = Color::RGBA(180, 180, 200, 220);
-
-/// Color of the X lines drawn inside the close icon.
-const CLOSE_X_COLOR: Color = Color::RGBA(200, 220, 255, 240);
-
-/// Additive hover highlight alpha for icon buttons.
-const ICON_HOVER_ALPHA: u8 = 64;
-
 /// High-bit flag in `shop_nr` indicating the panel is showing a depot view.
 const SHOP_NR_DEPOT_FLAG: u16 = 0x8000;
 
@@ -127,7 +114,7 @@ pub struct ShopPanelData {
 /// Shop/depot/grave overlay widget.
 ///
 /// Displays a compacted 8-column grid of item slots with hover highlighting and
-/// sell/buy price labels. A click outside a visible grave produces a
+/// sell/buy price labels, under a draggable title bar. A click outside a visible grave produces a
 /// [`WidgetAction::CloseShop`] action; shops and depots ignore outside clicks.
 pub struct ShopPanel {
     bounds: Bounds,
@@ -138,8 +125,8 @@ pub struct ShopPanel {
     actions: Vec<WidgetAction>,
     /// Controller-selected display cell index, or `None` when mouse is active.
     controller_selected: Option<usize>,
-    /// Whether the mouse cursor is currently over the close button.
-    hovered_close: bool,
+    /// Draggable header with the panel title and close button.
+    title_bar: TitleBar,
     /// Display cell → original server slot index (occupied slots first, then empty).
     order: [usize; SHOP_SLOTS],
     /// Number of occupied slots (prefix length of `order`).
@@ -168,7 +155,7 @@ impl ShopPanel {
             mouse_y: 0,
             actions: Vec::new(),
             controller_selected: None,
-            hovered_close: false,
+            title_bar: TitleBar::new("Shop", bounds.x, bounds.y, bounds.width),
             order: std::array::from_fn(|i| i),
             filled: 0,
             rows: GRID_ROWS,
@@ -227,7 +214,23 @@ impl ShopPanel {
     ///
     /// * `data` - The latest shop state from `PlayerState`.
     pub fn update_data(&mut self, data: ShopPanelData) {
-        self.set_layout(&data.items, (data.shop_nr & SHOP_NR_DEPOT_FLAG) != 0);
+        let is_depot = (data.shop_nr & SHOP_NR_DEPOT_FLAG) != 0;
+        self.set_layout(&data.items, is_depot);
+        // The height follows the item count, so keep the moved panel on screen.
+        let (x, y) = clamp_to_viewport(
+            self.bounds.x,
+            self.bounds.y,
+            self.bounds.width,
+            self.bounds.height,
+        );
+        self.set_position(x, y);
+        self.title_bar.set_title(if is_depot {
+            "Depot"
+        } else if data.is_grave {
+            "Grave"
+        } else {
+            "Shop"
+        });
         self.data = Some(data);
     }
 
@@ -260,23 +263,6 @@ impl ShopPanel {
                 });
             }
         }
-    }
-
-    // ── Close button ────────────────────────────────────────────────────
-
-    /// Pixel rect of the close (×) button, positioned in the panel header.
-    ///
-    /// # Returns
-    ///
-    /// A [`Bounds`] covering the clickable close icon area.
-    fn close_button_rect(&self) -> Bounds {
-        let icon_pad_y = (PAD_TOP - CLOSE_ICON_SIZE) / 2;
-        Bounds::new(
-            self.bounds.x + self.bounds.width as i32 - CLOSE_ICON_PAD_X - CLOSE_ICON_SIZE,
-            self.bounds.y + icon_pad_y,
-            CLOSE_ICON_SIZE as u32,
-            CLOSE_ICON_SIZE as u32,
-        )
     }
 
     // ── Hit-testing helpers ─────────────────────────────────────────────
@@ -456,11 +442,13 @@ impl Widget for ShopPanel {
     fn set_position(&mut self, x: i32, y: i32) {
         self.bounds.x = x;
         self.bounds.y = y;
+        self.title_bar.set_bar_position(x, y);
     }
 
     /// Process an input event.
     ///
     /// When the shop is visible:
+    /// - The title bar drags the panel and its close button closes the shop.
     /// - Clicks inside the grid produce [`WidgetAction::ShopAction`].
     /// - Clicks outside a grave produce [`WidgetAction::CloseShop`].
     /// - Clicks outside a shop or depot return [`EventResponse::Ignored`] so
@@ -477,26 +465,39 @@ impl Widget for ShopPanel {
     /// `EventResponse::Consumed` if the event was handled, `Ignored` otherwise.
     fn handle_event(&mut self, event: &UiEvent) -> EventResponse {
         if !self.is_visible() {
+            // A drag interrupted by the panel closing still has to see the release.
+            if self.title_bar.is_dragging() {
+                self.title_bar.handle_event(event);
+            }
             return EventResponse::Ignored;
         }
 
+        if let UiEvent::MouseMove { x, y } = event {
+            self.mouse_x = *x;
+            self.mouse_y = *y;
+        }
+
+        let (tb_resp, drag_pos) = self.title_bar.handle_event(event);
+        if let Some((new_x, new_y)) = drag_pos {
+            let (x, y) = clamp_to_viewport(new_x, new_y, self.bounds.width, self.bounds.height);
+            self.set_position(x, y);
+        }
+        if self.title_bar.was_close_requested() {
+            self.actions.push(WidgetAction::CloseShop);
+            return EventResponse::Consumed;
+        }
+        if tb_resp == EventResponse::Consumed {
+            return EventResponse::Consumed;
+        }
+
         match event {
-            UiEvent::MouseMove { x, y } => {
-                self.mouse_x = *x;
-                self.mouse_y = *y;
-                self.hovered_close = self.close_button_rect().contains_point(*x, *y);
+            UiEvent::MouseMove { .. } => {
                 // Don't consume moves — let other widgets track the cursor too.
                 EventResponse::Ignored
             }
             UiEvent::MouseClick { x, y, button, .. } => {
                 self.mouse_x = *x;
                 self.mouse_y = *y;
-
-                // Close button takes priority.
-                if self.close_button_rect().contains_point(*x, *y) {
-                    self.actions.push(WidgetAction::CloseShop);
-                    return EventResponse::Consumed;
-                }
 
                 // Graves dismiss on outside clicks. Shops and depots stay open
                 // so the same click can reach inventory or another HUD panel.
@@ -535,9 +536,9 @@ impl Widget for ShopPanel {
 
                 EventResponse::Consumed
             }
-            UiEvent::MouseWheel { .. } => {
+            UiEvent::MouseWheel { x, y, .. } => {
                 // Consume wheel events over the panel to prevent world scroll.
-                if self.bounds.contains_point(self.mouse_x, self.mouse_y) {
+                if self.bounds.contains_point(*x, *y) {
                     EventResponse::Consumed
                 } else {
                     EventResponse::Ignored
@@ -599,56 +600,7 @@ impl Widget for ShopPanel {
         ctx.canvas.set_draw_color(BORDER_COLOR);
         ctx.canvas.draw_rect(rect)?;
 
-        // Title.
-        let title = if (data.shop_nr & SHOP_NR_DEPOT_FLAG) != 0 {
-            "Depot".to_owned()
-        } else if data.is_grave {
-            "Grave".to_owned()
-        } else {
-            "Shop".to_owned()
-        };
-        font_cache::draw_text(
-            ctx.canvas,
-            ctx.gfx,
-            UI_FONT,
-            &title,
-            self.bounds.x + PAD_X,
-            self.bounds.y + 4,
-            font_cache::TextStyle::PLAIN,
-        )?;
-
-        // Close (×) button in the top-right corner of the header.
-        {
-            let cr = self.close_button_rect();
-            let close_sdl = sdl2::rect::Rect::new(cr.x, cr.y, cr.width, cr.height);
-            ctx.canvas.set_draw_color(CLOSE_ICON_OUTLINE);
-            ctx.canvas.draw_rect(close_sdl)?;
-
-            // X diagonal lines.
-            let inset = 3_i32;
-            let x0 = cr.x + inset;
-            let y0 = cr.y + inset;
-            let x1 = cr.x + CLOSE_ICON_SIZE - inset - 1;
-            let y1 = cr.y + CLOSE_ICON_SIZE - inset - 1;
-            ctx.canvas.set_draw_color(CLOSE_X_COLOR);
-            ctx.canvas.draw_line(
-                sdl2::rect::Point::new(x0, y0),
-                sdl2::rect::Point::new(x1, y1),
-            )?;
-            ctx.canvas.draw_line(
-                sdl2::rect::Point::new(x1, y0),
-                sdl2::rect::Point::new(x0, y1),
-            )?;
-
-            // Hover highlight (additive).
-            if self.hovered_close {
-                ctx.canvas.set_blend_mode(BlendMode::Add);
-                ctx.canvas
-                    .set_draw_color(Color::RGBA(255, 255, 255, ICON_HOVER_ALPHA));
-                ctx.canvas.fill_rect(close_sdl)?;
-                ctx.canvas.set_blend_mode(BlendMode::Blend);
-            }
-        }
+        self.title_bar.render(ctx)?;
 
         let grid_x = self.bounds.x + PAD_X;
         let grid_y = self.bounds.y + PAD_TOP;
@@ -811,10 +763,9 @@ mod tests {
         let mut panel = make_panel();
         panel.update_data(make_visible_data());
 
-        // The close button is in the top-right corner of the panel header.
-        let icon_pad_y = (PAD_TOP - CLOSE_ICON_SIZE) / 2;
-        let cx = 100 + SHOP_PANEL_W as i32 - CLOSE_ICON_PAD_X - CLOSE_ICON_SIZE / 2;
-        let cy = 100 + icon_pad_y + CLOSE_ICON_SIZE / 2;
+        // The close button is in the top-right corner of the title bar.
+        let cx = 100 + SHOP_PANEL_W as i32 - 9;
+        let cy = 100 + 9;
         let click = UiEvent::MouseClick {
             x: cx,
             y: cy,
@@ -829,6 +780,49 @@ mod tests {
         let actions = panel.take_actions();
         assert_eq!(actions.len(), 1);
         assert!(matches!(actions[0], WidgetAction::CloseShop));
+    }
+
+    #[test]
+    fn title_bar_drag_moves_depot_and_grid_hit_testing() {
+        let mut panel = make_panel();
+        let mut data = make_visible_data();
+        data.shop_nr = SHOP_NR_DEPOT_FLAG | 1;
+        panel.update_data(data);
+        let modifiers = crate::ui::KeyModifiers::default();
+
+        panel.handle_event(&UiEvent::MouseDown {
+            x: 150,
+            y: 105,
+            button: MouseButton::Left,
+            modifiers,
+        });
+        assert_eq!(
+            panel.handle_event(&UiEvent::MouseMove { x: 250, y: 155 }),
+            EventResponse::Consumed
+        );
+        panel.handle_event(&UiEvent::MouseClick {
+            x: 250,
+            y: 155,
+            button: MouseButton::Left,
+            modifiers,
+        });
+        assert_eq!((panel.bounds.x, panel.bounds.y), (200, 150));
+        assert!(panel.take_actions().is_empty());
+
+        panel.handle_event(&UiEvent::MouseMove {
+            x: 200 + PAD_X + 5,
+            y: 150 + PAD_TOP + 5,
+        });
+        panel.handle_event(&UiEvent::MouseClick {
+            x: 200 + PAD_X + 5,
+            y: 150 + PAD_TOP + 5,
+            button: MouseButton::Left,
+            modifiers,
+        });
+        assert!(matches!(
+            panel.take_actions().as_slice(),
+            [WidgetAction::ShopAction { action: 0, .. }]
+        ));
     }
 
     #[test]
