@@ -7,6 +7,9 @@ use crate::driver;
 use crate::game_state::GameState;
 use crate::god::God;
 
+/// Percentage of the original depot rent currently charged.
+const DEPOT_RENT_PERCENT: i32 = 0;
+
 impl GameState {
     /// Calculates adjusted price based on character's barter skill.
     ///
@@ -512,15 +515,15 @@ impl GameState {
     /// Port of `do_depot_cost(int in)` from `svr_do.cpp`
     ///
     /// Calculates the storage cost for depositing an item in the depot.
-    /// Cost is based on item value, power, and special flags.
+    /// Cost is based on item value, power, special flags, and the current rent rate.
     ///
     /// # Arguments
     /// * `item_idx` - The index of the item to calculate depot cost for
     ///
     /// # Returns
-    /// * Storage cost in gold per tick
+    /// * Storage cost in silver per Astonian day
     pub(crate) fn do_depot_cost(&mut self, item_idx: usize) -> i32 {
-        if item_idx == 0 || item_idx >= core::constants::MAXITEM {
+        if DEPOT_RENT_PERCENT == 0 || item_idx == 0 || item_idx >= core::constants::MAXITEM {
             return 0;
         }
 
@@ -540,7 +543,7 @@ impl GameState {
             cost += 20000;
         }
 
-        cost
+        cost * DEPOT_RENT_PERCENT / 100
     }
 
     /// Port of `do_add_depot(int cn, int in)` from `svr_do.cpp`
@@ -590,6 +593,10 @@ impl GameState {
         loop {
             // Calculate total cost for all items in depot
             let total_cost = self.get_depot_cost(cn);
+
+            if total_cost == 0 {
+                break;
+            }
 
             let bank_balance = self.characters[cn].data[13];
 
@@ -753,22 +760,21 @@ impl GameState {
 
                 let item_name = self.items[item_idx].get_name().to_owned();
 
-                // Calculate costs per day (Astonian and Earth)
-                let astonian_cost = storage_cost;
-                let earth_cost = storage_cost * TICKS; // TICKS*Astonian days per Earth day
-
-                self.do_character_log(
-                    cn,
-                    FontColor::Yellow,
-                    &format!(
+                let message = if storage_cost == 0 {
+                    format!("You deposited {}.\n", item_ref)
+                } else {
+                    // TICKS Astonian days pass per Earth day.
+                    let earth_cost = storage_cost * TICKS;
+                    format!(
                         "You deposited {}. The rent is {}G {}S per Astonian day or {}G {}S per Earth day.\n",
                         item_ref,
-                        astonian_cost / 100,
-                        astonian_cost % 100,
+                        storage_cost / 100,
+                        storage_cost % 100,
                         earth_cost / 100,
                         earth_cost % 100
-                    ),
-                );
+                    )
+                };
+                self.do_character_log(cn, FontColor::Yellow, &message);
 
                 chlog!(
                     cn,
@@ -840,8 +846,54 @@ impl GameState {
     /// # Arguments
     /// * `cn` - Character index
     pub(crate) fn do_depot(&mut self, cn: usize) {
-        self.do_character_log(cn, core::types::FontColor::Yellow, "This is your bank depot. You can store up to 62 items here. But you have to pay a rent for each item.\n");
+        let message = if DEPOT_RENT_PERCENT == 0 {
+            "This is your bank depot. You can store up to 62 items here for free.\n"
+        } else {
+            "This is your bank depot. You can store up to 62 items here. You have to pay rent for each item.\n"
+        };
+        self.do_character_log(cn, core::types::FontColor::Yellow, message);
         // Match original `do_depot`: immediately open the depot (shop-style) UI.
         self.do_look_depot(cn, cn);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_helpers::{add_test_player, attach_test_socket, logged_text, with_test_gs};
+
+    #[test]
+    fn depot_storage_is_free_and_items_remain_transferable_without_a_balance() {
+        with_test_gs(|gs| {
+            let (cn, nr) = add_test_player(gs);
+            attach_test_socket(gs, nr);
+            gs.characters[cn].flags |= CharacterFlags::God.bits();
+            gs.items[10].used = core::constants::USE_ACTIVE;
+            gs.items[10].value = 160_000;
+            gs.items[10].power = 100;
+            gs.items[10].flags = ItemFlags::IF_LABYDESTROY.bits();
+            gs.characters[cn].citem = 10;
+            gs.characters[cn].data[13] = -1;
+            gs.characters[cn].depot_cost = 7;
+
+            assert_eq!(gs.do_depot_cost(10), 0);
+            gs.do_depot_char(cn, cn, 0);
+            assert_eq!(gs.characters[cn].citem, 0);
+            assert_eq!(gs.characters[cn].depot[0], 10);
+            let log = logged_text(gs, nr);
+            assert!(log.contains("You deposited"));
+            assert!(!log.contains("rent"));
+            assert_eq!(gs.get_depot_cost(cn), 0);
+            gs.do_pay_depot(cn);
+
+            assert_eq!(gs.characters[cn].data[13], -1);
+            assert_eq!(gs.characters[cn].depot[0], 10);
+            assert_eq!(gs.items[10].used, core::constants::USE_ACTIVE);
+            assert_eq!(gs.characters[cn].depot_sold, 0);
+            assert_eq!(gs.characters[cn].depot_cost, 7);
+            gs.do_depot_char(cn, cn, 0);
+            assert_eq!(gs.characters[cn].depot[0], 0);
+            assert!(gs.characters[cn].item.contains(&10));
+        });
     }
 }

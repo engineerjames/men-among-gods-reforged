@@ -211,6 +211,17 @@ impl TitleBar {
         self.bounds = Bounds::new(x, y, width, TITLE_BAR_H as u32);
     }
 
+    /// Replaces the label shown in the bar.
+    ///
+    /// # Arguments
+    ///
+    /// * `title` - New label text.
+    pub fn set_title(&mut self, title: &str) {
+        if self.title != title {
+            title.clone_into(&mut self.title);
+        }
+    }
+
     /// Returns whether the panel is pinned (drag-locked).
     ///
     /// # Returns

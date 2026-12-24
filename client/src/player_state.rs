@@ -1,7 +1,7 @@
 pub use mag_core::quests::CompletionSnapshot;
 use mag_core::{
     circular_buffer::CircularBuffer,
-    constants::{MAX_SPEEDTAB_INDEX, TICKS},
+    constants::{MAX_SPEEDTAB_INDEX, MF_BANK, TICKS, TILEX, TILEY},
     logout_reasons::get_exit_reason,
     server_commands::{ServerCommand, ServerCommandData, ServerCommandType},
     types::ClientPlayer,
@@ -29,8 +29,12 @@ pub struct PlayerState {
     message_log: CircularBuffer<LogMessage>,
     should_show_look: bool,
     should_show_shop: bool,
-    /// `true` when the currently open shop is a corpse grave (all prices are 0).
+    /// `true` when the currently open shop is a corpse grave, not a depot.
     shop_is_grave: bool,
+    /// `true` when the open depot was opened on a bank tile, so stepping off
+    /// bank tiles closes it. Gods may open the depot anywhere, which leaves
+    /// this `false`.
+    depot_needs_bank: bool,
     shop_refresh_requested: bool,
     look_timer: f32,
     character_info: ClientPlayer,
@@ -82,6 +86,7 @@ impl Default for PlayerState {
             should_show_look: false,
             should_show_shop: false,
             shop_is_grave: false,
+            depot_needs_bank: false,
             shop_refresh_requested: false,
             look_timer: 0.0,
             character_info: ClientPlayer::default(),
@@ -214,9 +219,8 @@ impl PlayerState {
     /// Returns `true` when the currently open shop represents a corpse/grave
     /// rather than a merchant.
     ///
-    /// Determined by whether all shop items have a price of zero: merchant
-    /// items always carry a non-zero barter price, while corpse items are
-    /// always free to take.
+    /// Depots are identified by their target flag. Other shops with no
+    /// non-zero item prices are treated as graves.
     ///
     /// # Returns
     ///
@@ -230,6 +234,26 @@ impl PlayerState {
         if self.should_show_shop {
             self.should_show_shop = false;
             self.shop_refresh_requested = false;
+            self.depot_needs_bank = false;
+        }
+    }
+
+    /// Returns whether the player's own tile (the map center) is a bank tile.
+    ///
+    /// # Returns
+    ///
+    /// * `true` when the center tile carries [`MF_BANK`], otherwise `false`.
+    fn on_bank_tile(&self) -> bool {
+        self.map
+            .tile_at_xy(TILEX / 2, TILEY / 2)
+            .is_some_and(|tile| tile.flags2 & MF_BANK != 0)
+    }
+
+    /// Closes a depot that was opened on a bank tile once the player is no
+    /// longer standing on one.
+    fn close_depot_if_left_bank(&mut self) {
+        if self.should_show_shop && self.depot_needs_bank && !self.on_bank_tile() {
+            self.close_shop();
         }
     }
 
@@ -468,40 +492,44 @@ impl PlayerState {
     /// # Arguments
     /// * `command` - The parsed [`ServerCommand`] to apply.
     pub fn update_from_server_command(&mut self, command: &ServerCommand) {
-        match command.header {
+        let scrolled = match command.header {
             ServerCommandType::ScrollDown => {
                 self.map.scroll_down();
-                return;
+                true
             }
             ServerCommandType::ScrollUp => {
                 self.map.scroll_up();
-                return;
+                true
             }
             ServerCommandType::ScrollLeft => {
                 self.map.scroll_left();
-                return;
+                true
             }
             ServerCommandType::ScrollRight => {
                 self.map.scroll_right();
-                return;
+                true
             }
             ServerCommandType::ScrollLeftDown => {
                 self.map.scroll_left_down();
-                return;
+                true
             }
             ServerCommandType::ScrollLeftUp => {
                 self.map.scroll_left_up();
-                return;
+                true
             }
             ServerCommandType::ScrollRightDown => {
                 self.map.scroll_right_down();
-                return;
+                true
             }
             ServerCommandType::ScrollRightUp => {
                 self.map.scroll_right_up();
-                return;
+                true
             }
-            _ => {}
+            _ => false,
+        };
+        if scrolled {
+            self.close_depot_if_left_bank();
+            return;
         }
 
         match &command.structured_data {
@@ -789,11 +817,12 @@ impl PlayerState {
                     if should_commit_shop {
                         self.should_show_shop = true;
                         self.shop_target = self.incoming_look;
-                        // Detect graves: merchant items always have a non-zero barter
-                        // price, while corpse (grave) items are always free (price == 0).
-                        self.shop_is_grave = !(0..62usize).any(|i| {
-                            self.shop_target.item(i) != 0 && self.shop_target.price(i) != 0
-                        });
+                        let is_depot = self.shop_target.nr() & 0x8000 != 0;
+                        self.shop_is_grave = !is_depot
+                            && !(0..62usize).any(|i| {
+                                self.shop_target.item(i) != 0 && self.shop_target.price(i) != 0
+                            });
+                        self.depot_needs_bank = is_depot && self.on_bank_tile();
                     }
                 }
             }
@@ -832,6 +861,8 @@ impl PlayerState {
                     *ch_aspeed,
                     *ch_proz,
                 );
+                // Teleports redraw the map in place instead of scrolling it.
+                self.close_depot_if_left_bank();
             }
             ServerCommandData::SetLight8 {
                 start_index,
@@ -1135,5 +1166,156 @@ mod tests {
         assert!(ps.should_show_shop());
         assert_eq!(ps.shop_target().item(0), 0);
         assert!(ps.shop_is_grave());
+    }
+
+    /// Marks the player's center map tile as a bank tile.
+    ///
+    /// # Arguments
+    ///
+    /// * `ps` - Player state whose map is edited.
+    fn set_center_bank(ps: &mut PlayerState) {
+        let idx = GameMap::tile_index(TILEX / 2, TILEY / 2).unwrap();
+        ps.map_mut().tile_at_index_mut(idx).unwrap().flags2 = MF_BANK;
+    }
+
+    /// Builds a scroll packet, as sent when the player steps one tile.
+    ///
+    /// # Returns
+    ///
+    /// * A `ScrollRight` server command.
+    fn scroll_right() -> ServerCommand {
+        ServerCommand {
+            header: ServerCommandType::ScrollRight,
+            structured_data: ServerCommandData::Empty,
+            _payload: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn depot_closes_when_stepping_off_bank_tiles() {
+        let mut ps = PlayerState::default();
+        set_center_bank(&mut ps);
+        apply_commands(&mut ps, &shop_sequence(0, 0x8001, 33, vec![]));
+        assert!(ps.should_show_shop());
+
+        // Every tile around the center is a bank tile, so the next step stays inside.
+        let mark_all = |ps: &mut PlayerState, flags2| {
+            for idx in 0..ps.map().len() {
+                ps.map_mut().tile_at_index_mut(idx).unwrap().flags2 = flags2;
+            }
+        };
+        mark_all(&mut ps, MF_BANK);
+        ps.update_from_server_command(&scroll_right());
+        assert!(ps.should_show_shop());
+
+        mark_all(&mut ps, 0);
+        ps.update_from_server_command(&scroll_right());
+        assert!(!ps.should_show_shop());
+    }
+
+    #[test]
+    fn depot_opened_off_bank_and_merchant_shops_stay_open_while_walking() {
+        // Gods may open the depot anywhere.
+        let mut ps = PlayerState::default();
+        apply_commands(&mut ps, &shop_sequence(0, 0x8001, 33, vec![]));
+        ps.update_from_server_command(&scroll_right());
+        assert!(ps.should_show_shop());
+
+        let mut ps = PlayerState::default();
+        set_center_bank(&mut ps);
+        let item = Look6Entry {
+            index: 0,
+            item: 170,
+            price: 5,
+        };
+        apply_commands(&mut ps, &shop_sequence(0, 7, 33, vec![item]));
+        ps.update_from_server_command(&scroll_right());
+        assert!(ps.should_show_shop());
+    }
+
+    #[test]
+    fn depot_is_not_a_grave_even_when_items_are_free_or_empty() {
+        for entries in [
+            vec![],
+            vec![Look6Entry {
+                index: 0,
+                item: 170,
+                price: 0,
+            }],
+            vec![Look6Entry {
+                index: 0,
+                item: 170,
+                price: 5,
+            }],
+        ] {
+            let mut ps = PlayerState::default();
+            apply_commands(&mut ps, &shop_sequence(0, 0x8001, 33, entries));
+            assert!(ps.should_show_shop());
+            assert!(!ps.shop_is_grave());
+        }
+    }
+
+    #[test]
+    fn depot_allows_inventory_scroll_and_clicks_without_closing() {
+        use crate::ui::{
+            hud::{
+                inventory_panel::{InventoryPanel, InventoryPanelData},
+                shop_panel::{ShopPanel, ShopPanelData},
+            },
+            keymodifiers::KeyModifiers,
+            widget::{Bounds, EventResponse, MouseButton, UiEvent, Widget, WidgetAction},
+        };
+        use sdl2::pixels::Color;
+
+        let mut ps = PlayerState::default();
+        apply_commands(&mut ps, &shop_sequence(0, 0x8001, 33, vec![]));
+        let mut panel = ShopPanel::new(Bounds::new(100, 100, 300, 300), Color::RGBA(0, 0, 0, 180));
+        panel.update_data(ShopPanelData {
+            items: [0; 62],
+            prices: [0; 62],
+            pl_price: 0,
+            shop_nr: ps.shop_target().nr(),
+            citem: 0,
+            visible: ps.should_show_shop(),
+            is_grave: ps.shop_is_grave(),
+        });
+        let mut inventory =
+            InventoryPanel::new(Bounds::new(500, 100, 250, 300), Color::RGBA(0, 0, 0, 180));
+        inventory.update_data(InventoryPanelData {
+            items: [0; 40],
+            items_p: [0; 40],
+            worn: [0; 20],
+            worn_p: [0; 20],
+            citem: 0,
+            citem_p: 0,
+            gold: 0,
+            selected_char: 0,
+            shift_held: false,
+        });
+        inventory.toggle();
+
+        panel.handle_event(&UiEvent::MouseMove { x: 150, y: 150 });
+        let scroll = UiEvent::MouseWheel {
+            x: 515,
+            y: 140,
+            delta: -1,
+        };
+        assert_eq!(panel.handle_event(&scroll), EventResponse::Ignored);
+        assert_eq!(inventory.handle_event(&scroll), EventResponse::Consumed);
+
+        let click = UiEvent::MouseClick {
+            x: 515,
+            y: 140,
+            button: MouseButton::Left,
+            modifiers: KeyModifiers::default(),
+        };
+        assert_eq!(panel.handle_event(&click), EventResponse::Ignored);
+        assert_eq!(inventory.handle_event(&click), EventResponse::Consumed);
+        assert!(matches!(
+            inventory.take_actions().as_slice(),
+            [WidgetAction::InvAction { b: 2, .. }]
+        ));
+        assert!(panel.take_actions().is_empty());
+        assert!(ps.should_show_shop());
     }
 }

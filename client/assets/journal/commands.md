@@ -80,7 +80,7 @@ Deposit money. Bank only.
 Withdraw money. Bank only.
 
 **#depot**
-Open your bank depot (62 slots, rent per item). Bank only.
+Open your bank depot (62 slots, free storage). Bank only.
 
 **#gold <amount>**
 Take gold from your purse onto your cursor to give or drop.
