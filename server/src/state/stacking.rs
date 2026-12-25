@@ -528,4 +528,38 @@ pub(crate) mod tests {
             assert_eq!(gs.characters[cn].gold, 10_000 - 400 + 3 * 25);
         });
     }
+
+    #[test]
+    fn seed_world_only_stores_template_stack_limits() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/world_seed.wsnap");
+        let seed = server::keydb::snapshot::WorldSnapshot::from_file(&path).unwrap();
+        for (i, item) in seed.items.iter().enumerate() {
+            assert!(
+                item.future == [0; 3] && item.future3 == [0; 9],
+                "item {i} has non-zero future data: {:?} {:?}",
+                item.future,
+                item.future3
+            );
+        }
+        let mut stackable = 0;
+        for (i, temp) in seed.item_templates.iter().enumerate() {
+            let mut rest = temp.future3;
+            rest[core::constants::ITEM_STACK_MAX_IDX] = 0;
+            assert!(
+                temp.future == [0; 3] && rest == [0; 9],
+                "template {i} has non-zero future data: {:?} {:?}",
+                temp.future,
+                temp.future3
+            );
+            let max = temp.future3[core::constants::ITEM_STACK_MAX_IDX];
+            if max != 0 {
+                assert!(
+                    max as u32 == temp.stack_limit(),
+                    "template {i} max stack {max} is not usable"
+                );
+                stackable += 1;
+            }
+        }
+        assert!(stackable > 0, "no stackable templates in the seed world");
+    }
 }

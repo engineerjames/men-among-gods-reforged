@@ -1,0 +1,122 @@
+# stackable_items.uiscript — UI test for stackable items in the backpack.
+#
+# A new character says the god password, creates four Healing Potions (template
+# 101, max stack 10) and one Mana Potion, then opens the inventory (I) and:
+#   - looks at the stack (right-click): "There are 4 in this stack (at most 10)."
+#   - Ctrl+clicks it to split one onto the cursor, Shift+clicks it back (merge)
+#   - Ctrl+Shift+clicks it to split half (2) and drops them into an empty cell
+#   - uses (left-click) one potion from the 2-stack, leaving 1 in place
+# Inspect the screenshots for the count badges; the driver asserts the chat.
+#
+# Run it through the driver (picks the character, asserts on chat):
+#   ./scripts/automation/stackable_items.sh [--skip-build] [--skip-stack] [--down-stack]
+# or without the chat assertion:
+#   ./scripts/perf_client.sh --script scripts/automation/stackable_items.uiscript --no-sample
+#
+# A fresh character's backpack is empty, so the potions land in cells 0 (Healing,
+# stacked) and 1 (Mana); cell 2 starts empty.
+#
+# Variables: MAG_GOD_PASSWORD (from .env, never screenshotted) plus the MAG_AUTO_*
+# account variables provided by perf_client.sh.
+
+wait_scene login 30
+wait 1
+
+# --- Register + log in --------------------------------------------------------
+click @login.new_account
+wait_scene new_account
+click @new_account.email
+type ${MAG_AUTO_EMAIL}
+click @new_account.username
+type ${MAG_AUTO_USERNAME}
+click @new_account.password
+type ${MAG_AUTO_PASSWORD}
+click @new_account.confirm_password
+type ${MAG_AUTO_PASSWORD}
+click @new_account.create
+wait_scene login 90
+click @login.username
+type ${MAG_AUTO_USERNAME}
+click @login.password
+type ${MAG_AUTO_PASSWORD}
+click @login.login
+wait_scene char_select 90
+wait 2
+
+# --- Create a character and enter the world -----------------------------------
+click @char_select.create
+wait_scene char_create
+click @char_create.name
+type ${MAG_AUTO_CHARACTER}
+click @char_create.create
+wait_scene char_select 90
+wait 3
+click @char_select.play
+wait_scene game 90
+wait 5
+
+# --- Become a god and create the potions --------------------------------------
+# Chat lines go through the say throttle, so every command waits 1.3 s.
+key Return
+type ${MAG_GOD_PASSWORD}
+key Return
+wait 2
+repeat 4
+key Return
+type /create 101
+key Return
+wait 1.3
+end
+key Return
+type /create 102
+key Return
+wait 1.3
+
+# --- A stack of four ----------------------------------------------------------
+key i
+wait 1
+screenshot ${MAG_AUTO_RUN_DIR}/screens/01-stack-of-four.png
+click @game.inventory_slot_0 right
+wait 1
+screenshot ${MAG_AUTO_RUN_DIR}/screens/02-look-at-stack.png
+
+# --- Ctrl+click splits one onto the cursor, Shift+click merges it back ---------
+keydown "Left Ctrl"
+click @game.inventory_slot_0
+keyup "Left Ctrl"
+wait 1
+move @game.inventory_slot_3
+wait 0.3
+screenshot ${MAG_AUTO_RUN_DIR}/screens/03-split-one.png
+keydown "Left Shift"
+click @game.inventory_slot_0
+keyup "Left Shift"
+wait 1
+screenshot ${MAG_AUTO_RUN_DIR}/screens/04-merged-back.png
+
+# --- Ctrl+Shift+click splits half and drops it into an empty cell --------------
+keydown "Left Ctrl"
+keydown "Left Shift"
+click @game.inventory_slot_0
+keyup "Left Shift"
+keyup "Left Ctrl"
+wait 1
+move @game.inventory_slot_3
+wait 0.3
+screenshot ${MAG_AUTO_RUN_DIR}/screens/05-split-half.png
+keydown "Left Shift"
+click @game.inventory_slot_2
+keyup "Left Shift"
+wait 1
+click @game.inventory_slot_2 right
+wait 1
+screenshot ${MAG_AUTO_RUN_DIR}/screens/06-two-stacks.png
+
+# --- Using one potion keeps the rest of the stack in place ---------------------
+click @game.inventory_slot_2
+wait 1.5
+click @game.inventory_slot_0 right
+wait 1
+screenshot ${MAG_AUTO_RUN_DIR}/screens/07-used-one.png
+log AUTOMATION_STEP done
+quit
