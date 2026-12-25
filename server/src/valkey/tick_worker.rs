@@ -317,7 +317,10 @@ impl TickValkeyClient {
     ///
     /// * `Ok(())` when the request was queued.
     /// * `Err(TickValkeySendError)` when the worker has already stopped.
-    pub fn submit_delete_api_character(&self, character_id: u64) -> Result<(), TickValkeySendError> {
+    pub fn submit_delete_api_character(
+        &self,
+        character_id: u64,
+    ) -> Result<(), TickValkeySendError> {
         self.tx
             .send(TickValkeyRequest::DeleteApiCharacter { character_id })
             .map_err(|_| TickValkeySendError)

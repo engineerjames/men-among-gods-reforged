@@ -100,8 +100,8 @@ async fn main() -> anyhow::Result<()> {
     // local-tool convention); ignored if absent.
     let _ = dotenvy::dotenv();
 
-    // Install ring crypto provider for rustls (required before any TLS use).
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // Install the aws-lc-rs crypto provider for rustls (required before any TLS use).
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let cli = Cli::parse();
 

@@ -95,7 +95,7 @@ fn ensure_crypto_provider_installed() -> Result<(), String> {
         return Ok(());
     }
 
-    if rustls::crypto::ring::default_provider()
+    if rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
         .is_ok()
     {
@@ -295,13 +295,20 @@ impl ServerCertVerifier for TofuVerifier {
 /// # Returns
 ///
 /// * Value returned by `build_rustls_client_config`.
+///
+/// # Panics
+///
+/// * If the rustls crypto provider cannot be installed or does not support
+///   the safe default protocol versions.
 pub fn build_rustls_client_config() -> ClientConfig {
     if let Err(err) = ensure_crypto_provider_installed() {
         panic!("{err}");
     }
 
     let verifier = Arc::new(TofuVerifier::new());
-    ClientConfig::builder()
+    ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()
+        .expect("aws-lc-rs supports the default TLS protocol versions")
         .dangerous()
         .with_custom_certificate_verifier(verifier)
         .with_no_client_auth()

@@ -81,8 +81,19 @@ impl ServerCertVerifier for AcceptAnyVerifier {
 }
 
 /// Builds a [`ClientConfig`] that accepts any server certificate.
+///
+/// # Returns
+///
+/// * A client config using the aws-lc-rs provider and a verifier that trusts
+///   every certificate.
+///
+/// # Panics
+///
+/// * If the provider does not support the safe default protocol versions.
 fn build_accept_any_tls_config() -> ClientConfig {
-    ClientConfig::builder()
+    ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()
+        .expect("aws-lc-rs supports the default TLS protocol versions")
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(AcceptAnyVerifier))
         .with_no_client_auth()

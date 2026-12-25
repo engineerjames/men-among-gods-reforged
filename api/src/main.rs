@@ -149,17 +149,18 @@ async fn connect_valkey_with_retry(
         }
     }
 
-    Err(last_error.unwrap_or_else(|| Box::new(std::io::Error::other("Failed to connect to Valkey"))))
+    Err(last_error
+        .unwrap_or_else(|| Box::new(std::io::Error::other("Failed to connect to Valkey"))))
 }
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Install the ring crypto provider for rustls before any TLS code runs.
+    // Install the aws-lc-rs crypto provider for rustls before any TLS code runs.
     // Required when multiple crates (axum-server, lettre) both use rustls and
     // the process-level provider cannot be auto-detected from features alone.
-    rustls::crypto::ring::default_provider()
+    rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
-        .map_err(|_| "Failed to install rustls ring crypto provider")?;
+        .map_err(|_| "Failed to install rustls aws-lc-rs crypto provider")?;
 
     let log_level = resolve_log_level();
     let log_file = resolve_log_file();
