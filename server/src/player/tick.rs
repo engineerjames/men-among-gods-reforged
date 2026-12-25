@@ -1,7 +1,9 @@
 use core::{
     constants::{CharacterFlags, SPEEDTAB, TICKS},
     logout_reasons::LogoutReason,
-    server_commands::ServerCommandType,
+    server_commands::{
+        encode_item_count, ItemCountArea, ServerCommandType, ITEM_COUNT_PACKET_LEN,
+    },
 };
 
 use crate::{
@@ -771,6 +773,22 @@ fn plr_change_stats(ctx: &mut PlayerUpdateCtx) {
             ctx.xsend(&buf, 9);
             ctx.player.cpl.item[i] = in_idx as i32;
         }
+
+        // Singles report 0 so the client only ever hears about real stacks.
+        let count = match in_idx {
+            0 => 0,
+            _ => match items[in_idx].stack_count() {
+                1 => 0,
+                n => n.min(u32::from(u16::MAX)) as u16,
+            },
+        };
+        if count != ctx.player.cpl.item_count[i] {
+            ctx.xsend(
+                &encode_item_count(ItemCountArea::Inventory, i as u8, u32::from(count)),
+                ITEM_COUNT_PACKET_LEN,
+            );
+            ctx.player.cpl.item_count[i] = count;
+        }
     }
 
     // worn (20)
@@ -963,6 +981,22 @@ fn plr_change_stats(ctx: &mut PlayerUpdateCtx) {
 
         ctx.xsend(&buf, 5);
         ctx.player.cpl.citem = in_idx as i32;
+    }
+
+    let count = if in_idx != 0 && (in_idx & 0x80000000) == 0 {
+        match items[in_idx].stack_count() {
+            1 => 0,
+            n => n.min(u32::from(u16::MAX)) as u16,
+        }
+    } else {
+        0
+    };
+    if count != ctx.player.cpl.citem_count {
+        ctx.xsend(
+            &encode_item_count(ItemCountArea::Cursor, 0, u32::from(count)),
+            ITEM_COUNT_PACKET_LEN,
+        );
+        ctx.player.cpl.citem_count = count;
     }
 }
 

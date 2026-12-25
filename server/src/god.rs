@@ -273,11 +273,11 @@ impl God {
     /// slot, so callers may keep using it after [`God::give_character_item`].
     /// Matching partial stacks are absorbed into it (their ids are freed):
     ///
-    /// 1. A partial stack with room for all of `item_id` is absorbed and its slot reused.
+    /// 1. If the partial stacks have room for all of `item_id`, the overflow
+    ///    tops up the later partials and the first partial is absorbed (its
+    ///    slot is reused).
     /// 2. Otherwise, with a free slot, partial stacks are topped up from
     ///    `item_id` (keeping at least one) and the free slot is used.
-    /// 3. Otherwise, if the partial stacks have room for everything, the
-    ///    overflow tops up the others and the first partial is absorbed.
     ///
     /// Nothing changes when no slot can be found.
     ///
@@ -312,27 +312,18 @@ impl God {
             Some(slot)
         };
 
-        if let Some(&slot) = partials
+        let room: u32 = partials
             .iter()
-            .find(|&&slot| gs.items[held(gs, slot)].stack_count() + count <= limit)
-        {
-            return absorb(gs, slot);
-        }
-        if let Some(free_slot) = free_slot {
+            .map(|&slot| limit - gs.items[held(gs, slot)].stack_count())
+            .sum();
+        let Some((&first, rest)) = partials.split_first().filter(|_| room >= count) else {
+            let free_slot = free_slot?;
             for &slot in &partials {
                 let other = held(gs, slot);
                 gs.merge_item_stack(item_id, other, 1);
             }
             return Some(free_slot);
-        }
-        let room: u32 = partials
-            .iter()
-            .map(|&slot| limit - gs.items[held(gs, slot)].stack_count())
-            .sum();
-        let (&first, rest) = partials.split_first()?;
-        if room < count {
-            return None;
-        }
+        };
         for &slot in rest {
             let overflow = (gs.items[item_id].stack_count()
                 + gs.items[held(gs, first)].stack_count())
@@ -980,7 +971,7 @@ impl God {
     }
 
     /// Try to drop an item near a tile while reusing an existing game-state borrow.
-    fn drop_item_fuzzy(gs: &mut GameState, nr: usize, x: usize, y: usize) -> bool {
+    pub(crate) fn drop_item_fuzzy(gs: &mut GameState, nr: usize, x: usize, y: usize) -> bool {
         let positions_to_try: [(usize, usize); 25] = [
             (x, y),
             (x + 1, y),
