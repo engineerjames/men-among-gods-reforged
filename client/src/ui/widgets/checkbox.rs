@@ -149,7 +149,7 @@ impl Widget for Checkbox {
         let box_rect = sdl2::rect::Rect::new(box_x, box_y, BOX_SIZE, BOX_SIZE);
 
         // Outline
-        ctx.canvas.set_blend_mode(BlendMode::Blend);
+        ctx.canvas.set_blend_mode(BlendMode::BLEND);
         ctx.canvas.set_draw_color(Color::RGBA(180, 180, 200, 220));
         ctx.canvas.draw_rect(box_rect)?;
 
@@ -193,11 +193,11 @@ impl Widget for Checkbox {
                 self.bounds.width,
                 self.bounds.height,
             );
-            ctx.canvas.set_blend_mode(BlendMode::Add);
+            ctx.canvas.set_blend_mode(BlendMode::ADD);
             ctx.canvas
                 .set_draw_color(Color::RGBA(255, 255, 255, self.hover_alpha));
             ctx.canvas.fill_rect(full_rect)?;
-            ctx.canvas.set_blend_mode(BlendMode::Blend);
+            ctx.canvas.set_blend_mode(BlendMode::BLEND);
         }
 
         Ok(())

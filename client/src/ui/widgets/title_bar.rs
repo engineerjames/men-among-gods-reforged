@@ -384,7 +384,7 @@ impl TitleBar {
         );
 
         // Background.
-        ctx.canvas.set_blend_mode(BlendMode::Blend);
+        ctx.canvas.set_blend_mode(BlendMode::BLEND);
         ctx.canvas.set_draw_color(BAR_BG);
         ctx.canvas.fill_rect(bar_rect)?;
 
@@ -428,11 +428,11 @@ impl TitleBar {
 
             // Pin hover highlight.
             if self.hovered_pin {
-                ctx.canvas.set_blend_mode(BlendMode::Add);
+                ctx.canvas.set_blend_mode(BlendMode::ADD);
                 ctx.canvas
                     .set_draw_color(Color::RGBA(255, 255, 255, HOVER_ALPHA));
                 ctx.canvas.fill_rect(pin_sdl)?;
-                ctx.canvas.set_blend_mode(BlendMode::Blend);
+                ctx.canvas.set_blend_mode(BlendMode::BLEND);
             }
         }
 
@@ -461,11 +461,11 @@ impl TitleBar {
 
             // Close hover highlight.
             if self.hovered_close {
-                ctx.canvas.set_blend_mode(BlendMode::Add);
+                ctx.canvas.set_blend_mode(BlendMode::ADD);
                 ctx.canvas
                     .set_draw_color(Color::RGBA(255, 255, 255, HOVER_ALPHA));
                 ctx.canvas.fill_rect(close_sdl)?;
-                ctx.canvas.set_blend_mode(BlendMode::Blend);
+                ctx.canvas.set_blend_mode(BlendMode::BLEND);
             }
         }
 

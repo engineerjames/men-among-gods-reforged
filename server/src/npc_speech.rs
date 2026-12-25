@@ -425,7 +425,7 @@ mod tests {
     #[test]
     fn seed_world_speaks_only_yaml_text_for_covered_templates() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/world_seed.wsnap");
-        let seed = server::keydb::snapshot::WorldSnapshot::from_file(&path).unwrap();
+        let seed = server::valkey::snapshot::WorldSnapshot::from_file(&path).unwrap();
         let warnings = validate_world(&seed.character_templates).unwrap();
         assert!(warnings.is_empty(), "{warnings:#?}");
 

@@ -31,7 +31,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// Maximum number of `GET` commands to pipeline in a single round-trip.
 const PIPELINE_BATCH_SIZE: usize = 4096;
 
-/// TTL applied to reload-request payloads written to KeyDB.
+/// TTL applied to reload-request payloads written to Valkey.
 const RELOAD_REQUEST_TTL_SECS: u64 = 30;
 
 /// Default `limit` for the listing endpoint when the caller does not supply one.
@@ -62,7 +62,7 @@ pub(crate) async fn get_items_bulk(State(state): State<ApiState>) -> Response {
                 Ok(v) => v,
                 Err(e) => {
                     warn!("admin get_items_bulk pipeline failed: {}", e);
-                    return internal_error("keydb_error", "Failed to read items");
+                    return internal_error("valkey_error", "Failed to read items");
                 }
             };
 
@@ -82,7 +82,7 @@ pub(crate) async fn get_items_bulk(State(state): State<ApiState>) -> Response {
                         Json(ErrorResponse::new(
                             "not_seeded",
                             format!(
-                                "Missing item slot {}; the world snapshot has not been seeded into KeyDB",
+                                "Missing item slot {}; the world snapshot has not been seeded into Valkey",
                                 abs
                             ),
                         )),
@@ -149,7 +149,7 @@ pub(crate) async fn list_items(
                 Ok(v) => v,
                 Err(e) => {
                     warn!("admin list_items pipeline failed: {}", e);
-                    return internal_error("keydb_error", "Failed to read items");
+                    return internal_error("valkey_error", "Failed to read items");
                 }
             };
 
@@ -210,7 +210,7 @@ pub(crate) async fn get_item(State(state): State<ApiState>, Path(id): Path<usize
         Ok(v) => v,
         Err(e) => {
             warn!("admin get_item GET {} failed: {}", key, e);
-            return internal_error("keydb_error", "Failed to read item");
+            return internal_error("valkey_error", "Failed to read item");
         }
     };
 
@@ -276,7 +276,7 @@ pub(crate) async fn put_item(
         Ok(v) => v,
         Err(e) => {
             warn!("admin put_item RPUSH failed: {}", e);
-            return internal_error("keydb_error", "Failed to enqueue item patch");
+            return internal_error("valkey_error", "Failed to enqueue item patch");
         }
     };
 
@@ -284,7 +284,7 @@ pub(crate) async fn put_item(
         Ok(v) => v,
         Err(e) => {
             warn!("admin put_item INCR {} failed: {}", ITEM_VERSION_KEY, e);
-            return internal_error("keydb_error", "Failed to bump version");
+            return internal_error("valkey_error", "Failed to bump version");
         }
     };
 
@@ -306,7 +306,7 @@ pub(crate) async fn get_items_version(State(state): State<ApiState>) -> Response
         Ok(v) => v.unwrap_or(0),
         Err(e) => {
             warn!("admin get_items_version GET failed: {}", e);
-            return internal_error("keydb_error", "Failed to read version");
+            return internal_error("valkey_error", "Failed to read version");
         }
     };
     Json(WorldEntityVersionResponse { version }).into_response()
@@ -340,7 +340,7 @@ pub(crate) async fn request_items_reload(
         .await
     {
         warn!("admin request_items_reload SET failed: {}", e);
-        return internal_error("keydb_error", "Failed to enqueue reload request");
+        return internal_error("valkey_error", "Failed to enqueue reload request");
     }
 
     let _: Result<i64, _> = redis::cmd("PUBLISH")
@@ -385,7 +385,7 @@ pub(crate) async fn get_items_reload_status(
         Ok(v) => v,
         Err(e) => {
             warn!("admin get_items_reload_status GET {} failed: {}", key, e);
-            return internal_error("keydb_error", "Failed to read status");
+            return internal_error("valkey_error", "Failed to read status");
         }
     };
 

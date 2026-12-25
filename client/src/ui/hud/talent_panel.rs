@@ -769,7 +769,7 @@ impl Widget for TalentPanel {
             self.bounds.height,
         );
 
-        ctx.canvas.set_blend_mode(BlendMode::Blend);
+        ctx.canvas.set_blend_mode(BlendMode::BLEND);
         ctx.canvas.set_draw_color(self.bg_color);
         ctx.canvas.fill_rect(rect)?;
         ctx.canvas.set_draw_color(self.border_color);

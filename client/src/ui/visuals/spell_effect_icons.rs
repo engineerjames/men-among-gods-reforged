@@ -672,7 +672,7 @@ impl SpellEffectIcons {
     ///
     /// * `Ok(())` on success, or an SDL2 error string.
     pub fn render(&mut self, ctx: &mut RenderContext<'_, '_>) -> Result<(), String> {
-        ctx.canvas.set_blend_mode(BlendMode::Blend);
+        ctx.canvas.set_blend_mode(BlendMode::BLEND);
         let positives = self.positives.clone();
         let negatives = self.negatives.clone();
         self.render_side(ctx, SpellEffectKind::Positive, &positives)?;

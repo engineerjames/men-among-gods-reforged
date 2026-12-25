@@ -1,4 +1,4 @@
-//! Shared KeyDB key schema and helpers for live item editing.
+//! Shared Valkey key schema and helpers for live item editing.
 //!
 //! Mirrors [`crate::map_store`] for the runtime `Item` slice. The `api` crate
 //! exposes admin endpoints that read individual item slots and enqueue
@@ -30,13 +30,13 @@ use bincode::{Decode, Encode};
 //  Key schema
 // ---------------------------------------------------------------------------
 
-/// KeyDB key prefix for individual item slots: `game:item:{idx}`.
+/// Valkey key prefix for individual item slots: `game:item:{idx}`.
 pub const ITEM_KEY_PREFIX: &str = "game:item:";
 
-/// KeyDB list key holding queued [`ItemPatch`] entries (RPUSH/LPOP).
+/// Valkey list key holding queued [`ItemPatch`] entries (RPUSH/LPOP).
 pub const ITEM_PATCH_QUEUE_KEY: &str = "game:item:patch_queue";
 
-/// KeyDB key the API writes a JSON reload payload into to flush the queue.
+/// Valkey key the API writes a JSON reload payload into to flush the queue.
 ///
 /// Carries `{ request_id, requested_at }`. The server's item-patch watcher
 /// drains it via `GETDEL`, applies all queued patches synchronously on the
@@ -46,7 +46,7 @@ pub const ITEM_PATCH_REQUEST_KEY: &str = "game:item:patch_request";
 /// Pub/sub channel name reserved for future automatic patch signalling.
 pub const ITEM_PATCH_PUBSUB_CHANNEL: &str = "game:item:patch";
 
-/// KeyDB counter incremented after every item write through the admin API.
+/// Valkey counter incremented after every item write through the admin API.
 pub const ITEM_VERSION_KEY: &str = "game:meta:item:version";
 
 /// Maximum number of item slots.
@@ -55,7 +55,7 @@ pub const ITEM_VERSION_KEY: &str = "game:meta:item:version";
 /// reach into both modules.
 pub const ITEM_SLOT_COUNT: usize = MAXITEM;
 
-/// Build the KeyDB key for a single item slot.
+/// Build the Valkey key for a single item slot.
 ///
 /// # Arguments
 ///
@@ -68,7 +68,7 @@ pub fn item_key(index: usize) -> String {
     format!("{}{}", ITEM_KEY_PREFIX, index)
 }
 
-/// Build the KeyDB key for an item-patch reload-status response.
+/// Build the Valkey key for an item-patch reload-status response.
 ///
 /// # Arguments
 ///

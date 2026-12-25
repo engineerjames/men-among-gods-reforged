@@ -358,7 +358,7 @@ impl Widget for SkillBar {
             keybinds
         };
 
-        ctx.canvas.set_blend_mode(BlendMode::Blend);
+        ctx.canvas.set_blend_mode(BlendMode::BLEND);
 
         // ── Background image (lazy-loaded) ─────────────────────────────
         // TODO: Update to use the gfx cache once things are settled.

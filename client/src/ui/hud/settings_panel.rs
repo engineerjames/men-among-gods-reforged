@@ -258,7 +258,7 @@ pub(super) fn draw_sub_panel_frame(
     border_color: Color,
 ) -> Result<(), String> {
     let rect = sdl2::rect::Rect::new(bounds.x, bounds.y, bounds.width, bounds.height);
-    ctx.canvas.set_blend_mode(BlendMode::Blend);
+    ctx.canvas.set_blend_mode(BlendMode::BLEND);
     ctx.canvas.set_draw_color(bg_color);
     ctx.canvas.fill_rect(rect)?;
     ctx.canvas.set_draw_color(border_color);
@@ -3213,7 +3213,7 @@ impl Widget for SettingsPanel {
             self.bounds.width,
             self.bounds.height,
         );
-        ctx.canvas.set_blend_mode(BlendMode::Blend);
+        ctx.canvas.set_blend_mode(BlendMode::BLEND);
         ctx.canvas.set_draw_color(self.bg_color);
         ctx.canvas.fill_rect(rect)?;
         ctx.canvas.set_draw_color(self.border_color);
@@ -3252,7 +3252,7 @@ impl Widget for SettingsPanel {
         self.btn_return.render(ctx)?;
 
         if self.active_sub_panel.is_some() {
-            ctx.canvas.set_blend_mode(BlendMode::Blend);
+            ctx.canvas.set_blend_mode(BlendMode::BLEND);
             ctx.canvas.set_draw_color(SUB_PANEL_DIM_OVERLAY);
             ctx.canvas.fill_rect(rect)?;
         }

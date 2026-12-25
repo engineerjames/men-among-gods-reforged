@@ -10,7 +10,7 @@
 #
 # Run (screens land in perf-runs/client-*/screens):
 #   ./scripts/perf_client.sh --script scripts/automation/char_create_more_info.uiscript --no-sample
-# Add --skip-stack --skip-server if KeyDB/API and a game server are already up.
+# Add --skip-stack --skip-server if Valkey/API and a game server are already up.
 #
 # Variables (provided by perf_client.sh): MAG_AUTO_USERNAME, MAG_AUTO_PASSWORD,
 # MAG_AUTO_EMAIL, MAG_AUTO_RUN_DIR.

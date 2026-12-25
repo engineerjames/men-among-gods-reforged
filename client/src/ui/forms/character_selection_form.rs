@@ -509,7 +509,7 @@ impl Widget for CharacterSelectionForm {
             self.bounds.width,
             self.bounds.height,
         );
-        ctx.canvas.set_blend_mode(BlendMode::Blend);
+        ctx.canvas.set_blend_mode(BlendMode::BLEND);
         ctx.canvas.set_draw_color(Color::RGBA(15, 15, 30, 210));
         ctx.canvas.fill_rect(panel_rect)?;
         ctx.canvas.set_draw_color(Color::RGBA(100, 100, 160, 200));

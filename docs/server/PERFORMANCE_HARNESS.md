@@ -6,13 +6,13 @@ bottleneck report.
 
 ## What a run does
 
-1. Brings up KeyDB + the account API with `docker compose` (the game server is
+1. Brings up Valkey + the account API with `docker compose` (the game server is
    deliberately *not* containerised so profilers can attach to it).
 2. Generates host TLS certificates if `certs/` is empty.
 3. Builds the game server on the `profiling` cargo profile with
    `--features measure-time`, which turns every `core::measure!` site into a
    timed entry in `server_perf.log`.
-4. Seeds the world snapshot into KeyDB if needed.
+4. Seeds the world snapshot into Valkey if needed.
 5. Starts that server natively and waits for `127.0.0.1:5555`.
 6. Runs `mag-loadtest` with the requested client count and duration.
 7. Samples the server process (CPU / RSS) throughout, and captures a macOS
@@ -52,7 +52,7 @@ Run `./scripts/perf_loadtest.sh --help` for the full option list.
 
 ## Prerequisites
 
-* A populated `.env` at the repo root (`KEYDB_PASSWORD`, `API_JWT_SECRET`,
+* A populated `.env` at the repo root (`VALKEY_PASSWORD`, `API_JWT_SECRET`,
   `MAG_GOD_PASSWORD`).
 * `docker`, `cargo`, `python3`. The macOS `sample` capture is optional.
 

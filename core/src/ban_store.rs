@@ -1,6 +1,6 @@
-//! Shared ban record model and KeyDB key helpers.
+//! Shared ban record model and Valkey key helpers.
 //!
-//! Ban records are durable operator controls stored in KeyDB and consumed by
+//! Ban records are durable operator controls stored in Valkey and consumed by
 //! the API, game server, and admin tooling. Each active ban is keyed by its
 //! canonical target so there is at most one active ban for an account,
 //! character, or IPv4 address at a time.
@@ -9,13 +9,13 @@ use bincode::{Decode, Encode};
 use serde::{Deserialize, Serialize};
 use std::net::Ipv4Addr;
 
-/// KeyDB set containing all active ban keys.
+/// Valkey set containing all active ban keys.
 pub const BAN_ACTIVE_INDEX_KEY: &str = "game:ban:active:index";
 
-/// KeyDB integer incremented after every ban mutation.
+/// Valkey integer incremented after every ban mutation.
 pub const BAN_VERSION_KEY: &str = "game:ban:version";
 
-/// KeyDB lock key used to serialize active-ban mutations.
+/// Valkey lock key used to serialize active-ban mutations.
 pub const BAN_MUTATION_LOCK_KEY: &str = "admin:bans:lock";
 
 /// Maximum time in milliseconds for a stale ban mutation lock.
@@ -69,11 +69,11 @@ impl BanTarget {
         }
     }
 
-    /// Build the active KeyDB record key for this target.
+    /// Build the active Valkey record key for this target.
     ///
     /// # Returns
     ///
-    /// * Fully formatted KeyDB key.
+    /// * Fully formatted Valkey key.
     pub fn active_key(&self) -> String {
         match self {
             Self::Account { account_id } => ban_account_key(*account_id),
@@ -186,7 +186,7 @@ impl std::error::Error for BanStoreError {}
 ///
 /// # Returns
 ///
-/// * Fully formatted KeyDB key.
+/// * Fully formatted Valkey key.
 pub fn ban_account_key(account_id: u64) -> String {
     format!("game:ban:active:account:{}", account_id)
 }
@@ -199,7 +199,7 @@ pub fn ban_account_key(account_id: u64) -> String {
 ///
 /// # Returns
 ///
-/// * Fully formatted KeyDB key.
+/// * Fully formatted Valkey key.
 pub fn ban_character_key(character_id: u64) -> String {
     format!("game:ban:active:character:{}", character_id)
 }
@@ -212,7 +212,7 @@ pub fn ban_character_key(character_id: u64) -> String {
 ///
 /// # Returns
 ///
-/// * Fully formatted KeyDB key.
+/// * Fully formatted Valkey key.
 pub fn ban_ipv4_key(address: u32) -> String {
     format!("game:ban:active:ipv4:{}", address)
 }

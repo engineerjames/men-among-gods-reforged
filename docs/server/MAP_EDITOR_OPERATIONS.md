@@ -11,7 +11,7 @@ Use live apply when you need a targeted patch without a restart. Use offline imp
 
 - Admin API token (`MAG_ADMIN_API_TOKEN`) with access to `/admin/world/map/*`.
 - API base URL (`MAG_API_BASE_URL`).
-- KeyDB connectivity from API and server.
+- Valkey connectivity from API and server.
 - A rollback snapshot captured immediately before any production change.
 
 ## Path A: Live Apply on Running Server

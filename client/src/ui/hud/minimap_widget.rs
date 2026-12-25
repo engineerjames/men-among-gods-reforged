@@ -1,7 +1,11 @@
 //! A toggleable minimap viewport widget.
 
+use std::ops::Range;
+
+use mag_core::constants::{INVIS, SPR_EMPTY};
 use sdl2::pixels::Color;
 
+use crate::types::map::CMapTile;
 use crate::ui::RenderContext;
 use crate::ui::style::{Background, Border};
 use crate::ui::widget::{Bounds, EventResponse, UiEvent, Widget};
@@ -66,6 +70,67 @@ const PANEL_BG: Color = Color::RGBA(10, 10, 30, 200);
 
 /// Border color for the panel frame.
 const PANEL_BORDER_COLOR: Color = Color::RGBA(120, 120, 140, 220);
+
+/// RGBA color of the player-position marker.
+const PLAYER_MARKER_RGBA: [u8; 4] = [0xFF, 0xFF, 0xFF, 0xFF];
+
+/// Returns the color a view-grid tile contributes to the persistent world map.
+///
+/// Hidden (`INVIS`) tiles and tiles whose background is `SPR_EMPTY` are
+/// skipped. The server sends `SPR_EMPTY` (an opaque, near-black sprite) for
+/// off-world tiles and for the border bands of the view grid that it never
+/// fills in, so painting it would draw a black frame around the view and wipe
+/// explored cells as that frame scrolls across them. Sprites whose average
+/// color is `(0, 0, 0)` (fully transparent) are skipped too. A visible item
+/// overrides the background.
+///
+/// # Arguments
+///
+/// * `tile` - View-grid tile after `engine_tick` has resolved `obj1`.
+/// * `avg_color` - Looks up the average color of a sprite ID.
+///
+/// # Returns
+///
+/// * `Some((r, g, b))` to paint, or `None` to leave the world-map cell as is.
+pub fn tile_color(
+    tile: &CMapTile,
+    mut avg_color: impl FnMut(usize) -> (u8, u8, u8),
+) -> Option<(u8, u8, u8)> {
+    if tile.flags & INVIS != 0 || tile.ba_sprite == SPR_EMPTY as i16 {
+        return None;
+    }
+    let mut sprite_color = |id: i32| {
+        let (r, g, b) = avg_color(usize::try_from(id).ok().filter(|&id| id != 0)?);
+        ((r | g | b) != 0).then_some((r, g, b))
+    };
+    sprite_color(tile.obj1).or_else(|| sprite_color(i32::from(tile.ba_sprite)))
+}
+
+/// Returns the viewport rows (or columns) that display one sampled world cell.
+///
+/// When zoomed out some world cells are skipped by the nearest-neighbour
+/// sampling; those still get the single nearest viewport row so a marker on
+/// them stays visible.
+///
+/// # Arguments
+///
+/// * `offset` - World-cell offset from the sampled window's origin.
+/// * `sample` - World cells sampled along this axis.
+/// * `view` - Viewport pixels along this axis.
+///
+/// # Returns
+///
+/// * Non-empty range of viewport indices, clamped to `0..view`.
+fn view_span(offset: usize, sample: usize, view: usize) -> Range<usize> {
+    let start = (offset * view).div_ceil(sample).min(view);
+    let end = ((offset + 1) * view).div_ceil(sample).min(view);
+    if start < end {
+        start..end
+    } else {
+        let nearest = (offset * view / sample).min(view - 1);
+        nearest..nearest + 1
+    }
+}
 
 // ---------------------------------------------------------------------------
 // MinimapWidget
@@ -177,6 +242,21 @@ impl MinimapWidget {
         self.zoom_out_button.set_hovered(false);
     }
 
+    /// Named automation targets for the visible minimap window.
+    ///
+    /// # Returns
+    ///
+    /// * `minimap_zoom_in` / `minimap_zoom_out` bounds; empty while hidden.
+    pub fn automation_targets(&self) -> Vec<(&'static str, Bounds)> {
+        if !self.visible {
+            return Vec::new();
+        }
+        vec![
+            ("minimap_zoom_in", *self.zoom_in_button.bounds()),
+            ("minimap_zoom_out", *self.zoom_out_button.bounds()),
+        ]
+    }
+
     /// Returns whether the map viewport is currently visible.
     ///
     /// # Returns
@@ -286,8 +366,9 @@ impl MinimapWidget {
     /// the next render pass.
     ///
     /// This samples a square world window centered on the player position,
-    /// clamped to world bounds, and rescales it into the fixed
-    /// [`MINIMAP_WIDGET_VIEW_SIZE`]² output buffer.
+    /// clamped to world bounds, rescales it into the fixed
+    /// [`MINIMAP_WIDGET_VIEW_SIZE`]² output buffer, and overlays the player
+    /// marker.
     ///
     /// # Arguments
     ///
@@ -323,6 +404,20 @@ impl MinimapWidget {
                 self.viewport_pixels[dst + 1] = xmap[src + 1];
                 self.viewport_pixels[dst + 2] = xmap[src + 2];
                 self.viewport_pixels[dst + 3] = xmap[src + 3];
+            }
+        }
+
+        // The marker is drawn on the sampled viewport rather than baked into
+        // the world buffer, so it never leaves stale dots behind (e.g. after a
+        // teleport) and survives zoomed-out sampling.
+        let marker_x = usize::from(center_x).wrapping_sub(mapx as usize);
+        let marker_y = usize::from(center_y).wrapping_sub(mapy as usize);
+        if marker_x < sample && marker_y < sample {
+            for row in view_span(marker_x, sample, view) {
+                for col in view_span(marker_y, sample, view) {
+                    let dst = (row * view + col) * 4;
+                    self.viewport_pixels[dst..dst + 4].copy_from_slice(&PLAYER_MARKER_RGBA);
+                }
             }
         }
 
@@ -440,7 +535,7 @@ impl Widget for MinimapWidget {
 
             // Ensure we are in normal alpha-blend mode; prior render passes
             // (e.g. spell effects) may have left the canvas in Add or None.
-            ctx.canvas.set_blend_mode(sdl2::render::BlendMode::Blend);
+            ctx.canvas.set_blend_mode(sdl2::render::BlendMode::BLEND);
 
             ctx.gfx.ensure_minimap_texture();
             if let Some(tex) = ctx.gfx.minimap_texture.as_mut() {
@@ -566,6 +661,67 @@ mod tests {
         assert!(w.viewport_dirty);
         // Spot-check that pixels were copied.
         assert_eq!(w.viewport_pixels[0], 42);
+    }
+
+    #[test]
+    fn tile_color_skips_spr_empty_and_hidden_tiles() {
+        let avg = |id: usize| {
+            if id == SPR_EMPTY as usize {
+                (0, 1, 2)
+            } else {
+                (10, 20, 30)
+            }
+        };
+
+        // Border-band / off-world tile as sent by the server: SPR_EMPTY, not INVIS.
+        let band = CMapTile {
+            ba_sprite: SPR_EMPTY as i16,
+            ..CMapTile::default()
+        };
+        assert_eq!(tile_color(&band, avg), None);
+
+        let hidden = CMapTile {
+            ba_sprite: 5,
+            flags: INVIS,
+            ..CMapTile::default()
+        };
+        assert_eq!(tile_color(&hidden, avg), None);
+
+        assert_eq!(tile_color(&CMapTile::default(), avg), None);
+    }
+
+    #[test]
+    fn tile_color_prefers_opaque_item_over_background() {
+        let tile = CMapTile {
+            ba_sprite: 5,
+            obj1: 7,
+            ..CMapTile::default()
+        };
+        let avg = |id: usize| if id == 7 { (1, 2, 3) } else { (10, 20, 30) };
+        assert_eq!(tile_color(&tile, avg), Some((1, 2, 3)));
+
+        let transparent_item = |id: usize| if id == 7 { (0, 0, 0) } else { (10, 20, 30) };
+        assert_eq!(tile_color(&tile, transparent_item), Some((10, 20, 30)));
+    }
+
+    #[test]
+    fn player_marker_visible_at_every_zoom_level() {
+        let xmap = vec![0u8; WORLD_SIZE * WORLD_SIZE * 4];
+        for zoom in 0..ZOOM_SAMPLE_SIZES.len() {
+            // Several offsets so zoomed-out sampling skips some of them.
+            for (cx, cy) in [(512, 512), (513, 514), (514, 515), (1, 1022)] {
+                let mut w = MinimapWidget::new(100, 30, 14);
+                w.zoom_level = zoom;
+                w.update_viewport(&xmap, cx, cy);
+                let white = w
+                    .viewport_pixels
+                    .chunks_exact(4)
+                    .filter(|p| *p == PLAYER_MARKER_RGBA)
+                    .count();
+                assert!(white > 0, "no marker at zoom {zoom} for ({cx}, {cy})");
+                assert!(white <= 4, "marker too large at zoom {zoom}");
+            }
+        }
     }
 
     #[test]

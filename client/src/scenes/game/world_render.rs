@@ -381,7 +381,7 @@ impl GameScene {
         let rx = ground_x - (xs * (FLOOR_TILE_WIDTH / 2)) as f32;
         let ry = ground_y + (FLOOR_TILE_HEIGHT - ys * 32) as f32;
 
-        texture.set_blend_mode(sdl2::render::BlendMode::Add);
+        texture.set_blend_mode(sdl2::render::BlendMode::ADD);
         texture.set_alpha_mod(alpha);
         let result = canvas.copy_f(
             texture,
@@ -394,7 +394,7 @@ impl GameScene {
             )),
         );
         texture.set_alpha_mod(255);
-        texture.set_blend_mode(sdl2::render::BlendMode::Blend);
+        texture.set_blend_mode(sdl2::render::BlendMode::BLEND);
         result
     }
 
@@ -431,7 +431,7 @@ impl GameScene {
         let rx = ground_x - (xs * (FLOOR_TILE_WIDTH / 2)) as f32;
         let ry = ground_y + (FLOOR_TILE_HEIGHT - ys * 32) as f32;
 
-        texture.set_blend_mode(sdl2::render::BlendMode::Add);
+        texture.set_blend_mode(sdl2::render::BlendMode::ADD);
         texture.set_alpha_mod(alpha);
         texture.set_color_mod(tint.r, tint.g, tint.b);
         let result = canvas.copy_f(
@@ -446,7 +446,7 @@ impl GameScene {
         );
         texture.set_color_mod(255, 255, 255);
         texture.set_alpha_mod(255);
-        texture.set_blend_mode(sdl2::render::BlendMode::Blend);
+        texture.set_blend_mode(sdl2::render::BlendMode::BLEND);
         result
     }
 
@@ -496,7 +496,7 @@ impl GameScene {
         // Darken: black tint with partial alpha to simulate the v >>= 1 pixel halving.
         texture.set_color_mod(0, 0, 0);
         texture.set_alpha_mod(80);
-        texture.set_blend_mode(sdl2::render::BlendMode::Blend);
+        texture.set_blend_mode(sdl2::render::BlendMode::BLEND);
 
         let result = canvas.copy_ex_f(
             texture,
@@ -555,7 +555,7 @@ impl GameScene {
 
         // Draw the diamond glow as a series of horizontal lines using additive blending.
         // This avoids needing a streaming texture while closely matching the original effect.
-        canvas.set_blend_mode(sdl2::render::BlendMode::Add);
+        canvas.set_blend_mode(sdl2::render::BlendMode::ADD);
 
         for y in 0..64i32 {
             let py = ry + y;
@@ -613,7 +613,7 @@ impl GameScene {
             }
         }
 
-        canvas.set_blend_mode(sdl2::render::BlendMode::None);
+        canvas.set_blend_mode(sdl2::render::BlendMode::NONE);
         Ok(())
     }
 

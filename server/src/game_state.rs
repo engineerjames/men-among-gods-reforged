@@ -58,11 +58,11 @@ pub struct TalentRuntimeBonuses {
 ///   gs.shutdown();
 /// ```
 ///
-/// All persistence is backed by KeyDB.  Use the `world-snapshot` binary to
+/// All persistence is backed by Valkey.  Use the `world-snapshot` binary to
 /// export or import the complete world state as a portable `.wsnap` file.
-use server::keydb::connection as keydb;
-use server::keydb::store;
-use server::keydb::tick_worker::{BanWriteRequest, TickKeyDbClient};
+use server::valkey::connection as valkey;
+use server::valkey::store;
+use server::valkey::tick_worker::{BanWriteRequest, TickValkeyClient};
 
 /// The unified in-memory game state for the server.
 ///
@@ -181,8 +181,8 @@ pub struct GameState {
     /// Operator-scheduled shutdown/restart countdown (runtime only, not persisted).
     pub pending_shutdown: Option<crate::shutdown::PendingShutdown>,
 
-    /// Non-blocking KeyDB request sender installed by the server after startup.
-    tick_keydb_client: Option<TickKeyDbClient>,
+    /// Non-blocking Valkey request sender installed by the server after startup.
+    tick_valkey_client: Option<TickValkeyClient>,
 }
 
 impl GameState {
@@ -274,13 +274,13 @@ impl GameState {
             lab9: crate::lab9::Labyrinth9::new(),
             // Pathfinding
             pathfinder: PathFinder::new(),
-            // Persistence is enabled only after KeyDB data loads successfully.
+            // Persistence is enabled only after Valkey data loads successfully.
             saved_cleanly: true,
             // Runtime mode flags
             playtest_mode: false,
             god_password: String::new(),
             pending_shutdown: None,
-            tick_keydb_client: None,
+            tick_valkey_client: None,
         }
     }
 
@@ -294,40 +294,40 @@ impl GameState {
             .retain(|_, state| state.expires_at_tick > current_tick);
     }
 
-    /// Initialize a new `GameState` by loading all data from KeyDB.
+    /// Initialize a new `GameState` by loading all data from Valkey.
     ///
-    /// Allocates the struct, connects to KeyDB, and loads all world data.
+    /// Allocates the struct, connects to Valkey, and loads all world data.
     /// Returns the fully populated game state or an error if loading fails.
     ///
-    /// Requires KeyDB to have been seeded with `world-snapshot import` before
+    /// Requires Valkey to have been seeded with `world-snapshot import` before
     /// the server starts.
     ///
     /// # Returns
     ///
     /// * `Ok(GameState)` on success.
-    /// * `Err(String)` if the KeyDB connection or data load fails.
+    /// * `Err(String)` if the Valkey connection or data load fails.
     pub fn initialize() -> Result<GameState, String> {
         let mut gs = Self::new();
-        gs.load_from_keydb()?;
+        gs.load_from_valkey()?;
         gs.saved_cleanly = false;
         Ok(gs)
     }
 
-    /// Fetch the latest MOTD from KeyDB for login-time display.
+    /// Fetch the latest MOTD from Valkey for login-time display.
     ///
     /// Re-reads `game:motd` on each call so that operators can update the
     /// message without restarting the server.  Falls back to the
-    /// boot-cached value if the KeyDB read fails.
+    /// boot-cached value if the Valkey read fails.
     ///
     /// # Returns
     ///
     /// * The current message of the day string.
     pub fn latest_message_of_the_day(&self) -> String {
-        match keydb::load_message_of_the_day() {
+        match valkey::load_message_of_the_day() {
             Ok(motd) => Self::normalize_message_of_the_day(motd),
             Err(error) => {
                 log::warn!(
-                    "Falling back to cached MOTD after KeyDB read failure: {}",
+                    "Falling back to cached MOTD after Valkey read failure: {}",
                     error
                 );
                 self.message_of_the_day.clone()
@@ -335,14 +335,14 @@ impl GameState {
         }
     }
 
-    /// Load all data from KeyDB.
+    /// Load all data from Valkey.
     ///
     /// # Returns
     ///
     /// * `Ok(())` on success.
-    /// * `Err(String)` if the KeyDB connection or load fails.
-    fn load_from_keydb(&mut self) -> Result<(), String> {
-        let mut con = keydb::connect()?;
+    /// * `Err(String)` if the Valkey connection or load fails.
+    fn load_from_valkey(&mut self) -> Result<(), String> {
+        let mut con = valkey::connect()?;
         let mut data = store::load_all(&mut con)?;
 
         self.migrate_legacy_timer_data_once(&mut con, &mut data)?;
@@ -395,7 +395,7 @@ impl GameState {
     ///
     /// # Arguments
     ///
-    /// * `con` - Open KeyDB connection used to read/write migration marker.
+    /// * `con` - Open Valkey connection used to read/write migration marker.
     /// * `data` - Loaded snapshot data that may need timer normalization.
     ///
     /// # Returns
@@ -409,7 +409,7 @@ impl GameState {
     ) -> Result<(), String> {
         let already_migrated: bool = con
             .exists(Self::TIMER_MIGRATION_KEY)
-            .map_err(|e| format!("KeyDB EXISTS {}: {e}", Self::TIMER_MIGRATION_KEY))?;
+            .map_err(|e| format!("Valkey EXISTS {}: {e}", Self::TIMER_MIGRATION_KEY))?;
 
         if already_migrated {
             return Ok(());
@@ -420,7 +420,7 @@ impl GameState {
         let template_count = Self::normalize_legacy_spell_template_timers(&mut data.item_templates);
 
         con.set::<_, _, ()>(Self::TIMER_MIGRATION_KEY, 1)
-            .map_err(|e| format!("KeyDB SET {}: {e}", Self::TIMER_MIGRATION_KEY))?;
+            .map_err(|e| format!("Valkey SET {}: {e}", Self::TIMER_MIGRATION_KEY))?;
 
         log::info!(
             "Applied timer migration v1: normalized {} runtime items and {} item templates",
@@ -443,7 +443,7 @@ impl GameState {
     ///
     /// # Arguments
     ///
-    /// * `con` - Open KeyDB connection used to read/write migration marker.
+    /// * `con` - Open Valkey connection used to read/write migration marker.
     /// * `data` - Loaded snapshot data that may need scratch-slot clearing.
     ///
     /// # Returns
@@ -459,7 +459,7 @@ impl GameState {
             con.exists(Self::COMPLETION_SCRATCH_MIGRATION_KEY)
                 .map_err(|e| {
                     format!(
-                        "KeyDB EXISTS {}: {e}",
+                        "Valkey EXISTS {}: {e}",
                         Self::COMPLETION_SCRATCH_MIGRATION_KEY
                     )
                 })?;
@@ -471,7 +471,7 @@ impl GameState {
         let changed = Self::clear_completion_scratch_slots(&mut data.characters);
 
         con.set::<_, _, ()>(Self::COMPLETION_SCRATCH_MIGRATION_KEY, 1)
-            .map_err(|e| format!("KeyDB SET {}: {e}", Self::COMPLETION_SCRATCH_MIGRATION_KEY))?;
+            .map_err(|e| format!("Valkey SET {}: {e}", Self::COMPLETION_SCRATCH_MIGRATION_KEY))?;
 
         log::info!(
             "Applied completion-scratch migration v1: cleared future3[0..2] on {} characters",
@@ -491,9 +491,9 @@ impl GameState {
     ///
     /// # Arguments
     ///
-    /// * `con` - Open KeyDB connection used to read/write migration marker.
+    /// * `con` - Open Valkey connection used to read/write migration marker.
     /// * `data` - Loaded snapshot data whose characters are cleared.
-    /// * `key` - KeyDB marker key recording that this migration ran.
+    /// * `key` - Valkey marker key recording that this migration ran.
     /// * `slots` - `future3` indices to zero.
     ///
     /// # Returns
@@ -508,14 +508,14 @@ impl GameState {
     ) -> Result<(), String> {
         let already_migrated: bool = con
             .exists(key)
-            .map_err(|e| format!("KeyDB EXISTS {key}: {e}"))?;
+            .map_err(|e| format!("Valkey EXISTS {key}: {e}"))?;
         if already_migrated {
             return Ok(());
         }
 
         let changed = Self::clear_quest_progress_slots(&mut data.characters, slots);
         con.set::<_, _, ()>(key, 1)
-            .map_err(|e| format!("KeyDB SET {key}: {e}"))?;
+            .map_err(|e| format!("Valkey SET {key}: {e}"))?;
         log::info!(
             "Applied quest-progress migration {key}: cleared future3{slots:?} on {changed} characters"
         );
@@ -664,7 +664,7 @@ impl GameState {
         }
     }
 
-    /// Save mutable runtime game data to KeyDB.
+    /// Save mutable runtime game data to Valkey.
     ///
     /// Bad names, bad words, and MOTD are externally-managed content and are
     /// intentionally excluded from runtime saves.  Use `world-snapshot import`
@@ -673,19 +673,19 @@ impl GameState {
     /// # Returns
     ///
     /// * `Ok(())` on success.
-    /// * `Err(String)` if the KeyDB connection or save fails.
+    /// * `Err(String)` if the Valkey connection or save fails.
     pub fn save(&mut self) -> Result<(), String> {
-        self.save_to_keydb()
+        self.save_to_valkey()
     }
 
-    /// Save all mutable runtime game data to KeyDB.
+    /// Save all mutable runtime game data to Valkey.
     ///
     /// # Returns
     ///
     /// * `Ok(())` on success.
-    /// * `Err(String)` if the KeyDB connection or save fails.
-    fn save_to_keydb(&self) -> Result<(), String> {
-        let mut con = keydb::connect()?;
+    /// * `Err(String)` if the Valkey connection or save fails.
+    fn save_to_valkey(&self) -> Result<(), String> {
+        let mut con = valkey::connect()?;
         store::save_runtime_data(
             &mut con,
             &self.map,
@@ -730,9 +730,9 @@ impl GameState {
             return;
         }
 
-        let Some(client) = self.tick_keydb_client.as_ref() else {
+        let Some(client) = self.tick_valkey_client.as_ref() else {
             log::warn!(
-                "Cannot queue selection metadata for live character {} (api id {}): KeyDB worker unavailable",
+                "Cannot queue selection metadata for live character {} (api id {}): Valkey worker unavailable",
                 cn,
                 api_character_id
             );
@@ -751,16 +751,16 @@ impl GameState {
         }
     }
 
-    /// Install the non-blocking KeyDB client used by gameplay persistence.
+    /// Install the non-blocking Valkey client used by gameplay persistence.
     ///
     /// # Arguments
     ///
-    /// * `client` - Request sender owned by the server's KeyDB worker.
-    pub(crate) fn set_tick_keydb_client(&mut self, client: TickKeyDbClient) {
-        self.tick_keydb_client = Some(client);
+    /// * `client` - Request sender owned by the server's Valkey worker.
+    pub(crate) fn set_tick_valkey_client(&mut self, client: TickValkeyClient) {
+        self.tick_valkey_client = Some(client);
     }
 
-    /// Queue a durable ban operation without waiting for KeyDB.
+    /// Queue a durable ban operation without waiting for Valkey.
     ///
     /// # Arguments
     ///
@@ -774,7 +774,7 @@ impl GameState {
         &self,
         request: BanWriteRequest,
     ) -> Result<(), Box<BanWriteRequest>> {
-        let Some(client) = self.tick_keydb_client.as_ref() else {
+        let Some(client) = self.tick_valkey_client.as_ref() else {
             return Err(Box::new(request));
         };
         client.submit_ban_write(request)
@@ -792,8 +792,8 @@ impl GameState {
     ///
     /// * `cn` - Gameplay character slot being erased.
     pub(crate) fn erase_api_character_slot(&self, cn: usize) {
-        let Some(client) = self.tick_keydb_client.as_ref() else {
-            log::warn!("Cannot queue API unlink for erased slot {cn}: KeyDB worker unavailable");
+        let Some(client) = self.tick_valkey_client.as_ref() else {
+            log::warn!("Cannot queue API unlink for erased slot {cn}: Valkey worker unavailable");
             return;
         };
         if client.submit_erase_character_slot(cn as u32).is_err() {
@@ -808,9 +808,9 @@ impl GameState {
     ///
     /// * `character_id` - API-side character identifier.
     pub(crate) fn delete_api_character(&self, character_id: u64) {
-        let Some(client) = self.tick_keydb_client.as_ref() else {
+        let Some(client) = self.tick_valkey_client.as_ref() else {
             log::warn!(
-                "Cannot queue deletion of API character {character_id}: KeyDB worker unavailable"
+                "Cannot queue deletion of API character {character_id}: Valkey worker unavailable"
             );
             return;
         };
@@ -820,7 +820,7 @@ impl GameState {
     }
 
     /// Perform a clean shutdown of the game state by clearing the dirty flag
-    /// and saving all data to KeyDB.
+    /// and saving all data to Valkey.
     pub fn shutdown(&mut self) {
         self.globals.set_dirty(false);
         if let Err(e) = self.save() {

@@ -222,7 +222,7 @@ pub(crate) async fn get_ban_action_status(
         Ok(value) => value,
         Err(error) => {
             warn!("admin get_ban_action_status GET {} failed: {}", key, error);
-            return internal_error("keydb_error", "Failed to read status");
+            return internal_error("valkey_error", "Failed to read status");
         }
     };
 
@@ -248,7 +248,7 @@ pub(crate) async fn search_characters(
         Ok(matches) => matches,
         Err(error) => {
             warn!("admin character search failed: {}", error);
-            return internal_error("keydb_error", "Failed to search characters");
+            return internal_error("valkey_error", "Failed to search characters");
         }
     };
 
@@ -355,7 +355,7 @@ async fn resolve_target(
                 Err(error) => {
                     warn!("admin ban account lookup failed: {}", error);
                     Err(Box::new(internal_error(
-                        "keydb_error",
+                        "valkey_error",
                         "Failed to resolve account",
                     )))
                 }
@@ -395,13 +395,13 @@ fn resolve_expires_at(
 async fn load_bans(con: &mut redis::aio::ConnectionManager) -> ResponseResult<Vec<BanRecord>> {
     let keys: Vec<String> = con.smembers(BAN_ACTIVE_INDEX_KEY).await.map_err(|error| {
         warn!("admin bans SMEMBERS failed: {}", error);
-        Box::new(internal_error("keydb_error", "Failed to read bans"))
+        Box::new(internal_error("valkey_error", "Failed to read bans"))
     })?;
     let mut records = Vec::with_capacity(keys.len());
     for key in keys {
         let bytes: Option<Vec<u8>> = con.get(&key).await.map_err(|error| {
             warn!("admin bans GET {} failed: {}", key, error);
-            Box::new(internal_error("keydb_error", "Failed to read ban"))
+            Box::new(internal_error("valkey_error", "Failed to read ban"))
         })?;
         let Some(bytes) = bytes else {
             let _: Result<i64, _> = con.srem(BAN_ACTIVE_INDEX_KEY, &key).await;
@@ -428,7 +428,7 @@ async fn load_ban(
     let key = target.active_key();
     let bytes: Option<Vec<u8>> = con.get(&key).await.map_err(|error| {
         warn!("admin bans GET {} failed: {}", key, error);
-        Box::new(internal_error("keydb_error", "Failed to read ban"))
+        Box::new(internal_error("valkey_error", "Failed to read ban"))
     })?;
     let Some(bytes) = bytes else {
         return Ok(None);
@@ -468,13 +468,13 @@ async fn upsert_ban(
         .map_err(|error| Box::new(internal_error("encode_error", error.to_string())))?;
     con.set::<_, _, ()>(&key, bytes).await.map_err(|error| {
         warn!("admin bans SET {} failed: {}", key, error);
-        Box::new(internal_error("keydb_error", "Failed to write ban"))
+        Box::new(internal_error("valkey_error", "Failed to write ban"))
     })?;
     con.sadd::<_, _, ()>(BAN_ACTIVE_INDEX_KEY, &key)
         .await
         .map_err(|error| {
             warn!("admin bans SADD failed: {}", error);
-            Box::new(internal_error("keydb_error", "Failed to index ban"))
+            Box::new(internal_error("valkey_error", "Failed to index ban"))
         })?;
     bump_version(con).await
 }
@@ -487,13 +487,13 @@ async fn remove_ban(
     let existing = load_ban(con, target).await?;
     con.del::<_, ()>(&key).await.map_err(|error| {
         warn!("admin bans DEL {} failed: {}", key, error);
-        Box::new(internal_error("keydb_error", "Failed to delete ban"))
+        Box::new(internal_error("valkey_error", "Failed to delete ban"))
     })?;
     con.srem::<_, _, ()>(BAN_ACTIVE_INDEX_KEY, &key)
         .await
         .map_err(|error| {
             warn!("admin bans SREM failed: {}", error);
-            Box::new(internal_error("keydb_error", "Failed to deindex ban"))
+            Box::new(internal_error("valkey_error", "Failed to deindex ban"))
         })?;
     let version = if existing.is_some() {
         bump_version(con).await?
@@ -509,14 +509,14 @@ async fn load_ban_version(con: &mut redis::aio::ConnectionManager) -> ResponseRe
         .map(|value| value.unwrap_or(0))
         .map_err(|error| {
             warn!("admin bans version GET failed: {}", error);
-            Box::new(internal_error("keydb_error", "Failed to read ban version"))
+            Box::new(internal_error("valkey_error", "Failed to read ban version"))
         })
 }
 
 async fn bump_version(con: &mut redis::aio::ConnectionManager) -> ResponseResult<u64> {
     con.incr(BAN_VERSION_KEY, 1_u64).await.map_err(|error| {
         warn!("admin bans version INCR failed: {}", error);
-        Box::new(internal_error("keydb_error", "Failed to bump ban version"))
+        Box::new(internal_error("valkey_error", "Failed to bump ban version"))
     })
 }
 
@@ -579,18 +579,14 @@ async fn acquire_ban_lock(
         .await
         .map_err(|error| {
             warn!("admin bans lock SET failed: {}", error);
-            Box::new(internal_error("keydb_error", "Failed to acquire ban lock"))
+            Box::new(internal_error("valkey_error", "Failed to acquire ban lock"))
         })?;
     Ok(result.map(|_| token))
 }
 
 async fn release_ban_lock(con: &mut redis::aio::ConnectionManager, token: &str) {
-    let _: Result<i64, _> = redis::cmd("EVAL")
-        .arg(
-            "if redis.call('GET', KEYS[1]) == ARGV[1] then \
-             return redis.call('DEL', KEYS[1]) else return 0 end",
-        )
-        .arg(1)
+    // DELIFEQ (Valkey 9+) only releases the lock if we still own it.
+    let _: Result<i64, _> = redis::cmd("DELIFEQ")
         .arg(BAN_MUTATION_LOCK_KEY)
         .arg(token)
         .query_async(con)

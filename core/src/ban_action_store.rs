@@ -1,4 +1,4 @@
-//! Shared KeyDB queue contract for live ban enforcement actions.
+//! Shared Valkey queue contract for live ban enforcement actions.
 //!
 //! Admin API mutations persist ban records first, then enqueue a live action
 //! for the running game server so matching online sessions can be disconnected
@@ -8,7 +8,7 @@ use crate::ban_store::BanTarget;
 use bincode::{Decode, Encode};
 use serde::{Deserialize, Serialize};
 
-/// KeyDB list key holding queued live ban actions.
+/// Valkey list key holding queued live ban actions.
 pub const BAN_ACTION_QUEUE_KEY: &str = "game:admin:ban_action_queue";
 
 /// Pub/sub channel reserved for future live ban-action notifications.
@@ -29,7 +29,7 @@ pub const STATUS_APPLIED: &str = "applied";
 /// Status string written when the server fails a live action.
 pub const STATUS_FAILED: &str = "failed";
 
-/// Build the KeyDB status key for a live ban action.
+/// Build the Valkey status key for a live ban action.
 ///
 /// # Arguments
 ///
@@ -37,7 +37,7 @@ pub const STATUS_FAILED: &str = "failed";
 ///
 /// # Returns
 ///
-/// * Fully formatted KeyDB key.
+/// * Fully formatted Valkey key.
 pub fn ban_action_status_key(request_id: &str) -> String {
     format!("game:admin:ban_action_status:{}", request_id)
 }
@@ -58,7 +58,7 @@ pub enum BanActionKind {
         /// Target that was unbanned.
         target: BanTarget,
     },
-    /// Reload all active ban records from KeyDB.
+    /// Reload all active ban records from Valkey.
     ReloadBans,
 }
 

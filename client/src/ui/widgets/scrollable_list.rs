@@ -314,7 +314,7 @@ impl Widget for ScrollableList {
     }
 
     fn render(&mut self, ctx: &mut RenderContext<'_, '_>) -> Result<(), String> {
-        ctx.canvas.set_blend_mode(BlendMode::Blend);
+        ctx.canvas.set_blend_mode(BlendMode::BLEND);
 
         // ── Background ──────────────────────────────────────────────────
         let bg_rect = Rect::new(
@@ -365,10 +365,10 @@ impl Widget for ScrollableList {
                     content_w.saturating_sub(1),
                     ROW_H as u32,
                 );
-                ctx.canvas.set_blend_mode(BlendMode::Add);
+                ctx.canvas.set_blend_mode(BlendMode::ADD);
                 ctx.canvas.set_draw_color(Color::RGBA(255, 255, 255, 96));
                 ctx.canvas.fill_rect(cursor_rect)?;
-                ctx.canvas.set_blend_mode(BlendMode::Blend);
+                ctx.canvas.set_blend_mode(BlendMode::BLEND);
             }
 
             let mut text_x = self.bounds.x + PAD_X;

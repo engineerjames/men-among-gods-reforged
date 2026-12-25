@@ -20,7 +20,7 @@ use crate::game_state::GameState;
 ///
 /// # Returns
 ///
-/// * A [`LiveStatus`] ready to be published to KeyDB.
+/// * A [`LiveStatus`] ready to be published to Valkey.
 pub fn build(gs: &GameState) -> LiveStatus {
     let hidden = (CharacterFlags::Invisible | CharacterFlags::NoWho).bits();
     let online = (1..MAXCHARS)

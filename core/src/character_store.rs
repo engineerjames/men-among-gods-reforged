@@ -1,4 +1,4 @@
-//! Shared KeyDB key schema and helpers for live character editing.
+//! Shared Valkey key schema and helpers for live character editing.
 //!
 //! Mirrors [`crate::map_store`] for the runtime `Character` slice. The `api`
 //! crate exposes admin endpoints that read individual character slots and
@@ -54,13 +54,13 @@ const SKILL_AXIS: usize = SkillIndex::MaxIndex as usize;
 //  Key schema
 // ---------------------------------------------------------------------------
 
-/// KeyDB key prefix for individual character slots: `game:char:{idx}`.
+/// Valkey key prefix for individual character slots: `game:char:{idx}`.
 pub const CHARACTER_KEY_PREFIX: &str = "game:char:";
 
-/// KeyDB list key holding queued [`CharacterPatch`] entries (RPUSH/LPOP).
+/// Valkey list key holding queued [`CharacterPatch`] entries (RPUSH/LPOP).
 pub const CHARACTER_PATCH_QUEUE_KEY: &str = "game:char:patch_queue";
 
-/// KeyDB key the API writes a JSON reload payload into to flush the queue.
+/// Valkey key the API writes a JSON reload payload into to flush the queue.
 ///
 /// Carries `{ request_id, requested_at }`. The server's character-patch
 /// watcher drains it via `GETDEL`, applies all queued patches synchronously
@@ -71,7 +71,7 @@ pub const CHARACTER_PATCH_REQUEST_KEY: &str = "game:char:patch_request";
 /// Pub/sub channel name reserved for future automatic patch signalling.
 pub const CHARACTER_PATCH_PUBSUB_CHANNEL: &str = "game:char:patch";
 
-/// KeyDB counter incremented after every character write through the admin API.
+/// Valkey counter incremented after every character write through the admin API.
 pub const CHARACTER_VERSION_KEY: &str = "game:meta:char:version";
 
 /// Maximum number of character slots.
@@ -80,7 +80,7 @@ pub const CHARACTER_VERSION_KEY: &str = "game:meta:char:version";
 /// reach into both modules.
 pub const CHARACTER_SLOT_COUNT: usize = MAXCHARS;
 
-/// Build the KeyDB key for a single character slot.
+/// Build the Valkey key for a single character slot.
 ///
 /// # Arguments
 ///
@@ -93,7 +93,7 @@ pub fn character_key(index: usize) -> String {
     format!("{}{}", CHARACTER_KEY_PREFIX, index)
 }
 
-/// Build the KeyDB key for a character-patch reload-status response.
+/// Build the Valkey key for a character-patch reload-status response.
 ///
 /// # Arguments
 ///

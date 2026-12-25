@@ -337,7 +337,7 @@ impl Widget for OnScreenKeyboard {
         );
 
         // Background.
-        ctx.canvas.set_blend_mode(BlendMode::Blend);
+        ctx.canvas.set_blend_mode(BlendMode::BLEND);
         ctx.canvas.set_draw_color(Color::RGBA(10, 10, 30, 220));
         ctx.canvas.fill_rect(rect)?;
         ctx.canvas.set_draw_color(Color::RGBA(120, 120, 140, 200));

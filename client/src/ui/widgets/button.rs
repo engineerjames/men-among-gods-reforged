@@ -186,7 +186,7 @@ impl Widget for RectButton {
         // Background
         match self.background {
             Background::SolidColor(color) => {
-                ctx.canvas.set_blend_mode(BlendMode::Blend);
+                ctx.canvas.set_blend_mode(BlendMode::BLEND);
                 ctx.canvas.set_draw_color(color);
                 ctx.canvas.fill_rect(rect)?;
             }
@@ -225,11 +225,11 @@ impl Widget for RectButton {
 
         // Hover highlight (additive blend, matching draw_ui_item_with_hover)
         if self.hovered && self.enabled {
-            ctx.canvas.set_blend_mode(BlendMode::Add);
+            ctx.canvas.set_blend_mode(BlendMode::ADD);
             ctx.canvas
                 .set_draw_color(Color::RGBA(255, 255, 255, self.hover_alpha));
             ctx.canvas.fill_rect(rect)?;
-            ctx.canvas.set_blend_mode(BlendMode::Blend);
+            ctx.canvas.set_blend_mode(BlendMode::BLEND);
         }
 
         Ok(())
@@ -397,7 +397,7 @@ impl CircleButton {
     /// Spans are collected into a `HashMap` keyed by row Y before any drawing
     /// occurs, so each row is painted exactly once regardless of how many
     /// octant passes would have covered it.  This prevents double-alpha
-    /// artefacts under `BlendMode::Add` (e.g. bright bands at the center row
+    /// artefacts under `BlendMode::ADD` (e.g. bright bands at the center row
     /// or at the 45° diagonals).
     fn fill_circle(
         canvas: &mut sdl2::render::Canvas<sdl2::video::Window>,
@@ -532,7 +532,7 @@ impl Widget for CircleButton {
 
     fn render(&mut self, ctx: &mut RenderContext<'_, '_>) -> Result<(), String> {
         // Fill
-        ctx.canvas.set_blend_mode(BlendMode::Blend);
+        ctx.canvas.set_blend_mode(BlendMode::BLEND);
         ctx.canvas.set_draw_color(self.fill_color);
         Self::fill_circle(ctx.canvas, self.center_x, self.center_y, self.radius)?;
 
@@ -557,11 +557,11 @@ impl Widget for CircleButton {
 
         // Hover highlight
         if self.hovered {
-            ctx.canvas.set_blend_mode(BlendMode::Add);
+            ctx.canvas.set_blend_mode(BlendMode::ADD);
             ctx.canvas
                 .set_draw_color(Color::RGBA(255, 255, 255, self.hover_alpha));
             Self::fill_circle(ctx.canvas, self.center_x, self.center_y, self.radius)?;
-            ctx.canvas.set_blend_mode(BlendMode::Blend);
+            ctx.canvas.set_blend_mode(BlendMode::BLEND);
         }
 
         // Badge text (upper-right corner). Drawn last so it sits above the
@@ -819,7 +819,7 @@ impl Widget for CircularImageButton {
         if let Some(id) = self.ensure_texture_id(ctx) {
             let texture = ctx.gfx.get_texture(id);
             texture.set_alpha_mod(self.draw_alpha);
-            ctx.canvas.set_blend_mode(BlendMode::Blend);
+            ctx.canvas.set_blend_mode(BlendMode::BLEND);
             ctx.canvas.copy(
                 texture,
                 None,
@@ -834,11 +834,11 @@ impl Widget for CircularImageButton {
         }
 
         if self.hovered && self.draw_alpha >= 128 {
-            ctx.canvas.set_blend_mode(BlendMode::Add);
+            ctx.canvas.set_blend_mode(BlendMode::ADD);
             ctx.canvas
                 .set_draw_color(Color::RGBA(255, 255, 255, self.hover_alpha));
             CircleButton::fill_circle(ctx.canvas, self.center_x, self.center_y, self.radius)?;
-            ctx.canvas.set_blend_mode(BlendMode::Blend);
+            ctx.canvas.set_blend_mode(BlendMode::BLEND);
         }
 
         if self.draw_alpha >= 128 {

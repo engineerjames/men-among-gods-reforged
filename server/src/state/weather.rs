@@ -3,7 +3,7 @@
 //! Weather is purely a client-visible effect. The server keeps the *active*
 //! weather kind / intensity / tint cached on each [`crate::types::server_player::ServerPlayer`]
 //! so it can avoid retransmitting unchanged state every tick. State is
-//! transient and never persisted to KeyDB.
+//! transient and never persisted to Valkey.
 //!
 //! See [`docs/server/DESIGN.md`](../../../docs/server/DESIGN.md) for the
 //! protocol overview and [`core::weather`] for the wire-format constants.
@@ -43,7 +43,7 @@ pub struct ActiveAreaWeather {
 
 /// Runtime weather state for one area, parallel to
 /// [`core::weather_areas::AREA_WEATHER_PROFILES`]. Transient — never
-/// persisted to KeyDB.
+/// persisted to Valkey.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AreaWeatherRuntime {
     /// Currently active weather for this area, or `None` if clear.

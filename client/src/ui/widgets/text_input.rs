@@ -356,7 +356,7 @@ impl Widget for TextInput {
             self.bounds.width,
             self.bounds.height,
         );
-        ctx.canvas.set_blend_mode(BlendMode::Blend);
+        ctx.canvas.set_blend_mode(BlendMode::BLEND);
         ctx.canvas.set_draw_color(Color::RGBA(30, 30, 40, 220));
         ctx.canvas.fill_rect(bg_rect)?;
 
@@ -419,11 +419,11 @@ impl Widget for TextInput {
 
         // ── 5. Hover highlight ─────────────────────────────────────────────
         if self.hovered {
-            ctx.canvas.set_blend_mode(BlendMode::Add);
+            ctx.canvas.set_blend_mode(BlendMode::ADD);
             ctx.canvas
                 .set_draw_color(Color::RGBA(255, 255, 255, self.hover_alpha));
             ctx.canvas.fill_rect(bg_rect)?;
-            ctx.canvas.set_blend_mode(BlendMode::Blend);
+            ctx.canvas.set_blend_mode(BlendMode::BLEND);
         }
 
         Ok(())

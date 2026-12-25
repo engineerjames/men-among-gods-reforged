@@ -183,10 +183,14 @@ pub fn load_tls_config() -> Result<Arc<rustls::ServerConfig>, String> {
         .map_err(|e| format!("Failed to parse TLS key '{key_path}': {e}"))?
         .ok_or_else(|| format!("No private key found in '{key_path}'"))?;
 
-    let config = rustls::ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(certs, key)
-        .map_err(|e| format!("Invalid TLS configuration: {e}"))?;
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(|e| format!("Invalid TLS protocol configuration: {e}"))?
+    .with_no_client_auth()
+    .with_single_cert(certs, key)
+    .map_err(|e| format!("Invalid TLS configuration: {e}"))?;
 
     Ok(Arc::new(config))
 }

@@ -1,6 +1,6 @@
-//! Shared KeyDB key schema and payloads for live world-admin actions.
+//! Shared Valkey key schema and payloads for live world-admin actions.
 //!
-//! The admin API enqueues [`WorldActionRequest`] values into KeyDB. The
+//! The admin API enqueues [`WorldActionRequest`] values into Valkey. The
 //! running server drains that queue between ticks and executes the requested
 //! action on the tick thread, then writes a status entry under
 //! [`world_action_status_key`].
@@ -8,7 +8,7 @@
 use bincode::{Decode, Encode};
 use serde::{Deserialize, Serialize};
 
-/// KeyDB list key holding queued [`WorldActionRequest`] entries.
+/// Valkey list key holding queued [`WorldActionRequest`] entries.
 pub const WORLD_ACTION_QUEUE_KEY: &str = "game:admin:world_action_queue";
 
 /// Pub/sub channel reserved for notifying the server about queued actions.
@@ -32,7 +32,7 @@ pub const STATUS_FAILED: &str = "failed";
 /// Longest allowed shutdown/restart countdown (24 hours).
 pub const MAX_SHUTDOWN_DELAY_SECS: u64 = 24 * 60 * 60;
 
-/// Build the KeyDB key for a world-action status response.
+/// Build the Valkey key for a world-action status response.
 ///
 /// # Arguments
 ///

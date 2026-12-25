@@ -51,7 +51,7 @@ pub(crate) struct DiagSession {
 }
 
 impl DiagSession {
-    /// Parses the `"{account_id}:{character_id}"` value stored in KeyDB.
+    /// Parses the `"{account_id}:{character_id}"` value stored in Valkey.
     ///
     /// # Arguments
     ///
@@ -69,7 +69,7 @@ impl DiagSession {
     }
 }
 
-/// Returns the KeyDB key holding a diagnostics token's session.
+/// Returns the Valkey key holding a diagnostics token's session.
 fn diag_token_key(token: &str) -> String {
     format!("diag_token:{token}")
 }
@@ -78,13 +78,13 @@ fn diag_token_key(token: &str) -> String {
 ///
 /// # Arguments
 ///
-/// * `con` - KeyDB connection.
+/// * `con` - Valkey connection.
 /// * `account_id` - Authenticated account that owns `character_id`.
 /// * `character_id` - Character entering the game.
 ///
 /// # Returns
 ///
-/// * `Ok(token)` on success, or the KeyDB write error.
+/// * `Ok(token)` on success, or the Valkey write error.
 ///
 /// # Panics
 ///

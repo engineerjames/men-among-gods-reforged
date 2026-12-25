@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # server_announcement.sh — end-to-end UI test for admin shutdown/restart/announce.
 #
-# Runs server_announcement.uiscript via perf_client.sh (KeyDB + API in docker,
+# Runs server_announcement.uiscript via perf_client.sh (Valkey + API in docker,
 # native server, isolated client), answers each `AUTOMATION_STEP <name>` the
 # script logs with the matching `mag-admin --auto server ...` command, then
 # asserts on the client/server logs. Screenshots land in

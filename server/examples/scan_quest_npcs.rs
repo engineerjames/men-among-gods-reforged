@@ -5,7 +5,7 @@
 //!
 //! Usage: `cargo run -p server --example scan_quest_npcs -- server/assets/world_seed.wsnap`
 
-use server::keydb::snapshot::WorldSnapshot;
+use server::valkey::snapshot::WorldSnapshot;
 
 fn main() {
     let path = std::env::args()

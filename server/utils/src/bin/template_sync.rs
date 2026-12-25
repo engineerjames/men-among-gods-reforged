@@ -1,6 +1,6 @@
-//! `template-sync` — push item/character templates from a `.wsnap` file into the live KeyDB.
+//! `template-sync` — push item/character templates from a `.wsnap` file into the live Valkey.
 //!
-//! Compares every template slot in the file against what is stored in KeyDB, prints
+//! Compares every template slot in the file against what is stored in Valkey, prints
 //! which templates (and which fields) differ, writes only the changed slots, bumps the
 //! template version counters, and asks the running game server to hot-reload them.
 //!
@@ -22,9 +22,9 @@ use mag_core::string_operations::c_string_to_str;
 use mag_core::template_store::{self, TemplateKind};
 use mag_core::types::{Character, Item};
 use redis::Commands;
-use server::keydb::connection;
-use server::keydb::snapshot::WorldSnapshot;
-use server::keydb::store;
+use server::valkey::connection;
+use server::valkey::snapshot::WorldSnapshot;
+use server::valkey::store;
 
 /// How long to wait for the server to confirm a reload.
 const RELOAD_WAIT: Duration = Duration::from_secs(15);
@@ -36,7 +36,7 @@ const TEXT_FIELDS: [&str; 3] = ["name", "reference", "description"];
 #[derive(Debug, Parser)]
 #[command(
     name = "template-sync",
-    about = "Update live item/character templates in KeyDB from a world snapshot file"
+    about = "Update live item/character templates in Valkey from a world snapshot file"
 )]
 struct Cli {
     /// Snapshot file holding the desired templates.
@@ -55,7 +55,7 @@ struct Cli {
     #[arg(long)]
     dry_run: bool,
 
-    /// Write to KeyDB but do not ask the running server to reload.
+    /// Write to Valkey but do not ask the running server to reload.
     #[arg(long)]
     no_reload: bool,
 }
@@ -137,9 +137,9 @@ fn text_changes(old: [&[u8]; 3], new: [&[u8]; 3]) -> Vec<String> {
 ///
 /// * `kind`    - Which template kind is being synced.
 /// * `file`    - Desired templates from the snapshot file.
-/// * `live`    - Templates currently stored in KeyDB.
+/// * `live`    - Templates currently stored in Valkey.
 /// * `texts`   - Returns a template's `[name, reference, description]` bytes.
-/// * `con`     - Open KeyDB connection.
+/// * `con`     - Open Valkey connection.
 /// * `dry_run` - When `true`, nothing is written.
 ///
 /// # Returns
@@ -155,7 +155,7 @@ fn sync_kind<T: Debug + PartialEq + Encode>(
 ) -> Result<usize, String> {
     if file.len() != live.len() {
         return Err(format!(
-            "{} template count mismatch: file has {}, KeyDB has {}",
+            "{} template count mismatch: file has {}, Valkey has {}",
             kind.label(),
             file.len(),
             live.len()
@@ -195,7 +195,7 @@ fn sync_kind<T: Debug + PartialEq + Encode>(
 ///
 /// # Arguments
 ///
-/// * `con`   - Open KeyDB connection.
+/// * `con`   - Open Valkey connection.
 /// * `kinds` - Reload kinds (`"items"` / `"characters"`) to request.
 ///
 /// # Returns

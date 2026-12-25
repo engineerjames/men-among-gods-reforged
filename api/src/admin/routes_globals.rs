@@ -10,7 +10,7 @@ use log::warn;
 use mag_core::types::Global;
 use redis::AsyncCommands;
 
-/// KeyDB key containing the bincode-encoded [`Global`] value.
+/// Valkey key containing the bincode-encoded [`Global`] value.
 const GLOBALS_KEY: &str = "game:global";
 
 /// GET `/admin/world/globals` - returns persisted global counters as JSON.
@@ -20,7 +20,7 @@ pub(crate) async fn get_globals(State(state): State<ApiState>) -> Response {
         Ok(value) => value,
         Err(error) => {
             warn!("admin get_globals GET {} failed: {}", GLOBALS_KEY, error);
-            return internal_error("keydb_error", "Failed to read globals");
+            return internal_error("valkey_error", "Failed to read globals");
         }
     };
 
@@ -31,7 +31,7 @@ pub(crate) async fn get_globals(State(state): State<ApiState>) -> Response {
                 StatusCode::NOT_FOUND,
                 Json(ErrorResponse::new(
                     "not_seeded",
-                    "Missing globals; the world snapshot has not been seeded into KeyDB",
+                    "Missing globals; the world snapshot has not been seeded into Valkey",
                 )),
             )
                 .into_response();

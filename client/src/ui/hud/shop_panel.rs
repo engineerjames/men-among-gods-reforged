@@ -595,7 +595,7 @@ impl Widget for ShopPanel {
         );
 
         // Background fill.
-        ctx.canvas.set_blend_mode(BlendMode::Blend);
+        ctx.canvas.set_blend_mode(BlendMode::BLEND);
         ctx.canvas.set_draw_color(self.bg_color);
         ctx.canvas.fill_rect(rect)?;
 
@@ -611,7 +611,7 @@ impl Widget for ShopPanel {
         let hovered = self.hovered_slot();
 
         // Cells past slot 61 (only possible with all 8 rows shown) are disabled.
-        ctx.canvas.set_blend_mode(BlendMode::Blend);
+        ctx.canvas.set_blend_mode(BlendMode::BLEND);
         for i in 0..(self.rows * GRID_COLS) {
             let col = (i % GRID_COLS) as i32;
             let row = (i / GRID_COLS) as i32;
@@ -653,7 +653,7 @@ impl Widget for ShopPanel {
 
             // Additive hover highlight.
             if is_hovered {
-                texture.set_blend_mode(BlendMode::Add);
+                texture.set_blend_mode(BlendMode::ADD);
                 texture.set_alpha_mod(96);
                 let result = ctx.canvas.copy(
                     texture,
@@ -661,7 +661,7 @@ impl Widget for ShopPanel {
                     Some(sdl2::rect::Rect::new(x, y, q.width, q.height)),
                 );
                 texture.set_alpha_mod(255);
-                texture.set_blend_mode(BlendMode::Blend);
+                texture.set_blend_mode(BlendMode::BLEND);
                 result?;
             }
 
@@ -682,7 +682,7 @@ impl Widget for ShopPanel {
             let sx = grid_x + col * CELL;
             let sy = grid_y + row * CELL;
             let sel_rect = sdl2::rect::Rect::new(sx, sy, CELL as u32, CELL as u32);
-            ctx.canvas.set_blend_mode(BlendMode::Blend);
+            ctx.canvas.set_blend_mode(BlendMode::BLEND);
             ctx.canvas.set_draw_color(CONTROLLER_SELECT_COLOR);
             ctx.canvas.draw_rect(sel_rect)?;
             // Inner rect for 2px-thick border effect.

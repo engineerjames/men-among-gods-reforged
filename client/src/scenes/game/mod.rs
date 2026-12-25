@@ -2108,7 +2108,7 @@ impl GameScene {
         let size = 8i32; // arm length in pixels
 
         // White crosshair with slight transparency
-        canvas.set_blend_mode(sdl2::render::BlendMode::Blend);
+        canvas.set_blend_mode(sdl2::render::BlendMode::BLEND);
         canvas.set_draw_color(Color::RGBA(255, 255, 255, 220));
 
         // Horizontal line
@@ -2171,56 +2171,15 @@ impl GameScene {
                 if gx >= MINIMAP_WORLD_SIZE || gy >= MINIMAP_WORLD_SIZE {
                     continue;
                 }
-                if (tile.flags & mag_core::constants::INVIS) != 0 {
-                    continue;
-                }
                 let cell = (gy + gx * MINIMAP_WORLD_SIZE) * 4;
 
-                // Use the network-authoritative ba_sprite rather than the
-                // engine_tick-computed `tile.back` — the latter is briefly
-                // zeroed during engine_tick phase 1 and introduces an ordering
-                // dependency we don't need.
-                let back_id = tile.ba_sprite.max(0) as usize;
-                if back_id != 0 {
-                    let (r, g, b) = gfx.get_avg_color(back_id);
-                    // Guard against all-transparent sprites whose average color
-                    // is (0,0,0) — writing that would produce an opaque black
-                    // pixel indistinguishable from an unvisited cell.
-                    if (r | g | b) != 0 {
-                        self.minimap_xmap[cell] = r;
-                        self.minimap_xmap[cell + 1] = g;
-                        self.minimap_xmap[cell + 2] = b;
-                        self.minimap_xmap[cell + 3] = 255;
-                    }
+                // Uses the network-authoritative `ba_sprite`, not
+                // `tile.back`, which engine_tick briefly zeroes.
+                if let Some((r, g, b)) =
+                    crate::ui::hud::minimap_widget::tile_color(tile, |id| gfx.get_avg_color(id))
+                {
+                    self.minimap_xmap[cell..cell + 4].copy_from_slice(&[r, g, b, 255]);
                 }
-
-                // Objects override background — but only when the sprite has a
-                // non-zero average color.  Transparent / invisible obj sprites
-                // return (0,0,0) from get_avg_color; writing that value would paint
-                // an opaque black pixel over the valid background color.  In the
-                // original C engine, setting xmap[..]=0 implicitly marked the cell
-                // as "unvisited" so the background reclaimed it next pass; our RGBA
-                // buffer has no such equivalence, so we guard the write instead.
-                if tile.obj1 > 0 {
-                    let (r, g, b) = gfx.get_avg_color(tile.obj1 as usize);
-                    if (r | g | b) != 0 {
-                        self.minimap_xmap[cell] = r;
-                        self.minimap_xmap[cell + 1] = g;
-                        self.minimap_xmap[cell + 2] = b;
-                        self.minimap_xmap[cell + 3] = 255;
-                    }
-                }
-            }
-
-            // Mark player position (white pixel).
-            let cx = center.x as usize;
-            let cy = center.y as usize;
-            if cx < MINIMAP_WORLD_SIZE && cy < MINIMAP_WORLD_SIZE {
-                let cell = (cy + cx * MINIMAP_WORLD_SIZE) * 4;
-                self.minimap_xmap[cell] = 0xFF;
-                self.minimap_xmap[cell + 1] = 0xFF;
-                self.minimap_xmap[cell + 2] = 0xFF;
-                self.minimap_xmap[cell + 3] = 0xFF;
             }
         }
 
@@ -2284,6 +2243,7 @@ impl Scene for GameScene {
             .map(|w| ("announcement_ok", w.ok_button_bounds()))
             .chain(self.journal_panel.automation_targets())
             .chain(self.inventory_panel.automation_targets())
+            .chain(self.minimap_widget.automation_targets())
             .collect()
     }
 

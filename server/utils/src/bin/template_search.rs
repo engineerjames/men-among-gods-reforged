@@ -48,7 +48,7 @@ use mag_core::constants::{
     WN_NECK, WN_RHAND, WN_RRING,
 };
 use mag_core::string_operations::c_string_to_str;
-use server::keydb::snapshot::WorldSnapshot;
+use server::valkey::snapshot::WorldSnapshot;
 
 /// Command-line arguments for `template-search`.
 #[derive(Debug, Parser)]

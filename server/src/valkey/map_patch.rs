@@ -1,4 +1,4 @@
-//! Background watcher that polls KeyDB for admin-issued map-tile patches
+//! Background watcher that polls Valkey for admin-issued map-tile patches
 //! and applies them to the in-memory map between ticks.
 //!
 //! The API writes each patch as a bincode [`MapPatch`] entry pushed to
@@ -136,7 +136,7 @@ fn watcher_loop(tx: Sender<MapPatchEvent>, shutdown: Arc<AtomicBool>) {
             match super::connection::connect() {
                 Ok(c) => con = Some(c),
                 Err(e) => {
-                    log::warn!("map patch watcher: keydb connect failed: {}", e);
+                    log::warn!("map patch watcher: valkey connect failed: {}", e);
                     continue;
                 }
             }
@@ -202,16 +202,16 @@ fn watcher_loop(tx: Sender<MapPatchEvent>, shutdown: Arc<AtomicBool>) {
     }
 }
 
-/// Drain up to [`DRAIN_BATCH`] patches from the KeyDB queue in one round-trip.
+/// Drain up to [`DRAIN_BATCH`] patches from the Valkey queue in one round-trip.
 ///
 /// # Arguments
 ///
-/// * `conn` - Live KeyDB connection.
+/// * `conn` - Live Valkey connection.
 ///
 /// # Returns
 ///
 /// * `Ok(batch)` — possibly empty when the queue is drained.
-/// * `Err(message)` on KeyDB failure; caller forces reconnect.
+/// * `Err(message)` on Valkey failure; caller forces reconnect.
 fn drain_batch(conn: &mut redis::Connection) -> Result<Vec<MapPatch>, String> {
     let raw: Vec<Vec<u8>> = redis::cmd("LPOP")
         .arg(MAP_PATCH_QUEUE_KEY)
@@ -233,7 +233,7 @@ fn drain_batch(conn: &mut redis::Connection) -> Result<Vec<MapPatch>, String> {
 ///
 /// # Arguments
 ///
-/// * `raw`   - Payload string read from KeyDB.
+/// * `raw`   - Payload string read from Valkey.
 /// * `field` - Field name to search for.
 ///
 /// # Returns
@@ -257,13 +257,13 @@ fn extract_string_field(raw: &str, field: &str) -> Option<String> {
 ///
 /// # Arguments
 ///
-/// * `con`        - Open KeyDB connection.
+/// * `con`        - Open Valkey connection.
 /// * `request_id` - Identifier the API handed back to the caller.
 ///
 /// # Returns
 ///
 /// * `Ok(())` on success.
-/// * `Err(String)` on KeyDB failure.
+/// * `Err(String)` on Valkey failure.
 pub fn write_applied_status(con: &mut redis::Connection, request_id: &str) -> Result<(), String> {
     let key = map_store::map_patch_status_key(request_id);
     let now = std::time::SystemTime::now()

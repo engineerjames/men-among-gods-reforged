@@ -884,6 +884,13 @@ impl GameScene {
             return result;
         }
 
+        // The minimap window renders above the helper window and chat box, so
+        // its zoom buttons and title bar must see pointer input before them.
+        if self.minimap_widget.handle_event(ui_event) == crate::ui::widget::EventResponse::Consumed
+        {
+            return UiHandleResult::Consumed;
+        }
+
         // The helper window renders above the chat box but below the HUD panels.
         if app_state.settings.show_helper_window
             && self.helper_window.handle_event(ui_event)
@@ -903,12 +910,6 @@ impl GameScene {
         if !pointer_event && let Some(result) = self.dispatch_hud_panel_events(app_state, ui_event)
         {
             return result;
-        }
-
-        // --- Dispatch to minimap toggle button / panel ---
-        if self.minimap_widget.handle_event(ui_event) == crate::ui::widget::EventResponse::Consumed
-        {
-            return UiHandleResult::Consumed;
         }
 
         // --- Dispatch to compass (drag to reposition) ---
