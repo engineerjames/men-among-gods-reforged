@@ -136,7 +136,7 @@ impl God {
     /// Find a free item slot in the global item array.
     ///
     /// Returns `Some(index)` when a free slot is found, otherwise `None`.
-    fn get_free_item_slot(gs: &mut GameState) -> Option<usize> {
+    pub(crate) fn get_free_item_slot(gs: &mut GameState) -> Option<usize> {
         for item_id in 1..core::constants::MAXITEM {
             if gs.items[item_id].used != core::constants::USE_EMPTY {
                 continue;
@@ -250,8 +250,7 @@ impl God {
             char_name,
         );
 
-        let slot = gs.characters[character_id].get_next_inventory_slot();
-        if let Some(slot) = slot {
+        if let Some(slot) = Self::stack_into_inventory(gs, character_id, item_id) {
             gs.characters[character_id].item[slot] = item_id as u32;
             gs.items[item_id].x = 0;
             gs.items[item_id].y = 0;
@@ -266,6 +265,86 @@ impl God {
             );
             false
         }
+    }
+
+    /// Pick the backpack slot for `item_id`, folding it into matching stacks.
+    ///
+    /// `item_id` always survives as the item that ends up in the returned
+    /// slot, so callers may keep using it after [`God::give_character_item`].
+    /// Matching partial stacks are absorbed into it (their ids are freed):
+    ///
+    /// 1. A partial stack with room for all of `item_id` is absorbed and its slot reused.
+    /// 2. Otherwise, with a free slot, partial stacks are topped up from
+    ///    `item_id` (keeping at least one) and the free slot is used.
+    /// 3. Otherwise, if the partial stacks have room for everything, the
+    ///    overflow tops up the others and the first partial is absorbed.
+    ///
+    /// Nothing changes when no slot can be found.
+    ///
+    /// # Arguments
+    ///
+    /// * `gs` - Active game state.
+    /// * `character_id` - Receiving character.
+    /// * `item_id` - Item (stack) being given.
+    ///
+    /// # Returns
+    ///
+    /// * The backpack slot that `item_id` should occupy (now empty or holding a
+    ///   freed stack), or `None` when the backpack has no room.
+    fn stack_into_inventory(gs: &mut GameState, character_id: usize, item_id: usize) -> Option<usize> {
+        let limit = gs.item_stack_limit(item_id);
+        let free_slot = gs.characters[character_id].get_next_inventory_slot();
+        if limit <= 1 {
+            return free_slot;
+        }
+        let partials: Vec<usize> = (0..40)
+            .filter(|&slot| {
+                let other = gs.characters[character_id].item[slot] as usize;
+                gs.items_stack(item_id, other) && gs.items[other].stack_count() < limit
+            })
+            .collect();
+        let count = gs.items[item_id].stack_count();
+        let held = |gs: &GameState, slot: usize| gs.characters[character_id].item[slot] as usize;
+        let absorb = |gs: &mut GameState, slot: usize| {
+            let other = held(gs, slot);
+            gs.merge_item_stack(other, item_id, 0);
+            gs.characters[character_id].item[slot] = 0;
+            Some(slot)
+        };
+
+        if let Some(&slot) = partials
+            .iter()
+            .find(|&&slot| gs.items[held(gs, slot)].stack_count() + count <= limit)
+        {
+            return absorb(gs, slot);
+        }
+        if let Some(free_slot) = free_slot {
+            for &slot in &partials {
+                let other = held(gs, slot);
+                gs.merge_item_stack(item_id, other, 1);
+            }
+            return Some(free_slot);
+        }
+        let room: u32 = partials
+            .iter()
+            .map(|&slot| limit - gs.items[held(gs, slot)].stack_count())
+            .sum();
+        let (&first, rest) = partials.split_first()?;
+        if room < count {
+            return None;
+        }
+        for &slot in rest {
+            let overflow = (gs.items[item_id].stack_count()
+                + gs.items[held(gs, first)].stack_count())
+            .saturating_sub(limit);
+            if overflow == 0 {
+                break;
+            }
+            let other = held(gs, slot);
+            let keep = gs.items[item_id].stack_count() - overflow;
+            gs.merge_item_stack(item_id, other, keep);
+        }
+        absorb(gs, first)
     }
 
     /// Transfer a character using an explicit game-state borrow.

@@ -696,6 +696,7 @@ pub fn plr_cmd_inv(gs: &mut GameState, nr: usize) {
         gs.players[nr].inbuf[12],
     ]) as usize;
     let cn = gs.players[nr].usnr;
+    let split_amount = co as u32;
 
     if !(1..core::constants::MAXCHARS).contains(&co) {
         co = 0;
@@ -735,6 +736,12 @@ pub fn plr_cmd_inv(gs: &mut GameState, nr: usize) {
                 gs.characters[cn].gold += tmpval as i32;
             }
             gs.characters[cn].citem = 0;
+        } else if gs.merge_item_stack(gs.characters[cn].citem as usize, tmp, 0) > 0 {
+            // Dropping a stack onto a matching one tops it up; leftovers stay on the cursor.
+            let citem = gs.characters[cn].citem as usize;
+            if gs.items[citem].used == core::constants::USE_EMPTY {
+                gs.characters[cn].citem = 0;
+            }
         } else {
             gs.characters[cn].item[n] = gs.characters[cn].citem;
             gs.characters[cn].citem = tmp as u32;
@@ -834,6 +841,26 @@ pub fn plr_cmd_inv(gs: &mut GameState, nr: usize) {
 
     if what == core::constants::INV_SORT as usize {
         gs.do_sort(cn, "");
+        return;
+    }
+
+    if what == core::constants::INV_SPLIT as usize {
+        if n > 39 || gs.characters[cn].citem != 0 || gs.characters[cn].stunned > 0 {
+            return;
+        }
+        let in_idx = gs.characters[cn].item[n] as usize;
+        if !core::types::Item::is_sane_item(in_idx) {
+            return;
+        }
+        let have = gs.items[in_idx].stack_count();
+        if have < 2 {
+            return;
+        }
+        if let Some(split) = gs.split_item_stack(in_idx, split_amount.clamp(1, have - 1)) {
+            gs.items[split].carried = cn as u16;
+            gs.characters[cn].citem = split as u32;
+            gs.do_update_char(cn);
+        }
         return;
     }
 

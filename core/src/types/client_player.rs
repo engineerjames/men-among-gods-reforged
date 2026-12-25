@@ -36,6 +36,8 @@ pub struct ClientPlayer {
     // items carried
     pub item: [i32; 40],
     pub item_p: [i32; 40],
+    /// Stack size of each backpack slot (`0`/`1` = single item).
+    pub item_count: [u16; 40],
 
     // items worn
     pub worn: [i32; 20],
@@ -53,6 +55,8 @@ pub struct ClientPlayer {
 
     pub citem: i32,
     pub citem_p: i32,
+    /// Stack size of the item on the cursor (`0`/`1` = single item).
+    pub citem_count: u16,
 
     pub attack_cn: i32,
     pub goto_x: i32,
@@ -86,6 +90,7 @@ impl Default for ClientPlayer {
             gold: 0,
             item: [0; 40],
             item_p: [0; 40],
+            item_count: [0; 40],
             worn: [0; 20],
             worn_p: [0; 20],
             spell: [0; 20],
@@ -96,6 +101,7 @@ impl Default for ClientPlayer {
             armor: 0,
             citem: 0,
             citem_p: 0,
+            citem_count: 0,
             attack_cn: 0,
             goto_x: 0,
             goto_y: 0,

@@ -19,6 +19,8 @@ impl GameState {
     /// * `cn` - Character id whose inventory will be sorted
     /// * `order` - Sort order string composed of single-character keys
     pub(crate) fn do_sort(&mut self, cn: usize, order: &str) {
+        self.merge_inventory_stacks(cn);
+
         // Get a copy of the items array to sort
         let mut items = self.characters[cn].item;
 
@@ -339,6 +341,39 @@ impl GameState {
             return false;
         }
 
+        // NPCs (quest hand-ins, holy water, ...) take one item off a stack;
+        // players receive the whole stack.
+        let co_is_player = self.characters[co].flags & CharacterFlags::Player.bits() != 0;
+        if co_is_player || self.items[item_idx].stack_count() < 2 {
+            return self.do_give_citem(cn, co, item_idx);
+        }
+        let Some(single) = self.split_item_stack(item_idx, 1) else {
+            self.characters[cn].misc_action = core::constants::DR_IDLE as u16;
+            return false;
+        };
+        self.items[single].carried = cn as u16;
+        self.characters[cn].citem = single as u32;
+        let given = self.do_give_citem(cn, co, single);
+        if !given {
+            self.merge_item_stack(single, item_idx, 0);
+        }
+        self.characters[cn].citem = item_idx as u32;
+        self.characters[cn].set_do_update_flags();
+        given
+    }
+
+    /// Hands `cn`'s carried (non-gold) item `item_idx` to `co`.
+    ///
+    /// Second half of [`GameState::do_give`], after gold and permission checks.
+    ///
+    /// # Arguments
+    /// * `cn` - Giver character id; `item_idx` must be their `citem`.
+    /// * `co` - Receiver character id.
+    /// * `item_idx` - The carried item being given.
+    ///
+    /// # Returns
+    /// * `true` on success (the giver's `citem` is cleared), `false` on failure (unchanged).
+    fn do_give_citem(&mut self, cn: usize, co: usize, item_idx: usize) -> bool {
         // Log the give action
         let item_name = self.items[item_idx].get_name().to_owned();
         let co_name = self.characters[co].get_name().to_owned();
@@ -520,6 +555,17 @@ impl GameState {
                 FontColor::Green,
                 &format!("{}\n", c_string_to_str(&description)),
             );
+            let count = self.items[item_idx].stack_count();
+            if count > 1 {
+                self.do_character_log(
+                    cn,
+                    FontColor::Green,
+                    &format!(
+                        "There are {count} in this stack (at most {}).\n",
+                        self.item_stack_limit(item_idx)
+                    ),
+                );
+            }
 
             // Show condition if item has aging or damage
             let max_age_0 = self.items[item_idx].max_age[act];
