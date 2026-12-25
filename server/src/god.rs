@@ -291,7 +291,11 @@ impl God {
     ///
     /// * The backpack slot that `item_id` should occupy (now empty or holding a
     ///   freed stack), or `None` when the backpack has no room.
-    fn stack_into_inventory(gs: &mut GameState, character_id: usize, item_id: usize) -> Option<usize> {
+    fn stack_into_inventory(
+        gs: &mut GameState,
+        character_id: usize,
+        item_id: usize,
+    ) -> Option<usize> {
         let limit = gs.item_stack_limit(item_id);
         let free_slot = gs.characters[character_id].get_next_inventory_slot();
         if limit <= 1 {

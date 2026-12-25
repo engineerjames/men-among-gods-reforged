@@ -167,7 +167,10 @@ impl GameState {
         if God::give_character_item(self, cn, item_idx) {
             return;
         }
-        let (x, y) = (self.characters[cn].x as usize, self.characters[cn].y as usize);
+        let (x, y) = (
+            self.characters[cn].x as usize,
+            self.characters[cn].y as usize,
+        );
         if God::drop_item_fuzzy(self, item_idx, x, y) {
             let name = self.items[item_idx].get_name().to_owned();
             self.do_character_log(
@@ -176,7 +179,9 @@ impl GameState {
                 &format!("You have no room for the {name}, so you drop it.\n"),
             );
         } else {
-            log::warn!("stash_loose_item: no room for item {item_idx} of character {cn}; destroying it");
+            log::warn!(
+                "stash_loose_item: no room for item {item_idx} of character {cn}; destroying it"
+            );
             self.items[item_idx].used = USE_EMPTY;
         }
     }
@@ -215,7 +220,10 @@ pub(crate) mod tests {
             let a = add_stack(gs, 1, 0, 7);
             let b = add_stack(gs, 2, 0, 6);
             assert_eq!(gs.merge_item_stack(a, b, 0), 4);
-            assert_eq!((gs.items[a].stack_count(), gs.items[b].stack_count()), (3, 10));
+            assert_eq!(
+                (gs.items[a].stack_count(), gs.items[b].stack_count()),
+                (3, 10)
+            );
             assert_eq!(gs.merge_item_stack(a, b, 0), 0);
 
             gs.items[b].set_stack_count(2);
@@ -246,7 +254,10 @@ pub(crate) mod tests {
             assert!(gs.split_item_stack(a, 0).is_none());
             let b = gs.split_item_stack(a, 3).unwrap();
             assert_ne!(a, b);
-            assert_eq!((gs.items[a].stack_count(), gs.items[b].stack_count()), (1, 3));
+            assert_eq!(
+                (gs.items[a].stack_count(), gs.items[b].stack_count()),
+                (1, 3)
+            );
             assert_eq!(gs.items[b].carried, 0);
             assert!(gs.items[a].stacks_with(&gs.items[b]));
         });

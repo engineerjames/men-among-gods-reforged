@@ -665,7 +665,14 @@ impl Widget for ShopPanel {
                 result?;
             }
 
-            font_cache::draw_stack_count(ctx.canvas, ctx.gfx, data.counts[slot], x - 2, y - 1, CELL)?;
+            font_cache::draw_stack_count(
+                ctx.canvas,
+                ctx.gfx,
+                data.counts[slot],
+                x - 2,
+                y - 1,
+                CELL,
+            )?;
         }
 
         // Controller selection highlight (gold box).

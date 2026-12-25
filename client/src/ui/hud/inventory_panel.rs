@@ -9,10 +9,10 @@ use sdl2::pixels::Color;
 use sdl2::render::BlendMode;
 
 use mag_core::constants::{
-    INV_DESTROY_CITEM, INV_SORT, INV_SPLIT, MONEY_CURSOR_SPRITES, PL_ARMS, PL_BELT, PL_BODY, PL_CLOAK,
-    PL_FEET, PL_HEAD, PL_LEGS, PL_NECK, PL_RING, PL_SHIELD, PL_TWOHAND, PL_WEAPON, WN_ARMS,
-    WN_BELT, WN_BODY, WN_CLOAK, WN_FEET, WN_HEAD, WN_LEGS, WN_LHAND, WN_LRING, WN_NECK, WN_RHAND,
-    WN_RRING,
+    INV_DESTROY_CITEM, INV_SORT, INV_SPLIT, MONEY_CURSOR_SPRITES, PL_ARMS, PL_BELT, PL_BODY,
+    PL_CLOAK, PL_FEET, PL_HEAD, PL_LEGS, PL_NECK, PL_RING, PL_SHIELD, PL_TWOHAND, PL_WEAPON,
+    WN_ARMS, WN_BELT, WN_BODY, WN_CLOAK, WN_FEET, WN_HEAD, WN_LEGS, WN_LHAND, WN_LRING, WN_NECK,
+    WN_RHAND, WN_RRING,
 };
 
 use super::settings_panel::{btn_bg, btn_border};
@@ -1026,7 +1026,14 @@ impl Widget for InventoryPanel {
             let hovered = hovered_inv == Some(idx);
             Self::draw_item(ctx, sprite, x, y, hovered)?;
             if sprite > 0 {
-                font_cache::draw_stack_count(ctx.canvas, ctx.gfx, data.item_counts[idx], x, y, CELL)?;
+                font_cache::draw_stack_count(
+                    ctx.canvas,
+                    ctx.gfx,
+                    data.item_counts[idx],
+                    x,
+                    y,
+                    CELL,
+                )?;
             }
         }
 

@@ -134,7 +134,11 @@ impl StackSlot {
             Self::Cursor => gs.characters[cn].citem,
             Self::Backpack(n) => gs.characters[cn].item[n],
         };
-        if raw & 0x8000_0000 != 0 { 0 } else { raw as usize }
+        if raw & 0x8000_0000 != 0 {
+            0
+        } else {
+            raw as usize
+        }
     }
 
     /// Put `item_idx` into this slot.
@@ -164,7 +168,11 @@ impl StackSlot {
 ///
 /// * `Some((rest, single))` when a stack was split, `None` when the slot holds
 ///   no stack (or no item id is free).
-fn isolate_one_from_stack(gs: &mut GameState, cn: usize, slot: StackSlot) -> Option<(usize, usize)> {
+fn isolate_one_from_stack(
+    gs: &mut GameState,
+    cn: usize,
+    slot: StackSlot,
+) -> Option<(usize, usize)> {
     let stack = slot.get(gs, cn);
     if stack == 0 || gs.items[stack].stack_count() < 2 {
         return None;
@@ -218,9 +226,7 @@ pub fn use_driver(gs: &mut GameState, cn: usize, item_idx: usize, carried: bool)
         use_unstacked(gs, cn, item_idx, carried);
         return;
     }
-    let used_slot = carried
-        .then(|| StackSlot::find(gs, cn, item_idx))
-        .flatten();
+    let used_slot = carried.then(|| StackSlot::find(gs, cn, item_idx)).flatten();
     let used_split = used_slot.and_then(|slot| isolate_one_from_stack(gs, cn, slot));
     let cursor_split = if matches!(used_slot, Some(StackSlot::Cursor)) {
         None

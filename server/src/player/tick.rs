@@ -1,9 +1,7 @@
 use core::{
     constants::{CharacterFlags, SPEEDTAB, TICKS},
     logout_reasons::LogoutReason,
-    server_commands::{
-        encode_item_count, ItemCountArea, ServerCommandType, ITEM_COUNT_PACKET_LEN,
-    },
+    server_commands::{ITEM_COUNT_PACKET_LEN, ItemCountArea, ServerCommandType, encode_item_count},
 };
 
 use crate::{
@@ -1698,7 +1696,10 @@ mod tests {
             change_stats(gs, nr);
             let tbuf = &gs.players[nr].tbuf;
             assert_eq!(tbuf[0], ServerCommandType::SetCharItem as u8);
-            assert_eq!(tbuf[9..14], encode_item_count(ItemCountArea::Inventory, 3, 5));
+            assert_eq!(
+                tbuf[9..14],
+                encode_item_count(ItemCountArea::Inventory, 3, 5)
+            );
 
             reset_tbuf(gs, nr);
             change_stats(gs, nr);
@@ -1718,7 +1719,10 @@ mod tests {
             gs.characters[cn].citem = 10;
             change_stats(gs, nr);
             assert_eq!(gs.players[nr].tbuf[0], ServerCommandType::SetCharObj as u8);
-            assert_eq!(gs.players[nr].tbuf[5..10], encode_item_count(ItemCountArea::Cursor, 0, 7));
+            assert_eq!(
+                gs.players[nr].tbuf[5..10],
+                encode_item_count(ItemCountArea::Cursor, 0, 7)
+            );
         });
     }
 

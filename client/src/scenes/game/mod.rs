@@ -1878,7 +1878,11 @@ impl GameScene {
         let tex = gfx.get_texture(citem as usize);
         let q = tex.query();
         let (x, y) = (self.mouse_x - 8, self.mouse_y - 8);
-        canvas.copy(tex, None, Some(sdl2::rect::Rect::new(x, y, q.width, q.height)))?;
+        canvas.copy(
+            tex,
+            None,
+            Some(sdl2::rect::Rect::new(x, y, q.width, q.height)),
+        )?;
         crate::font_cache::draw_stack_count(
             canvas,
             gfx,
