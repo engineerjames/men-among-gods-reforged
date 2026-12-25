@@ -1,0 +1,100 @@
+# minimap_exploration.uiscript — UI test for minimap exploration painting.
+#
+# Registers a fresh account, creates a character, becomes a god (password from
+# .env as MAG_GOD_PASSWORD) to jump to open ground at 512 512, opens the
+# minimap (M), then walks the character back and forth by clicking far-away
+# world tiles. Each walk scrolls the view tile by tile. Screenshots after every
+# leg show the minimap.
+#
+# Expected: explored ground keeps its colors. There must be no black frame
+# around the view and no black trail across previously explored cells. Before
+# the fix, the server's SPR_EMPTY border tiles painted near-black and wiped
+# explored cells as the view scrolled. The white player marker stays visible
+# at the zoomed-out levels too.
+#
+# Run (screens land in perf-runs/client-*/screens):
+#   ./scripts/perf_client.sh --script scripts/automation/minimap_exploration.uiscript --no-sample [--down-stack]
+#
+# Variables (provided by perf_client.sh): MAG_AUTO_USERNAME, MAG_AUTO_PASSWORD,
+# MAG_AUTO_EMAIL, MAG_AUTO_CHARACTER, MAG_AUTO_RUN_DIR; MAG_GOD_PASSWORD from .env.
+
+wait_scene login 30
+wait 1
+
+# --- Register + log in --------------------------------------------------------
+click @login.new_account
+wait_scene new_account
+click @new_account.email
+type ${MAG_AUTO_EMAIL}
+click @new_account.username
+type ${MAG_AUTO_USERNAME}
+click @new_account.password
+type ${MAG_AUTO_PASSWORD}
+click @new_account.confirm_password
+type ${MAG_AUTO_PASSWORD}
+click @new_account.create
+wait_scene login 90
+click @login.username
+type ${MAG_AUTO_USERNAME}
+click @login.password
+type ${MAG_AUTO_PASSWORD}
+click @login.login
+wait_scene char_select 90
+wait 2
+
+# --- Create a character and enter the world -----------------------------------
+click @char_select.create
+wait_scene char_create
+click @char_create.name
+type ${MAG_AUTO_CHARACTER}
+click @char_create.create
+wait_scene char_select 90
+wait 3
+click @char_select.play
+wait_scene game 90
+wait 5
+
+# --- Become a god and go to open ground ---------------------------------------
+# New characters spawn in a tiny tutorial room. The password is typed straight
+# into chat; no screenshot until it is sent.
+key Return
+type ${MAG_GOD_PASSWORD}
+key Return
+wait 2
+key Return
+type /goto 512 512
+key Return
+wait 3
+
+# --- Open the minimap ---------------------------------------------------------
+key m
+wait 1
+screenshot ${MAG_AUTO_RUN_DIR}/screens/01-minimap-start.png
+
+# --- Walk back and forth so the view scrolls over explored ground -------------
+repeat 3
+click 760 430
+wait 5
+click 200 120
+wait 5
+end
+screenshot ${MAG_AUTO_RUN_DIR}/screens/02-after-diagonal-walks.png
+
+repeat 3
+click 200 430
+wait 5
+click 760 120
+wait 5
+end
+screenshot ${MAG_AUTO_RUN_DIR}/screens/03-after-cross-walks.png
+
+# --- Zoomed-out levels keep the player marker ---------------------------------
+click @game.minimap_zoom_out
+wait 0.5
+click @game.minimap_zoom_out
+wait 0.5
+screenshot ${MAG_AUTO_RUN_DIR}/screens/04-zoomed-out.png
+
+log AUTOMATION_STEP done
+wait 0.7
+quit
