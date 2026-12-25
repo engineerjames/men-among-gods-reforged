@@ -223,7 +223,7 @@ if [[ "${SKIP_STACK}" -eq 0 ]]; then
     log "Starting Valkey + account API (docker compose)..."
     # Only valkey/api/certgen are started: the game server runs natively so we
     # can profile it, and seeding is done with a host-built world-snapshot.
-    docker compose up -d --wait valkey api >> "${RUN_DIR}/compose.log" 2>&1 \
+    docker compose up -d --build --wait valkey api >> "${RUN_DIR}/compose.log" 2>&1 \
         || { tail -30 "${RUN_DIR}/compose.log" >&2; die "docker compose failed to start valkey/api"; }
 
     # Every bot shares one source IP, so a leftover per-IP request bucket from

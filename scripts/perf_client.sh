@@ -261,7 +261,7 @@ if [[ "${SKIP_STACK}" -eq 0 ]]; then
     command -v docker >/dev/null || die "docker not found on PATH (use --skip-stack to bypass)"
 
     log "Starting Valkey + account API (docker compose)..."
-    docker compose up -d --wait valkey api > "${RUN_DIR}/compose.log" 2>&1 \
+    docker compose up -d --build --wait valkey api > "${RUN_DIR}/compose.log" 2>&1 \
         || { tail -30 "${RUN_DIR}/compose.log" >&2; die "docker compose failed to start valkey/api"; }
 
     # A leftover per-IP request bucket from an aborted run would 429 the login.
