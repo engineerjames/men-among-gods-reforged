@@ -1,28 +1,28 @@
 //! `world_snapshot` — Export, import, verify, and sanitize world snapshots.
 //!
 //! This binary provides the supported snapshot import/export workflow for
-//! seeding and backing up KeyDB world data, plus a one-way sanitizer that
-//! removes all player characters from a snapshot without touching KeyDB:
+//! seeding and backing up Valkey world data, plus a one-way sanitizer that
+//! removes all player characters from a snapshot without touching Valkey:
 //!
 //! ```text
-//! # Export the current KeyDB world state to a file
+//! # Export the current Valkey world state to a file
 //! world_snapshot export --output world_seed.wsnap
 //!
-//! # Import a snapshot into KeyDB (seed a fresh instance)
+//! # Import a snapshot into Valkey (seed a fresh instance)
 //! world_snapshot import --input world_seed.wsnap [--skip-if-seeded] [--force]
 //!
-//! # Inspect a snapshot without touching KeyDB
+//! # Inspect a snapshot without touching Valkey
 //! world_snapshot verify --input world_seed.wsnap
 //!
-//! # Remove every player character from a snapshot (does not touch KeyDB)
+//! # Remove every player character from a snapshot (does not touch Valkey)
 //! world_snapshot clear-players --input world_seed.wsnap --output world_cleared.wsnap
 //!
-//! # Reset every mined/damaged mine wall to a full wall (does not touch KeyDB)
+//! # Reset every mined/damaged mine wall to a full wall (does not touch Valkey)
 //! world_snapshot repair-mines --input world_seed.wsnap --output world_seed.wsnap
 //! ```
 //!
 //! The resulting `.wsnap` file is a single `bincode`-encoded
-//! [`WorldSnapshot`](server::keydb::snapshot::WorldSnapshot) that can be committed
+//! [`WorldSnapshot`](server::valkey::snapshot::WorldSnapshot) that can be committed
 //! to version control, copied between environments, or edited by external
 //! tooling.
 
@@ -34,9 +34,9 @@ use std::time::Instant;
 
 use redis::Commands;
 
-use server::keydb::connection as keydb;
-use server::keydb::snapshot::{SNAPSHOT_SCHEMA_VERSION, WorldSnapshot};
-use server::keydb::store;
+use server::valkey::connection as valkey;
+use server::valkey::snapshot::{SNAPSHOT_SCHEMA_VERSION, WorldSnapshot};
+use server::valkey::store;
 
 // ---------------------------------------------------------------------------
 //  CLI arg parsing
@@ -84,8 +84,8 @@ fn parse_args() -> Command {
          \n  {prog} clear-players --input  <file.wsnap> --output <file.wsnap>\
          \n  {prog} repair-mines  --input  <file.wsnap> --output <file.wsnap>\
          \n\nEnv vars:\
-         \n  MAG_KEYDB_URL   — KeyDB connection URL (default: redis://127.0.0.1:5556/)\
-         \n  KEYDB_PASSWORD  — password, if MAG_KEYDB_URL is not set\
+         \n  MAG_VALKEY_URL   — Valkey connection URL (default: redis://127.0.0.1:5556/)\
+         \n  VALKEY_PASSWORD  — password, if MAG_VALKEY_URL is not set\
          \n"
     );
 
@@ -181,7 +181,7 @@ fn flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
 
 /// Remove every player character from a snapshot and write the result to a new file.
 ///
-/// This subcommand does **not** connect to KeyDB. It reads the input `.wsnap`,
+/// This subcommand does **not** connect to Valkey. It reads the input `.wsnap`,
 /// deletes every character with the `Player` flag, destroys the items they
 /// carried/wore/held/depot-ed, zeros any map tiles that referenced them, and
 /// writes the sanitized snapshot to `output`.
@@ -222,7 +222,7 @@ fn cmd_clear_players(input: &Path, output: &Path) {
 
 /// Reset every mined or damaged mine wall in a snapshot and write the result.
 ///
-/// Does **not** connect to KeyDB. `input` and `output` may be the same path.
+/// Does **not** connect to Valkey. `input` and `output` may be the same path.
 ///
 /// # Arguments
 ///
@@ -491,22 +491,22 @@ fn sweep_orphaned_carried_items(
     destroyed
 }
 
-/// Export all game data from KeyDB to a snapshot file.
+/// Export all game data from Valkey to a snapshot file.
 ///
-/// Connects to KeyDB, calls [`store::load_all`] to read all entities,
+/// Connects to Valkey, calls [`store::load_all`] to read all entities,
 /// wraps them in a [`WorldSnapshot`], and writes the result to `output`.
 ///
 /// # Arguments
 ///
 /// * `output` - Destination path for the `.wsnap` file.
 fn cmd_export(output: &PathBuf) {
-    println!("Connecting to KeyDB...");
-    let mut con = keydb::connect().unwrap_or_else(|e| {
-        eprintln!("KeyDB connection failed: {e}");
+    println!("Connecting to Valkey...");
+    let mut con = valkey::connect().unwrap_or_else(|e| {
+        eprintln!("Valkey connection failed: {e}");
         process::exit(1);
     });
 
-    println!("Loading game data from KeyDB...");
+    println!("Loading game data from Valkey...");
     let start = Instant::now();
     let data = store::load_all(&mut con).unwrap_or_else(|e| {
         eprintln!("Failed to load game data: {e}");
@@ -543,10 +543,10 @@ fn cmd_export(output: &PathBuf) {
     );
 }
 
-/// Import a snapshot file into KeyDB.
+/// Import a snapshot file into Valkey.
 ///
 /// Reads the `.wsnap` file, validates its magic and schema version, then
-/// writes all entities to KeyDB using the `keydb_store` pipeline helpers.
+/// writes all entities to Valkey using the `valkey_store` pipeline helpers.
 /// Respects `--skip-if-seeded` and `--force` flags.
 ///
 /// # Arguments
@@ -564,9 +564,9 @@ fn cmd_import(input: &Path, skip_if_seeded: bool, force: bool) {
     });
     println!("{}", snapshot.summary());
 
-    println!("Connecting to KeyDB...");
-    let mut con = keydb::connect().unwrap_or_else(|e| {
-        eprintln!("KeyDB connection failed: {e}");
+    println!("Connecting to Valkey...");
+    let mut con = valkey::connect().unwrap_or_else(|e| {
+        eprintln!("Valkey connection failed: {e}");
         process::exit(1);
     });
 
@@ -576,18 +576,18 @@ fn cmd_import(input: &Path, skip_if_seeded: bool, force: bool) {
     if exists && !force {
         if skip_if_seeded {
             println!(
-                "Valid game data already exists in KeyDB. Skipping import (--skip-if-seeded)."
+                "Valid game data already exists in Valkey. Skipping import (--skip-if-seeded)."
             );
             return;
         }
         eprintln!(
-            "Error: valid game data already exists in KeyDB.\n\
+            "Error: valid game data already exists in Valkey.\n\
              Use --force to overwrite."
         );
         process::exit(1);
     }
 
-    println!("\nWriting game data to KeyDB...");
+    println!("\nWriting game data to Valkey...");
 
     store::save_map(&mut con, &snapshot.map).unwrap_or_else(|e| {
         eprintln!("Failed to save map: {e}");
@@ -644,7 +644,7 @@ fn cmd_import(input: &Path, skip_if_seeded: bool, force: bool) {
             process::exit(1);
         });
 
-    let total_keys = snapshot.map.len()
+    let total_keys = snapshot.map.len() / core::map_store::MAP_CHUNK_TILES
         + snapshot.items.len()
         + snapshot.item_templates.len()
         + snapshot.characters.len()
@@ -660,7 +660,7 @@ fn cmd_import(input: &Path, skip_if_seeded: bool, force: bool) {
     );
 }
 
-/// Verify a snapshot file without touching KeyDB.
+/// Verify a snapshot file without touching Valkey.
 ///
 /// Decodes the file, validates magic and schema version, prints a summary,
 /// and exits 0 on success.

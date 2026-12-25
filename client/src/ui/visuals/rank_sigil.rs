@@ -250,7 +250,7 @@ impl Widget for RankSigil {
             return Ok(());
         }
 
-        ctx.canvas.set_blend_mode(BlendMode::Blend);
+        ctx.canvas.set_blend_mode(BlendMode::BLEND);
         ctx.canvas.set_draw_color(self.bg_color);
         ctx.canvas.fill_rect(sdl2::rect::Rect::new(
             self.bounds.x,

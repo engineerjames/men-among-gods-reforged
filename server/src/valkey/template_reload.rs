@@ -1,4 +1,4 @@
-//! Background watcher that polls KeyDB for admin-issued template-reload
+//! Background watcher that polls Valkey for admin-issued template-reload
 //! requests and applies them in the tick loop.
 //!
 //! The API writes a JSON-shaped payload to
@@ -59,7 +59,7 @@ impl TemplateReloadWatcher {
     /// Spawn the watcher thread.
     ///
     /// Returns `None` when the watcher has been disabled via [`DISABLE_ENV`]
-    /// or when the initial KeyDB connection cannot be established.
+    /// or when the initial Valkey connection cannot be established.
     ///
     /// # Returns
     ///
@@ -125,7 +125,7 @@ impl Drop for TemplateReloadWatcher {
 }
 
 fn watcher_loop(tx: Sender<ReloadRequest>, shutdown: Arc<AtomicBool>) {
-    // Connect lazily so the watcher survives a transient KeyDB outage.
+    // Connect lazily so the watcher survives a transient Valkey outage.
     let mut con: Option<redis::Connection> = None;
 
     while !shutdown.load(Ordering::SeqCst) {
@@ -138,7 +138,7 @@ fn watcher_loop(tx: Sender<ReloadRequest>, shutdown: Arc<AtomicBool>) {
             match super::connection::connect() {
                 Ok(c) => con = Some(c),
                 Err(e) => {
-                    log::warn!("template reload watcher: keydb connect failed: {}", e);
+                    log::warn!("template reload watcher: valkey connect failed: {}", e);
                     continue;
                 }
             }
@@ -193,7 +193,7 @@ fn watcher_loop(tx: Sender<ReloadRequest>, shutdown: Arc<AtomicBool>) {
 ///
 /// # Arguments
 ///
-/// * `raw` - Payload string read from KeyDB.
+/// * `raw` - Payload string read from Valkey.
 ///
 /// # Returns
 ///
@@ -233,13 +233,13 @@ fn extract_string_field(raw: &str, field: &str) -> Option<String> {
 ///
 /// # Arguments
 ///
-/// * `con`         - Open KeyDB connection.
+/// * `con`         - Open Valkey connection.
 /// * `request_id`  - Identifier of the request that was processed.
 ///
 /// # Returns
 ///
 /// * `Ok(())` on success.
-/// * `Err(String)` on KeyDB failure (caller should log and continue).
+/// * `Err(String)` on Valkey failure (caller should log and continue).
 pub fn write_applied_status(con: &mut redis::Connection, request_id: &str) -> Result<(), String> {
     let key = template_store::reload_status_key(request_id);
     let now = std::time::SystemTime::now()

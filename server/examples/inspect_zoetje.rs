@@ -3,7 +3,7 @@
 //!
 //! Usage: `cargo run -p server --example inspect_zoetje -- server/assets/world_seed.wsnap 1172`
 
-use server::keydb::snapshot::WorldSnapshot;
+use server::valkey::snapshot::WorldSnapshot;
 
 fn main() {
     let path = std::env::args()

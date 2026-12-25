@@ -659,7 +659,7 @@ impl WeatherState {
         }
 
         let prev_blend = canvas.blend_mode();
-        canvas.set_blend_mode(BlendMode::Blend);
+        canvas.set_blend_mode(BlendMode::BLEND);
 
         let view_w = TARGET_WIDTH_INT as i32;
         let view_h = TARGET_HEIGHT_INT as i32;
@@ -690,7 +690,7 @@ impl WeatherState {
         let additive = (self.flags & WeatherFlags::Additive.bits()) != 0
             || matches!(self.kind, WeatherKind::Fire | WeatherKind::Embers);
         if additive {
-            canvas.set_blend_mode(BlendMode::Add);
+            canvas.set_blend_mode(BlendMode::ADD);
         }
 
         for p in self.particles.iter() {
@@ -701,7 +701,7 @@ impl WeatherState {
         }
 
         if additive {
-            canvas.set_blend_mode(BlendMode::Blend);
+            canvas.set_blend_mode(BlendMode::BLEND);
         }
 
         // Lightning flash.

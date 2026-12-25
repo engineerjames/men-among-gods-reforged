@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Dangerous: clears the entire KeyDB/Redis database using FLUSHALL.
+"""Dangerous: clears the entire Valkey/Redis database using FLUSHALL.
 
 Run:
   python3 api/tests/clear_db.py --host 127.0.0.1 --port 5556
@@ -41,7 +41,7 @@ def confirm_or_exit():
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Clear KeyDB/Redis database")
+    parser = argparse.ArgumentParser(description="Clear Valkey/Redis database")
     parser.add_argument("--host", default="127.0.0.1", help="Server host")
     parser.add_argument("--port", default=5556, type=int, help="Server port")
     parser.add_argument("--password", default=None, help="Password for AUTH")

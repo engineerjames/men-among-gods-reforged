@@ -31,7 +31,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// Maximum number of `GET` commands to pipeline in a single round-trip.
 const PIPELINE_BATCH_SIZE: usize = 4096;
 
-/// TTL applied to reload-request payloads written to KeyDB.
+/// TTL applied to reload-request payloads written to Valkey.
 const RELOAD_REQUEST_TTL_SECS: u64 = 30;
 
 /// Default `limit` for the listing endpoint when the caller does not supply one.
@@ -62,7 +62,7 @@ pub(crate) async fn get_characters_bulk(State(state): State<ApiState>) -> Respon
                 Ok(v) => v,
                 Err(e) => {
                     warn!("admin get_characters_bulk pipeline failed: {}", e);
-                    return internal_error("keydb_error", "Failed to read characters");
+                    return internal_error("valkey_error", "Failed to read characters");
                 }
             };
 
@@ -82,7 +82,7 @@ pub(crate) async fn get_characters_bulk(State(state): State<ApiState>) -> Respon
                         Json(ErrorResponse::new(
                             "not_seeded",
                             format!(
-                                "Missing character slot {}; the world snapshot has not been seeded into KeyDB",
+                                "Missing character slot {}; the world snapshot has not been seeded into Valkey",
                                 abs
                             ),
                         )),
@@ -152,7 +152,7 @@ pub(crate) async fn list_characters(
                 Ok(v) => v,
                 Err(e) => {
                     warn!("admin list_characters pipeline failed: {}", e);
-                    return internal_error("keydb_error", "Failed to read characters");
+                    return internal_error("valkey_error", "Failed to read characters");
                 }
             };
 
@@ -216,7 +216,7 @@ pub(crate) async fn get_character(
         Ok(v) => v,
         Err(e) => {
             warn!("admin get_character GET {} failed: {}", key, e);
-            return internal_error("keydb_error", "Failed to read character");
+            return internal_error("valkey_error", "Failed to read character");
         }
     };
 
@@ -282,7 +282,7 @@ pub(crate) async fn put_character(
         Ok(v) => v,
         Err(e) => {
             warn!("admin put_character RPUSH failed: {}", e);
-            return internal_error("keydb_error", "Failed to enqueue character patch");
+            return internal_error("valkey_error", "Failed to enqueue character patch");
         }
     };
 
@@ -293,7 +293,7 @@ pub(crate) async fn put_character(
                 "admin put_character INCR {} failed: {}",
                 CHARACTER_VERSION_KEY, e
             );
-            return internal_error("keydb_error", "Failed to bump version");
+            return internal_error("valkey_error", "Failed to bump version");
         }
     };
 
@@ -315,7 +315,7 @@ pub(crate) async fn get_characters_version(State(state): State<ApiState>) -> Res
         Ok(v) => v.unwrap_or(0),
         Err(e) => {
             warn!("admin get_characters_version GET failed: {}", e);
-            return internal_error("keydb_error", "Failed to read version");
+            return internal_error("valkey_error", "Failed to read version");
         }
     };
     Json(WorldEntityVersionResponse { version }).into_response()
@@ -353,7 +353,7 @@ pub(crate) async fn request_characters_reload(
         .await
     {
         warn!("admin request_characters_reload SET failed: {}", e);
-        return internal_error("keydb_error", "Failed to enqueue reload request");
+        return internal_error("valkey_error", "Failed to enqueue reload request");
     }
 
     let _: Result<i64, _> = redis::cmd("PUBLISH")
@@ -401,7 +401,7 @@ pub(crate) async fn get_characters_reload_status(
                 "admin get_characters_reload_status GET {} failed: {}",
                 key, e
             );
-            return internal_error("keydb_error", "Failed to read status");
+            return internal_error("valkey_error", "Failed to read status");
         }
     };
 

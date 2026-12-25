@@ -22,7 +22,7 @@ The YAML lives next to the shared catalog and is embedded by `core` as
 `QUEST_DIALOGUE_YAML`, `ZOETJE_DIALOGUE_YAML` and `NPC_SPEECH_YAML`. Only the server parses it:
 at startup, never in the tick loop. Rebuild and restart the server after
 editing it. Changes to the shared journal
-require rebuilding the client as well. No snapshot re-import, KeyDB reset or
+require rebuilding the client as well. No snapshot re-import, Valkey reset or
 protocol change is required for this migration.
 
 ## Choose the progress model
@@ -278,7 +278,7 @@ The server refuses to start, logging the reason, when any of these fail:
    and pass the structural rules in the [YAML reference](#yaml-reference) and
    [Ambient NPC speech](#ambient-npc-speech). No template greets in both
    `dialogue.yaml` and `npc_speech.yaml`.
-2. **After the world loads (KeyDB):** every scripted speaker's character
+2. **After the world loads (Valkey):** every scripted speaker's character
    template, every turn-in item and quest ingredient, Zoetje's flask item
    template and her practice enemy character template exist. All missing
    templates are listed in one error. Every `npc_speech.yaml` template exists,

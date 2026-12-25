@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # basic_npc_speech.sh — end-to-end UI test for ambient NPC speech.
 #
-# Runs basic_npc_speech.uiscript via perf_client.sh (KeyDB + API in docker,
+# Runs basic_npc_speech.uiscript via perf_client.sh (Valkey + API in docker,
 # native server, isolated client): a new god character visits bank Managers,
 # Barkeepers and Guards. Afterwards this asserts on the chat lines the
 # client echoed to its log (`AUTOMATION_CHAT <line>`): each greeting comes from

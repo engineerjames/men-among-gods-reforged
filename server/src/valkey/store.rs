@@ -1,10 +1,10 @@
-/// KeyDB-backed persistence layer for game data.
+/// Valkey-backed persistence layer for game data.
 ///
 /// Stores all game entities (map tiles, items, characters, effects, globals,
-/// templates, and text data) as bincode-encoded blobs in KeyDB, keyed per-entity.
+/// templates, and text data) as bincode-encoded blobs in Valkey, keyed per-entity.
 ///
 /// Key schema:
-/// - `game:map:{x}:{y}`     — 1,048,576 map tiles (bincode `Map`)
+/// - `game:map_chunk:{cx}:{cy}` — 256 map chunks of 64x64 tiles (bincode `Vec<Map>`)
 /// - `game:item:{idx}`       — 98,304 item slots (bincode `Item`)
 /// - `game:titem:{idx}`      — 4,548 item templates (bincode `Item`)
 /// - `game:char:{idx}`       — 8,192 character slots (bincode `Character`)
@@ -16,12 +16,16 @@
 /// - `game:motd`             — 1 key (UTF-8 string)
 /// - `game:meta:version`     — schema version integer
 use bincode::{Decode, Encode};
+use core::map_store::{
+    MAP_CHUNK_BAND_TILES, MAP_CHUNK_KEY_PREFIX, MAP_CHUNKS_X, MAP_CHUNKS_Y, decode_map_chunk,
+    encode_map_chunk, gather_chunk, map_chunk_key, scatter_chunk,
+};
 use redis::{Commands, Connection, pipe};
 
 /// Current schema version written to the `game:meta:version` key.
 ///
 /// Keep this aligned with the snapshot schema, because `world-snapshot import`
-/// seeds this marker after writing snapshot data into KeyDB.
+/// seeds this marker after writing snapshot data into Valkey.
 const SCHEMA_VERSION: u32 = super::snapshot::SNAPSHOT_SCHEMA_VERSION;
 
 /// Number of keys to batch in a single Redis pipeline round-trip.
@@ -35,14 +39,14 @@ const PIPELINE_BATCH_SIZE: usize = 4096;
 //  Load helpers
 // ---------------------------------------------------------------------------
 
-/// Check whether game data has been seeded into KeyDB.
+/// Check whether game data has been seeded into Valkey.
 ///
 /// Looks for the `game:meta:version` key to determine whether a prior
 /// migration or server shutdown has written data.
 ///
 /// # Arguments
 ///
-/// * `con` - An open Redis/KeyDB connection.
+/// * `con` - An open Redis/Valkey connection.
 ///
 /// # Returns
 ///
@@ -51,18 +55,18 @@ const PIPELINE_BATCH_SIZE: usize = 4096;
 pub fn has_game_data(con: &mut Connection) -> Result<bool, String> {
     let exists: bool = con
         .exists("game:meta:version")
-        .map_err(|e| format!("KeyDB exists check failed: {e}"))?;
+        .map_err(|e| format!("Valkey exists check failed: {e}"))?;
     Ok(exists)
 }
 
-/// Check whether KeyDB contains semantically valid seeded game data.
+/// Check whether Valkey contains semantically valid seeded game data.
 ///
 /// This first checks the schema marker, then loads and validates the map so
 /// corrupted volumes with an all-default map do not satisfy `--skip-if-seeded`.
 ///
 /// # Arguments
 ///
-/// * `con` - An open Redis/KeyDB connection.
+/// * `con` - An open Redis/Valkey connection.
 ///
 /// # Returns
 ///
@@ -78,7 +82,7 @@ pub fn has_valid_game_data(con: &mut Connection) -> Result<bool, String> {
         Ok(map) => map,
         Err(e) => {
             log::warn!(
-                "KeyDB game data marker is present, but map validation could not load the map: {}",
+                "Valkey game data marker is present, but map validation could not load the map: {}",
                 e
             );
             return Ok(false);
@@ -88,7 +92,7 @@ pub fn has_valid_game_data(con: &mut Connection) -> Result<bool, String> {
     match validate_loaded_map(&map) {
         Ok(non_default) => {
             log::info!(
-                "Existing KeyDB game data validated: {} map tiles ({} non-default).",
+                "Existing Valkey game data validated: {} map tiles ({} non-default).",
                 map.len(),
                 non_default
             );
@@ -96,7 +100,7 @@ pub fn has_valid_game_data(con: &mut Connection) -> Result<bool, String> {
         }
         Err(e) => {
             log::warn!(
-                "KeyDB game data marker is present, but map validation failed: {}",
+                "Valkey game data marker is present, but map validation failed: {}",
                 e
             );
             Ok(false)
@@ -104,11 +108,11 @@ pub fn has_valid_game_data(con: &mut Connection) -> Result<bool, String> {
     }
 }
 
-/// Load a single bincode-encoded entity from a KeyDB key.
+/// Load a single bincode-encoded entity from a Valkey key.
 ///
 /// # Arguments
 ///
-/// * `con` - An open Redis/KeyDB connection.
+/// * `con` - An open Redis/Valkey connection.
 /// * `key` - The exact key to GET (e.g. `"game:global"`).
 ///
 /// # Returns
@@ -117,7 +121,7 @@ pub fn has_valid_game_data(con: &mut Connection) -> Result<bool, String> {
 pub fn load_entity<T: Decode<()>>(con: &mut Connection, key: &str) -> Result<T, String> {
     let bytes: Vec<u8> = con
         .get(key)
-        .map_err(|e| format!("KeyDB GET {key} failed: {e}"))?;
+        .map_err(|e| format!("Valkey GET {key} failed: {e}"))?;
 
     let (val, _consumed) = bincode::decode_from_slice(&bytes, bincode::config::standard())
         .map_err(|e| format!("Decode {key}: {e}"))?;
@@ -132,7 +136,7 @@ pub fn load_entity<T: Decode<()>>(con: &mut Connection, key: &str) -> Result<T, 
 ///
 /// # Arguments
 ///
-/// * `con`    - An open Redis/KeyDB connection.
+/// * `con`    - An open Redis/Valkey connection.
 /// * `prefix` - Key prefix including trailing colon (e.g. `"game:item:"`).
 /// * `count`  - Number of entities to load (`0..count`).
 ///
@@ -155,7 +159,7 @@ pub fn load_indexed_entities<T: Decode<()>>(
         }
         let batch_bytes: Vec<Vec<u8>> = pipeline
             .query(con)
-            .map_err(|e| format!("KeyDB pipeline GET {prefix}*: {e}"))?;
+            .map_err(|e| format!("Valkey pipeline GET {prefix}*: {e}"))?;
 
         for (rel_idx, bytes) in batch_bytes.into_iter().enumerate() {
             let abs_idx = batch_start + rel_idx;
@@ -171,59 +175,47 @@ pub fn load_indexed_entities<T: Decode<()>>(
     Ok(results)
 }
 
-/// Load all map tiles from `game:map:{x}:{y}` keys.
+/// Load all map tiles from `game:map_chunk:{cx}:{cy}` keys.
 ///
-/// Tiles are stored one-per-key in row-major order (`x` varies fastest).
-/// The total number of tiles is `SERVER_MAPX * SERVER_MAPY` (1,048,576).
+/// The world is stored as [`MAP_CHUNKS_X`] x [`MAP_CHUNKS_Y`] square chunks
+/// (see [`core::map_store`]). Each pipeline fetches one full-width band of
+/// chunks, which is then scattered back into row-major order.
 ///
 /// # Arguments
 ///
-/// * `con` - An open Redis/KeyDB connection.
+/// * `con` - An open Valkey connection.
 ///
 /// # Returns
 ///
-/// * A flat `Vec<Map>` in row-major order, or an `Err` if any tile is
-///   missing or cannot be decoded.
+/// * A flat `Vec<Map>` in row-major order (`SERVER_MAPX * SERVER_MAPY`
+///   tiles), or an `Err` if any chunk is missing or cannot be decoded.
 pub fn load_map(con: &mut Connection) -> Result<Vec<core::types::Map>, String> {
-    let map_x = core::constants::SERVER_MAPX as usize;
-    let map_y = core::constants::SERVER_MAPY as usize;
-    let total = map_x * map_y;
-    let mut results: Vec<core::types::Map> = Vec::with_capacity(total);
+    let mut map = vec![core::types::Map::default(); MAP_CHUNKS_Y * MAP_CHUNK_BAND_TILES];
 
-    for batch_start in (0..total).step_by(PIPELINE_BATCH_SIZE) {
-        let batch_end = (batch_start + PIPELINE_BATCH_SIZE).min(total);
+    for (cy, band) in map.chunks_exact_mut(MAP_CHUNK_BAND_TILES).enumerate() {
         let mut pipeline = pipe();
-        for linear in batch_start..batch_end {
-            let x = linear % map_x;
-            let y = linear / map_x;
-            pipeline.cmd("GET").arg(format!("game:map:{x}:{y}"));
+        for cx in 0..MAP_CHUNKS_X {
+            pipeline.cmd("GET").arg(map_chunk_key(cx, cy));
         }
-        let batch_bytes: Vec<Vec<u8>> = pipeline
+        let chunks: Vec<Option<Vec<u8>>> = pipeline
             .query(con)
-            .map_err(|e| format!("KeyDB pipeline GET game:map: {e}"))?;
+            .map_err(|e| format!("Valkey pipeline GET {MAP_CHUNK_KEY_PREFIX}*:{cy}: {e}"))?;
 
-        for (rel_idx, bytes) in batch_bytes.into_iter().enumerate() {
-            let abs = batch_start + rel_idx;
-            if bytes.is_empty() {
-                return Err(format!(
-                    "Missing key game:map:{}:{}",
-                    abs % map_x,
-                    abs / map_x
-                ));
-            }
-            let (val, _) = bincode::decode_from_slice(&bytes, bincode::config::standard())
-                .map_err(|e| format!("Decode game:map:{}:{}: {e}", abs % map_x, abs / map_x))?;
-            results.push(val);
+        for (cx, bytes) in chunks.into_iter().enumerate() {
+            let key = map_chunk_key(cx, cy);
+            let bytes = bytes.ok_or_else(|| format!("Missing key {key}"))?;
+            let tiles = decode_map_chunk(&bytes).map_err(|e| format!("Decode {key}: {e}"))?;
+            scatter_chunk(band, cx, &tiles);
         }
     }
 
-    Ok(results)
+    Ok(map)
 }
 
 /// Count map tiles that differ from a completely empty/default tile.
 ///
 /// A healthy world map has many non-default tiles because terrain sprites,
-/// walls, flags, items, and occupants are persisted in `game:map:*` records.
+/// walls, flags, items, and occupants are persisted in the map chunks.
 ///
 /// # Arguments
 ///
@@ -239,7 +231,7 @@ fn count_non_default_map_tiles(map: &[core::types::Map]) -> usize {
 
 /// Validate that the loaded map contains actual world geometry.
 ///
-/// This catches KeyDB datasets where `game:meta:version` exists but the map
+/// This catches Valkey datasets where `game:meta:version` exists but the map
 /// was accidentally seeded or saved as an all-default vector. Without this
 /// guard the server can start, stream a black world to clients, and slowly
 /// repopulate `map.ch` from character validation while leaving terrain absent.
@@ -256,7 +248,7 @@ fn validate_loaded_map(map: &[core::types::Map]) -> Result<usize, String> {
     let non_default = count_non_default_map_tiles(map);
     if non_default == 0 {
         return Err(
-            "Loaded KeyDB map contains zero non-default tiles; game:map:* data appears empty or corrupt. Re-import a world snapshot with `world-snapshot import --force --input server/assets/world_seed.wsnap` before starting the server.".to_owned(),
+            "Loaded Valkey map contains zero non-default tiles; map chunk data appears empty or corrupt. Re-import a world snapshot with `world-snapshot import --force --input server/assets/world_seed.wsnap` before starting the server.".to_owned(),
         );
     }
 
@@ -287,7 +279,7 @@ pub fn encode<T: Encode>(val: &T) -> Result<Vec<u8>, String> {
 ///
 /// # Arguments
 ///
-/// * `con`      - An open Redis/KeyDB connection.
+/// * `con`      - An open Redis/Valkey connection.
 /// * `prefix`   - Key prefix including trailing colon (e.g. `"game:item:"`).
 /// * `entities` - The slice of entities to persist.  Each element is
 ///   keyed as `{prefix}{slice_index}`.
@@ -310,7 +302,7 @@ fn save_indexed_entities<T: Encode>(
         }
         pipeline
             .query::<()>(con)
-            .map_err(|e| format!("KeyDB pipeline SET {prefix}*: {e}"))?;
+            .map_err(|e| format!("Valkey pipeline SET {prefix}*: {e}"))?;
     }
     Ok(())
 }
@@ -323,7 +315,7 @@ fn save_indexed_entities<T: Encode>(
 ///
 /// # Arguments
 ///
-/// * `con`         - An open Redis/KeyDB connection.
+/// * `con`         - An open Redis/Valkey connection.
 /// * `prefix`      - Key prefix including trailing colon (e.g. `"game:item:"`).
 /// * `entities`    - The slice of entities to persist.
 /// * `start_index` - The absolute index assigned to `entities[0]`.
@@ -347,7 +339,7 @@ pub fn save_indexed_entities_range<T: Encode>(
         }
         pipeline
             .query::<()>(con)
-            .map_err(|e| format!("KeyDB pipeline SET {prefix}*: {e}"))?;
+            .map_err(|e| format!("Valkey pipeline SET {prefix}*: {e}"))?;
     }
     Ok(())
 }
@@ -356,7 +348,7 @@ pub fn save_indexed_entities_range<T: Encode>(
 //  Public load/save API
 // ---------------------------------------------------------------------------
 
-/// All game data loaded from KeyDB, ready to populate a [`Repository`].
+/// All game data loaded from Valkey, ready to populate a [`Repository`].
 ///
 /// Returned by [`load_all`].  Each field corresponds to one of the
 /// repository's in-memory data arrays (map, items, characters, etc.).
@@ -373,7 +365,7 @@ pub struct GameData {
     pub message_of_the_day: String,
 }
 
-/// Load ALL game data from KeyDB into a [`GameData`] struct.
+/// Load ALL game data from Valkey into a [`GameData`] struct.
 ///
 /// Validates the schema version before loading.  Returns an error if
 /// `game:meta:version` is absent (no data has been migrated yet) or if
@@ -381,7 +373,7 @@ pub struct GameData {
 ///
 /// # Arguments
 ///
-/// * `con` - An open Redis/KeyDB connection.
+/// * `con` - An open Redis/Valkey connection.
 ///
 /// # Returns
 ///
@@ -390,21 +382,21 @@ pub struct GameData {
 ///   the schema version is unsupported, or a decode error occurs.
 pub fn load_all(con: &mut Connection) -> Result<GameData, String> {
     if !has_game_data(con)? {
-        return Err("No game data found in KeyDB (game:meta:version missing). \
-             Seed KeyDB with world-snapshot import first."
+        return Err("No game data found in Valkey (game:meta:version missing). \
+             Seed Valkey with world-snapshot import first."
             .to_owned());
     }
 
     let version: u32 = con
         .get("game:meta:version")
-        .map_err(|e| format!("KeyDB GET game:meta:version: {e}"))?;
+        .map_err(|e| format!("Valkey GET game:meta:version: {e}"))?;
     if version != SCHEMA_VERSION {
         return Err(format!(
-            "Unsupported KeyDB schema version {version} (expected {SCHEMA_VERSION})"
+            "Unsupported Valkey schema version {version} (expected {SCHEMA_VERSION})"
         ));
     }
 
-    log::info!("Loading game data from KeyDB (schema v{version})...");
+    log::info!("Loading game data from Valkey (schema v{version})...");
 
     log::info!("  Loading map tiles...");
     let map = load_map(con)?;
@@ -464,7 +456,7 @@ pub fn load_all(con: &mut Connection) -> Result<GameData, String> {
     let bad_words: Vec<String> = load_entity(con, "game:badwords")?;
     let message_of_the_day: String = con
         .get("game:motd")
-        .map_err(|e| format!("KeyDB GET game:motd: {e}"))?;
+        .map_err(|e| format!("Valkey GET game:motd: {e}"))?;
     log::info!(
         "  Loaded {} bad names, {} bad words, motd ({} chars).",
         bad_names.len(),
@@ -472,7 +464,7 @@ pub fn load_all(con: &mut Connection) -> Result<GameData, String> {
         message_of_the_day.len()
     );
 
-    log::info!("Game data loaded from KeyDB successfully.");
+    log::info!("Game data loaded from Valkey successfully.");
 
     Ok(GameData {
         map,
@@ -488,7 +480,7 @@ pub fn load_all(con: &mut Connection) -> Result<GameData, String> {
     })
 }
 
-/// Save mutable runtime game data to KeyDB, excluding templates.
+/// Save mutable runtime game data to Valkey, excluding templates.
 ///
 /// This variant is intended for normal server operation/shutdown where
 /// character and item templates are treated as immutable content and are not
@@ -496,7 +488,7 @@ pub fn load_all(con: &mut Connection) -> Result<GameData, String> {
 ///
 /// # Arguments
 ///
-/// * `con`                - An open Redis/KeyDB connection.
+/// * `con`                - An open Redis/Valkey connection.
 /// * `map`                - All map tiles in row-major order.
 /// * `items`              - All item slots.
 /// * `characters`         - All character slots.
@@ -514,7 +506,7 @@ pub fn save_runtime_data(
     effects: &[core::types::Effect],
     globals: &core::types::Global,
 ) -> Result<(), String> {
-    log::info!("Saving runtime game data to KeyDB (templates excluded)...");
+    log::info!("Saving runtime game data to Valkey (templates excluded)...");
 
     save_map(con, map)?;
     save_items(con, items)?;
@@ -524,17 +516,17 @@ pub fn save_runtime_data(
 
     // Keep schema marker present for startup/migration checks.
     con.set::<_, _, ()>("game:meta:version", SCHEMA_VERSION)
-        .map_err(|e| format!("KeyDB SET game:meta:version: {e}"))?;
+        .map_err(|e| format!("Valkey SET game:meta:version: {e}"))?;
 
-    log::info!("Runtime game data saved to KeyDB successfully.");
+    log::info!("Runtime game data saved to Valkey successfully.");
     Ok(())
 }
 
-/// Load the badwords text-data list from KeyDB.
+/// Load the badwords text-data list from Valkey.
 ///
 /// # Arguments
 ///
-/// * `con` - An open Redis/KeyDB connection.
+/// * `con` - An open Redis/Valkey connection.
 ///
 /// # Returns
 ///
@@ -543,98 +535,100 @@ pub fn save_runtime_data(
 pub fn load_bad_words(con: &mut Connection) -> Result<Vec<String>, String> {
     let bytes: Vec<u8> = con
         .get(core::text_store::BADWORDS_KEY)
-        .map_err(|e| format!("KeyDB GET {}: {e}", core::text_store::BADWORDS_KEY))?;
+        .map_err(|e| format!("Valkey GET {}: {e}", core::text_store::BADWORDS_KEY))?;
     core::text_store::decode_badwords(&bytes).map_err(|e| e.to_string())
 }
 
-/// Save all map tiles to KeyDB under `game:map:{x}:{y}` keys.
+/// Save all map tiles to Valkey under `game:map_chunk:{cx}:{cy}` keys.
+///
+/// Refuses to write an all-default map so a corrupt in-memory world can never
+/// overwrite good persisted data.
 ///
 /// # Arguments
 ///
-/// * `con` - An open Redis/KeyDB connection.
+/// * `con` - An open Valkey connection.
 /// * `map` - All map tiles in row-major order.
 ///
 /// # Returns
 ///
 /// * `Ok(())` on success, or an `Err` describing the failure.
 pub fn save_map(con: &mut Connection, map: &[core::types::Map]) -> Result<(), String> {
-    let map_x = core::constants::SERVER_MAPX as usize;
-    let total = map.len();
-
     let non_default = validate_loaded_map(map)?;
 
     log::info!(
         "  Saving {} map tiles ({} non-default)...",
-        total,
+        map.len(),
         non_default
     );
-    for batch_start in (0..total).step_by(PIPELINE_BATCH_SIZE) {
-        let batch_end = (batch_start + PIPELINE_BATCH_SIZE).min(total);
-        let mut pipeline = pipe();
-        for (offset, tile) in map[batch_start..batch_end].iter().enumerate() {
-            let linear = batch_start + offset;
-            let x = linear % map_x;
-            let y = linear / map_x;
-            let bytes = encode(tile)?;
-            pipeline
-                .cmd("SET")
-                .arg(format!("game:map:{x}:{y}"))
-                .arg(bytes);
-        }
-        pipeline
-            .query::<()>(con)
-            .map_err(|e| format!("KeyDB pipeline SET game:map: {e}"))?;
-    }
+    save_map_range(con, map, 0)?;
     log::info!("  Map tiles saved.");
     Ok(())
 }
 
-/// Save a contiguous range of map tiles (by linear index) to KeyDB.
+/// Save a contiguous, chunk-aligned range of map tiles (by linear index).
 ///
-/// Used by the background saver to persist half the map per cycle.
+/// Used by the background saver to persist half the map per cycle. The range
+/// must cover whole bands of chunks: both `start_linear` and `map.len()` must
+/// be multiples of [`MAP_CHUNK_BAND_TILES`].
 ///
 /// # Arguments
 ///
-/// * `con`          - An open Redis/KeyDB connection.
+/// * `con`          - An open Valkey connection.
 /// * `map`          - The slice of map tiles to save.
 /// * `start_linear` - The absolute linear index of `map[0]`.
 ///
 /// # Returns
 ///
-/// * `Ok(())` on success, or an `Err` describing the failure.
+/// * `Ok(())` on success, or an `Err` describing a misaligned range or a
+///   pipeline/encode failure.
 pub fn save_map_range(
     con: &mut Connection,
     map: &[core::types::Map],
     start_linear: usize,
 ) -> Result<(), String> {
-    let map_x = core::constants::SERVER_MAPX as usize;
-    let total = map.len();
+    let first_cy = first_chunk_band(start_linear, map.len())?;
 
-    for batch_start in (0..total).step_by(PIPELINE_BATCH_SIZE) {
-        let batch_end = (batch_start + PIPELINE_BATCH_SIZE).min(total);
+    for (offset, band) in map.chunks_exact(MAP_CHUNK_BAND_TILES).enumerate() {
+        let cy = first_cy + offset;
         let mut pipeline = pipe();
-        for (offset, tile) in map[batch_start..batch_end].iter().enumerate() {
-            let abs = start_linear + batch_start + offset;
-            let x = abs % map_x;
-            let y = abs / map_x;
-            let bytes = encode(tile)?;
-            pipeline
-                .cmd("SET")
-                .arg(format!("game:map:{x}:{y}"))
-                .arg(bytes);
+        for cx in 0..MAP_CHUNKS_X {
+            let bytes = encode_map_chunk(&gather_chunk(band, cx)).map_err(|e| e.to_string())?;
+            pipeline.cmd("SET").arg(map_chunk_key(cx, cy)).arg(bytes);
         }
         pipeline
             .query::<()>(con)
-            .map_err(|e| format!("KeyDB pipeline SET game:map range: {e}"))?;
+            .map_err(|e| format!("Valkey pipeline SET {MAP_CHUNK_KEY_PREFIX}*:{cy}: {e}"))?;
     }
     Ok(())
 }
 
-/// Save all item slots to KeyDB under `game:item:{idx}` keys.
+/// Validate that a linear tile range covers whole chunk bands.
 ///
 /// # Arguments
 ///
-/// * `con`   - An open Redis/KeyDB connection.
+/// * `start_linear` - Absolute linear index of the first tile in the range.
+/// * `len` - Number of tiles in the range.
+///
+/// # Returns
+///
+/// * `Ok(cy)` with the chunk row of the first band.
+/// * `Err` when either bound is not a multiple of [`MAP_CHUNK_BAND_TILES`].
+fn first_chunk_band(start_linear: usize, len: usize) -> Result<usize, String> {
+    if !start_linear.is_multiple_of(MAP_CHUNK_BAND_TILES)
+        || !len.is_multiple_of(MAP_CHUNK_BAND_TILES)
+    {
+        return Err(format!(
+            "Map save range (start {start_linear}, len {len}) is not aligned to {MAP_CHUNK_BAND_TILES}-tile chunk bands"
+        ));
+    }
+    Ok(start_linear / MAP_CHUNK_BAND_TILES)
+}
+
+/// Save all item slots to Valkey under `game:item:{idx}` keys.
+///
+/// # Arguments
+///
+/// * `con`   - An open Redis/Valkey connection.
 /// * `items` - All item slots to persist.
 ///
 /// # Returns
@@ -647,11 +641,11 @@ pub fn save_items(con: &mut Connection, items: &[core::types::Item]) -> Result<(
     Ok(())
 }
 
-/// Save all character slots to KeyDB under `game:char:{idx}` keys.
+/// Save all character slots to Valkey under `game:char:{idx}` keys.
 ///
 /// # Arguments
 ///
-/// * `con`        - An open Redis/KeyDB connection.
+/// * `con`        - An open Redis/Valkey connection.
 /// * `characters` - All character slots to persist.
 ///
 /// # Returns
@@ -667,11 +661,11 @@ pub fn save_characters(
     Ok(())
 }
 
-/// Save all effect slots to KeyDB under `game:effect:{idx}` keys.
+/// Save all effect slots to Valkey under `game:effect:{idx}` keys.
 ///
 /// # Arguments
 ///
-/// * `con`     - An open Redis/KeyDB connection.
+/// * `con`     - An open Redis/Valkey connection.
 /// * `effects` - All effect slots to persist.
 ///
 /// # Returns
@@ -688,7 +682,7 @@ pub fn save_effects(con: &mut Connection, effects: &[core::types::Effect]) -> Re
 ///
 /// # Arguments
 ///
-/// * `con`     - An open Redis/KeyDB connection.
+/// * `con`     - An open Redis/Valkey connection.
 /// * `globals` - The global state struct to persist.
 ///
 /// # Returns
@@ -698,7 +692,7 @@ pub fn save_globals(con: &mut Connection, globals: &core::types::Global) -> Resu
     log::info!("  Saving globals...");
     let bytes = encode(globals)?;
     con.set::<_, _, ()>("game:global", bytes)
-        .map_err(|e| format!("KeyDB SET game:global: {e}"))?;
+        .map_err(|e| format!("Valkey SET game:global: {e}"))?;
     log::info!("  Globals saved.");
     Ok(())
 }
@@ -709,7 +703,7 @@ pub fn save_globals(con: &mut Connection, globals: &core::types::Global) -> Resu
 ///
 /// # Arguments
 ///
-/// * `con`    - An open Redis/KeyDB connection.
+/// * `con`    - An open Redis/Valkey connection.
 /// * `status` - Snapshot to publish.
 ///
 /// # Returns
@@ -722,17 +716,17 @@ pub fn save_live_status(
     use core::live_status_store::{LIVE_STATUS_KEY, LIVE_STATUS_TTL_SECS};
     let bytes = status.to_bytes()?;
     con.set_ex::<_, _, ()>(LIVE_STATUS_KEY, bytes, LIVE_STATUS_TTL_SECS)
-        .map_err(|e| format!("KeyDB SETEX {LIVE_STATUS_KEY}: {e}"))
+        .map_err(|e| format!("Valkey SETEX {LIVE_STATUS_KEY}: {e}"))
 }
 
-/// Save text data (bad names, bad words, MOTD) to KeyDB.
+/// Save text data (bad names, bad words, MOTD) to Valkey.
 ///
 /// Bad-name and bad-word lists are bincode-encoded `Vec<String>` blobs.
 /// The MOTD is stored as a plain UTF-8 string.
 ///
 /// # Arguments
 ///
-/// * `con`                - An open Redis/KeyDB connection.
+/// * `con`                - An open Redis/Valkey connection.
 /// * `bad_names`          - List of banned player names.
 /// * `bad_words`          - List of banned words.
 /// * `message_of_the_day` - Server MOTD shown at login.
@@ -750,24 +744,24 @@ pub fn save_text_data(
 
     let bad_names_bytes = encode(&bad_names.to_vec())?;
     con.set::<_, _, ()>("game:badnames", bad_names_bytes)
-        .map_err(|e| format!("KeyDB SET game:badnames: {e}"))?;
+        .map_err(|e| format!("Valkey SET game:badnames: {e}"))?;
 
     let bad_words_bytes = encode(&bad_words.to_vec())?;
     con.set::<_, _, ()>("game:badwords", bad_words_bytes)
-        .map_err(|e| format!("KeyDB SET game:badwords: {e}"))?;
+        .map_err(|e| format!("Valkey SET game:badwords: {e}"))?;
 
     con.set::<_, _, ()>("game:motd", message_of_the_day)
-        .map_err(|e| format!("KeyDB SET game:motd: {e}"))?;
+        .map_err(|e| format!("Valkey SET game:motd: {e}"))?;
 
     log::info!("  Text data saved.");
     Ok(())
 }
 
-/// Save all character template slots to KeyDB under `game:tchar:{idx}` keys.
+/// Save all character template slots to Valkey under `game:tchar:{idx}` keys.
 ///
 /// # Arguments
 ///
-/// * `con`                 - An open Redis/KeyDB connection.
+/// * `con`                 - An open Redis/Valkey connection.
 /// * `character_templates` - All character template slots to persist.
 ///
 /// # Returns
@@ -790,11 +784,11 @@ pub fn save_character_templates(
     Ok(())
 }
 
-/// Save all item template slots to KeyDB under `game:titem:{idx}` keys.
+/// Save all item template slots to Valkey under `game:titem:{idx}` keys.
 ///
 /// # Arguments
 ///
-/// * `con`            - An open Redis/KeyDB connection.
+/// * `con`            - An open Redis/Valkey connection.
 /// * `item_templates` - All item template slots to persist.
 ///
 /// # Returns
@@ -814,7 +808,7 @@ pub fn save_item_templates(
     Ok(())
 }
 
-/// Load all item templates from KeyDB without touching the rest of the
+/// Load all item templates from Valkey without touching the rest of the
 /// world snapshot.
 ///
 /// Intended for the reload watcher path that swaps templates into a running
@@ -822,12 +816,12 @@ pub fn save_item_templates(
 ///
 /// # Arguments
 ///
-/// * `con` - An open Redis/KeyDB connection.
+/// * `con` - An open Redis/Valkey connection.
 ///
 /// # Returns
 ///
 /// * `Ok(Vec<Item>)` of length [`core::template_store::ITEM_TEMPLATE_SLOT_COUNT`].
-/// * `Err(String)` on KeyDB or decode failure.
+/// * `Err(String)` on Valkey or decode failure.
 pub fn load_item_templates(con: &mut Connection) -> Result<Vec<core::types::Item>, String> {
     load_indexed_entities::<core::types::Item>(
         con,
@@ -836,17 +830,17 @@ pub fn load_item_templates(con: &mut Connection) -> Result<Vec<core::types::Item
     )
 }
 
-/// Load all character templates from KeyDB without touching the rest of the
+/// Load all character templates from Valkey without touching the rest of the
 /// world snapshot.
 ///
 /// # Arguments
 ///
-/// * `con` - An open Redis/KeyDB connection.
+/// * `con` - An open Redis/Valkey connection.
 ///
 /// # Returns
 ///
 /// * `Ok(Vec<Character>)` of length [`core::template_store::CHARACTER_TEMPLATE_SLOT_COUNT`].
-/// * `Err(String)` on KeyDB or decode failure.
+/// * `Err(String)` on Valkey or decode failure.
 pub fn load_character_templates(
     con: &mut Connection,
 ) -> Result<Vec<core::types::Character>, String> {
@@ -921,6 +915,16 @@ mod tests {
         let err = validate_loaded_map(&map).expect_err("default map should fail validation");
 
         assert!(err.contains("world-snapshot import --force"));
+    }
+
+    /// Background-saver halves start on chunk bands; partial bands are rejected.
+    #[test]
+    fn first_chunk_band_requires_aligned_ranges() {
+        let total = (core::constants::SERVER_MAPX * core::constants::SERVER_MAPY) as usize;
+        assert_eq!(first_chunk_band(0, total / 2), Ok(0));
+        assert_eq!(first_chunk_band(total / 2, total / 2), Ok(MAP_CHUNKS_Y / 2));
+        assert!(first_chunk_band(1, MAP_CHUNK_BAND_TILES).is_err());
+        assert!(first_chunk_band(0, MAP_CHUNK_BAND_TILES + 1).is_err());
     }
 
     /// Round-trip encode/decode for a default `Item`.

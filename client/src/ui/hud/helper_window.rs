@@ -432,7 +432,7 @@ impl Widget for HelperWindow {
             self.bounds.width,
             self.bounds.height,
         );
-        ctx.canvas.set_blend_mode(BlendMode::Blend);
+        ctx.canvas.set_blend_mode(BlendMode::BLEND);
         ctx.canvas.set_draw_color(BG_COLOR);
         ctx.canvas.fill_rect(rect)?;
         ctx.canvas.set_draw_color(BORDER_COLOR);

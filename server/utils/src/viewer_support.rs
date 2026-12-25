@@ -1,7 +1,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use server::keydb::snapshot::WorldSnapshot;
+use server::valkey::snapshot::WorldSnapshot;
 
 /// The world-data source backing a viewer session.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -123,7 +123,7 @@ pub fn graphics_zip_from_args() -> Option<PathBuf> {
 
 /// Load a complete world snapshot from the supplied data source.
 ///
-/// For live KeyDB sources, this reads the latest persisted data from KeyDB and
+/// For live Valkey sources, this reads the latest persisted data from Valkey and
 /// shapes it into a [`WorldSnapshot`]. For snapshot sources, it decodes the
 /// file directly.
 ///

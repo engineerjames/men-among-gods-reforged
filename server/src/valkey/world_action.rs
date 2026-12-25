@@ -1,4 +1,4 @@
-//! Background watcher that polls KeyDB for admin-issued world actions.
+//! Background watcher that polls Valkey for admin-issued world actions.
 //!
 //! The API writes bincode [`core::world_action_store::WorldActionRequest`]
 //! entries to [`core::world_action_store::WORLD_ACTION_QUEUE_KEY`]. This
@@ -111,7 +111,7 @@ fn watcher_loop(tx: Sender<WorldActionRequest>, shutdown: Arc<AtomicBool>) {
             match super::connection::connect() {
                 Ok(connection) => con = Some(connection),
                 Err(error) => {
-                    log::warn!("world action watcher: keydb connect failed: {}", error);
+                    log::warn!("world action watcher: valkey connect failed: {}", error);
                     continue;
                 }
             }
@@ -136,16 +136,16 @@ fn watcher_loop(tx: Sender<WorldActionRequest>, shutdown: Arc<AtomicBool>) {
     }
 }
 
-/// Drain up to [`DRAIN_BATCH`] action requests from KeyDB.
+/// Drain up to [`DRAIN_BATCH`] action requests from Valkey.
 ///
 /// # Arguments
 ///
-/// * `conn` - Live KeyDB connection.
+/// * `conn` - Live Valkey connection.
 ///
 /// # Returns
 ///
 /// * `Ok(batch)` — possibly empty when the queue is drained.
-/// * `Err(message)` on KeyDB failure.
+/// * `Err(message)` on Valkey failure.
 fn drain_batch(conn: &mut redis::Connection) -> Result<Vec<WorldActionRequest>, String> {
     let raw: Vec<Vec<u8>> = redis::cmd("LPOP")
         .arg(WORLD_ACTION_QUEUE_KEY)
@@ -170,13 +170,13 @@ fn drain_batch(conn: &mut redis::Connection) -> Result<Vec<WorldActionRequest>, 
 ///
 /// # Arguments
 ///
-/// * `con`     - Open KeyDB connection.
+/// * `con`     - Open Valkey connection.
 /// * `request` - Action request being queued.
 ///
 /// # Returns
 ///
 /// * `Ok(())` on success.
-/// * `Err(String)` on KeyDB failure.
+/// * `Err(String)` on Valkey failure.
 pub fn write_pending_status(
     con: &mut redis::Connection,
     request: &WorldActionRequest,
@@ -188,13 +188,13 @@ pub fn write_pending_status(
 ///
 /// # Arguments
 ///
-/// * `con`     - Open KeyDB connection.
+/// * `con`     - Open Valkey connection.
 /// * `request` - Action request being executed.
 ///
 /// # Returns
 ///
 /// * `Ok(())` on success.
-/// * `Err(String)` on KeyDB failure.
+/// * `Err(String)` on Valkey failure.
 pub fn write_running_status(
     con: &mut redis::Connection,
     request: &WorldActionRequest,
@@ -206,14 +206,14 @@ pub fn write_running_status(
 ///
 /// # Arguments
 ///
-/// * `con`     - Open KeyDB connection.
+/// * `con`     - Open Valkey connection.
 /// * `request` - Action request that completed.
 /// * `message` - Completion detail.
 ///
 /// # Returns
 ///
 /// * `Ok(())` on success.
-/// * `Err(String)` on KeyDB failure.
+/// * `Err(String)` on Valkey failure.
 pub fn write_applied_status(
     con: &mut redis::Connection,
     request: &WorldActionRequest,
@@ -226,14 +226,14 @@ pub fn write_applied_status(
 ///
 /// # Arguments
 ///
-/// * `con`     - Open KeyDB connection.
+/// * `con`     - Open Valkey connection.
 /// * `request` - Action request that failed.
 /// * `message` - Failure detail.
 ///
 /// # Returns
 ///
 /// * `Ok(())` on success.
-/// * `Err(String)` on KeyDB failure.
+/// * `Err(String)` on Valkey failure.
 pub fn write_failed_status(
     con: &mut redis::Connection,
     request: &WorldActionRequest,
@@ -254,7 +254,7 @@ fn write_status(
         .map_err(|error| format!("world action status SET failed: {}", error))
 }
 
-/// Format a status string stored in KeyDB.
+/// Format a status string stored in Valkey.
 ///
 /// # Arguments
 ///

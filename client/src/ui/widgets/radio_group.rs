@@ -262,7 +262,7 @@ impl<T: Copy + PartialEq + Debug> Widget for RadioGroup<T> {
     }
 
     fn render(&mut self, ctx: &mut RenderContext<'_, '_>) -> Result<(), String> {
-        ctx.canvas.set_blend_mode(BlendMode::Blend);
+        ctx.canvas.set_blend_mode(BlendMode::BLEND);
 
         for (i, opt) in self.options.iter().enumerate() {
             let ob = self.option_bounds(i);
@@ -306,10 +306,10 @@ impl<T: Copy + PartialEq + Debug> Widget for RadioGroup<T> {
             // Controller focus highlight (additive blend, same style as RectButton hover).
             if self.controller_focused == Some(i) {
                 let highlight_rect = sdl2::rect::Rect::new(ob.x, ob.y, ob.width, ob.height);
-                ctx.canvas.set_blend_mode(BlendMode::Add);
+                ctx.canvas.set_blend_mode(BlendMode::ADD);
                 ctx.canvas.set_draw_color(Color::RGBA(255, 255, 255, 96));
                 ctx.canvas.fill_rect(highlight_rect)?;
-                ctx.canvas.set_blend_mode(BlendMode::Blend);
+                ctx.canvas.set_blend_mode(BlendMode::BLEND);
             }
         }
 

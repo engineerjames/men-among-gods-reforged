@@ -96,12 +96,12 @@ async fn main() -> anyhow::Result<()> {
     // Initialise logging (respects RUST_LOG env var; defaults to `info`).
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
-    // Best-effort load of a repo-root `.env` file (matches server/keydb's
+    // Best-effort load of a repo-root `.env` file (matches server/valkey's
     // local-tool convention); ignored if absent.
     let _ = dotenvy::dotenv();
 
-    // Install ring crypto provider for rustls (required before any TLS use).
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // Install the aws-lc-rs crypto provider for rustls (required before any TLS use).
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let cli = Cli::parse();
 
@@ -163,7 +163,7 @@ async fn main() -> anyhow::Result<()> {
     // heavy concurrency (see api_bootstrap::build_http_client).
     let http = Arc::new(api_bootstrap::build_http_client()?);
     // Every simulated client shares one source IP, and the API public limiter
-    // uses a fixed one-second KeyDB counter. Keep bootstrap deliberately slow.
+    // uses a fixed one-second Valkey counter. Keep bootstrap deliberately slow.
     let rate_limiter = Arc::new(RateLimiter::new(
         config.api.requests_per_second,
         config.api.max_in_flight,

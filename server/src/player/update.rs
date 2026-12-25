@@ -978,7 +978,7 @@ pub fn parse_tick_worker_override(raw: Option<&str>) -> Option<usize> {
 /// process may use.
 ///
 /// Without an override, one CPU is left for the background saver, OS, and a
-/// co-located KeyDB, and the result is capped at
+/// co-located Valkey, and the result is capped at
 /// [`MAX_DEFAULT_TICK_WORKERS`]; a 1-2 CPU host therefore runs serially.
 /// Overrides above `available` are clamped, since oversubscribing only adds
 /// context switches to a tick-critical pass.

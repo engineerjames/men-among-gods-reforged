@@ -358,7 +358,7 @@ impl Widget for PanningBackground {
         );
         let cur_id = cur.texture_id.unwrap();
         let cur_tex = ctx.gfx.get_texture(cur_id);
-        cur_tex.set_blend_mode(BlendMode::None);
+        cur_tex.set_blend_mode(BlendMode::NONE);
         ctx.canvas.copy_f(cur_tex, None::<Rect>, Some(cur_dst))?;
 
         // --- Draw incoming image during crossfade ----------------------------
@@ -393,7 +393,7 @@ impl Widget for PanningBackground {
                 );
                 let alpha = (self.transition_progress.clamp(0.0, 1.0) * 255.0) as u8;
                 let nxt_tex = ctx.gfx.get_texture(next_id);
-                nxt_tex.set_blend_mode(BlendMode::Blend);
+                nxt_tex.set_blend_mode(BlendMode::BLEND);
                 nxt_tex.set_alpha_mod(alpha);
                 ctx.canvas.copy_f(nxt_tex, None::<Rect>, Some(nxt_dst))?;
                 // Reset alpha so cached texture isn't left in a modified state.
@@ -409,7 +409,7 @@ impl Widget for PanningBackground {
             self.bounds.height,
         );
         if let Some(tint) = self.tint {
-            ctx.canvas.set_blend_mode(BlendMode::Blend);
+            ctx.canvas.set_blend_mode(BlendMode::BLEND);
             ctx.canvas.set_draw_color(tint);
             ctx.canvas.fill_rect(viewport)?;
         }

@@ -15,7 +15,6 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use log::{info, warn};
-use mag_core::constants::{SERVER_MAPX, SERVER_MAPY};
 use mag_core::map_store::{
     self, MAP_PATCH_QUEUE_KEY, MAP_PATCH_REQUEST_KEY, MAP_VERSION_KEY, MapPatch, MapStoreError,
 };
@@ -26,10 +25,7 @@ use redis::AsyncCommands;
 use redis::pipe;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Maximum number of `MGET` commands to pipeline in a single round-trip.
-const PIPELINE_BATCH_SIZE: usize = 4096;
-
-/// TTL applied to reload-request payloads written to KeyDB.
+/// TTL applied to reload-request payloads written to Valkey.
 const MAP_RELOAD_REQUEST_TTL_SECS: u64 = 30;
 
 // ---------------------------------------------------------------------------
@@ -37,58 +33,44 @@ const MAP_RELOAD_REQUEST_TTL_SECS: u64 = 30;
 // ---------------------------------------------------------------------------
 
 /// GET `/admin/world/map` — returns bincode `Vec<Map>` in row-major order.
+///
+/// Reads the world from its `game:map_chunk:{cx}:{cy}` keys, one full-width
+/// band of chunks per pipeline, and reassembles row-major order.
 pub(crate) async fn get_map_bulk(State(state): State<ApiState>) -> Response {
-    let map_x = SERVER_MAPX as usize;
-    let map_y = SERVER_MAPY as usize;
-    let total = map_x * map_y;
-
     let mut con = state.con.clone();
-    let mut tiles: Vec<Map> = Vec::with_capacity(total);
+    let mut tiles = vec![Map::default(); map_store::MAP_CHUNKS_Y * map_store::MAP_CHUNK_BAND_TILES];
 
-    for batch_start in (0..total).step_by(PIPELINE_BATCH_SIZE) {
-        let batch_end = (batch_start + PIPELINE_BATCH_SIZE).min(total);
+    for (cy, band) in tiles
+        .chunks_exact_mut(map_store::MAP_CHUNK_BAND_TILES)
+        .enumerate()
+    {
         let mut pipeline = pipe();
-        for linear in batch_start..batch_end {
-            let x = linear % map_x;
-            let y = linear / map_x;
-            pipeline.cmd("GET").arg(map_store::map_key(x, y));
+        for cx in 0..map_store::MAP_CHUNKS_X {
+            pipeline.cmd("GET").arg(map_store::map_chunk_key(cx, cy));
         }
 
-        let bytes_batch: Vec<Option<Vec<u8>>> =
-            match pipeline.query_async::<Vec<Option<Vec<u8>>>>(&mut con).await {
-                Ok(v) => v,
-                Err(e) => {
-                    warn!("admin get_map_bulk pipeline failed: {}", e);
-                    return internal_error("keydb_error", "Failed to read map tiles");
-                }
-            };
+        let chunks: Vec<Option<Vec<u8>>> = match pipeline.query_async(&mut con).await {
+            Ok(v) => v,
+            Err(e) => {
+                warn!("admin get_map_bulk pipeline failed: {}", e);
+                return internal_error("valkey_error", "Failed to read map chunks");
+            }
+        };
 
-        for (rel, bytes_opt) in bytes_batch.into_iter().enumerate() {
-            let abs = batch_start + rel;
-            let x = abs % map_x;
-            let y = abs / map_x;
-            match bytes_opt {
-                Some(bytes) => match Map::from_bytes(&bytes) {
-                    Some(tile) => tiles.push(tile),
-                    None => {
-                        warn!("admin get_map_bulk decode failed for {}:{}", x, y);
-                        return internal_error("decode_error", "Failed to decode map tile");
-                    }
-                },
-                None => {
-                    // Missing tile means the world has not been seeded; return
-                    // 404 with a clear message rather than partial data.
-                    return (
-                        StatusCode::NOT_FOUND,
-                        Json(ErrorResponse::new(
-                            "not_seeded",
-                            format!(
-                                "Missing map tile {}:{}; the world snapshot has not been seeded into KeyDB",
-                                x, y
-                            ),
-                        )),
-                    )
-                        .into_response();
+        for (cx, bytes_opt) in chunks.into_iter().enumerate() {
+            let Some(bytes) = bytes_opt else {
+                // Missing chunk means the world has not been seeded; return
+                // 404 with a clear message rather than partial data.
+                return not_seeded(cx, cy);
+            };
+            match map_store::decode_map_chunk(&bytes) {
+                Ok(chunk) => map_store::scatter_chunk(band, cx, &chunk),
+                Err(e) => {
+                    warn!(
+                        "admin get_map_bulk decode failed for chunk {}:{}: {}",
+                        cx, cy, e
+                    );
+                    return internal_error("decode_error", "Failed to decode map chunk");
                 }
             }
         }
@@ -122,27 +104,25 @@ pub(crate) async fn get_map_tile(
     if let Err(e) = map_store::validate_map_coords(x, y) {
         return map_error_response(e);
     }
-    let key = map_store::map_key(x, y);
+    let (cx, cy, local) = map_store::chunk_location(x, y);
+    let key = map_store::map_chunk_key(cx, cy);
     let mut con = state.con.clone();
     let bytes: Option<Vec<u8>> = match con.get(&key).await {
         Ok(v) => v,
         Err(e) => {
             warn!("admin get_map_tile GET {} failed: {}", key, e);
-            return internal_error("keydb_error", "Failed to read tile");
+            return internal_error("valkey_error", "Failed to read tile");
         }
     };
 
-    let bytes = match bytes {
-        Some(b) => b,
-        None => {
-            return (
-                StatusCode::NOT_FOUND,
-                Json(ErrorResponse::new(
-                    "not_found",
-                    format!("Map tile {}:{} has no stored bytes", x, y),
-                )),
-            )
-                .into_response();
+    let Some(bytes) = bytes else {
+        return not_seeded(cx, cy);
+    };
+    let bytes = match map_store::decode_map_chunk(&bytes) {
+        Ok(chunk) => chunk[local].to_bytes(),
+        Err(e) => {
+            warn!("admin get_map_tile decode {} failed: {}", key, e);
+            return internal_error("decode_error", "Failed to decode map chunk");
         }
     };
 
@@ -204,7 +184,7 @@ pub(crate) async fn put_map_tile(
         Ok(v) => v,
         Err(e) => {
             warn!("admin put_map_tile RPUSH failed: {}", e);
-            return internal_error("keydb_error", "Failed to enqueue map patch");
+            return internal_error("valkey_error", "Failed to enqueue map patch");
         }
     };
 
@@ -212,7 +192,7 @@ pub(crate) async fn put_map_tile(
         Ok(v) => v,
         Err(e) => {
             warn!("admin put_map_tile INCR {} failed: {}", MAP_VERSION_KEY, e);
-            return internal_error("keydb_error", "Failed to bump version");
+            return internal_error("valkey_error", "Failed to bump version");
         }
     };
 
@@ -234,7 +214,7 @@ pub(crate) async fn get_map_version(State(state): State<ApiState>) -> Response {
         Ok(v) => v.unwrap_or(0),
         Err(e) => {
             warn!("admin get_map_version GET failed: {}", e);
-            return internal_error("keydb_error", "Failed to read version");
+            return internal_error("valkey_error", "Failed to read version");
         }
     };
     Json(MapVersionResponse { version }).into_response()
@@ -275,7 +255,7 @@ pub(crate) async fn request_map_reload(
         .await
     {
         warn!("admin request_map_reload SET failed: {}", e);
-        return internal_error("keydb_error", "Failed to enqueue reload request");
+        return internal_error("valkey_error", "Failed to enqueue reload request");
     }
 
     let _: Result<i64, _> = redis::cmd("PUBLISH")
@@ -316,7 +296,7 @@ pub(crate) async fn get_map_reload_status(
         Ok(v) => v,
         Err(e) => {
             warn!("admin get_map_reload_status GET {} failed: {}", key, e);
-            return internal_error("keydb_error", "Failed to read status");
+            return internal_error("valkey_error", "Failed to read status");
         }
     };
 
@@ -372,6 +352,30 @@ fn map_error_response(err: MapStoreError) -> Response {
     }
 }
 
+/// Build the 404 returned when a map chunk has never been seeded.
+///
+/// # Arguments
+///
+/// * `cx` - Chunk column of the missing key.
+/// * `cy` - Chunk row of the missing key.
+///
+/// # Returns
+///
+/// * A `404 not_seeded` JSON response.
+fn not_seeded(cx: usize, cy: usize) -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        Json(ErrorResponse::new(
+            "not_seeded",
+            format!(
+                "Missing map chunk {}; the world snapshot has not been seeded into Valkey",
+                map_store::map_chunk_key(cx, cy)
+            ),
+        )),
+    )
+        .into_response()
+}
+
 fn internal_error(code: &str, message: impl Into<String>) -> Response {
     (
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -383,6 +387,7 @@ fn internal_error(code: &str, message: impl Into<String>) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mag_core::constants::{SERVER_MAPX, SERVER_MAPY};
 
     #[test]
     fn generate_request_id_is_24_hex() {

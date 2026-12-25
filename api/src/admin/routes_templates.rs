@@ -32,7 +32,7 @@ const DEFAULT_LIST_LIMIT: usize = 256;
 /// Maximum allowed `limit` to prevent oversized responses.
 const MAX_LIST_LIMIT: usize = 4096;
 
-/// TTL applied to reload-request payloads written to KeyDB.
+/// TTL applied to reload-request payloads written to Valkey.
 const RELOAD_REQUEST_TTL_SECS: u64 = 30;
 
 // ---------------------------------------------------------------------------
@@ -80,7 +80,7 @@ async fn list_templates(state: ApiState, q: TemplateListQuery, kind: TemplateKin
             Ok(v) => v,
             Err(e) => {
                 warn!("admin list_templates MGET failed: {}", e);
-                return internal_error("keydb_error", "Failed to read templates");
+                return internal_error("valkey_error", "Failed to read templates");
             }
         };
 
@@ -177,7 +177,7 @@ async fn get_template_bytes(state: ApiState, id: usize, kind: TemplateKind) -> R
         Ok(v) => v,
         Err(e) => {
             warn!("admin get_template GET {} failed: {}", key, e);
-            return internal_error("keydb_error", "Failed to read template");
+            return internal_error("valkey_error", "Failed to read template");
         }
     };
 
@@ -262,7 +262,7 @@ async fn put_template_bytes(
     let mut con = state.con.clone();
     if let Err(e) = con.set::<_, _, ()>(&key, canonical_bytes).await {
         warn!("admin put_template SET {} failed: {}", key, e);
-        return internal_error("keydb_error", "Failed to write template");
+        return internal_error("valkey_error", "Failed to write template");
     }
 
     let version: u64 = match con.incr(kind.version_key(), 1_i64).await {
@@ -273,7 +273,7 @@ async fn put_template_bytes(
                 kind.version_key(),
                 e
             );
-            return internal_error("keydb_error", "Failed to bump version");
+            return internal_error("valkey_error", "Failed to bump version");
         }
     };
 
@@ -356,7 +356,7 @@ pub(crate) async fn request_reload(
         .await
     {
         warn!("admin request_reload SET failed: {}", e);
-        return internal_error("keydb_error", "Failed to enqueue reload request");
+        return internal_error("valkey_error", "Failed to enqueue reload request");
     }
 
     // Best-effort pub/sub publish so future server versions can pick up
@@ -409,7 +409,7 @@ pub(crate) async fn get_reload_status(
         Ok(v) => v,
         Err(e) => {
             warn!("admin get_reload_status GET {} failed: {}", key, e);
-            return internal_error("keydb_error", "Failed to read status");
+            return internal_error("valkey_error", "Failed to read status");
         }
     };
 

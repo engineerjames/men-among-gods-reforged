@@ -957,7 +957,7 @@ impl Widget for SkillsPanel {
         );
 
         // Semi-transparent background.
-        ctx.canvas.set_blend_mode(BlendMode::Blend);
+        ctx.canvas.set_blend_mode(BlendMode::BLEND);
         ctx.canvas.set_draw_color(self.bg_color);
         ctx.canvas.fill_rect(rect)?;
 
@@ -1346,7 +1346,7 @@ impl Widget for SkillsPanel {
             };
 
             if let Some(r) = highlight_rect {
-                ctx.canvas.set_blend_mode(BlendMode::Blend);
+                ctx.canvas.set_blend_mode(BlendMode::BLEND);
                 ctx.canvas.set_draw_color(CONTROLLER_SELECT_COLOR);
                 ctx.canvas.draw_rect(r)?;
                 // Inner rect for 2px-thick border effect.

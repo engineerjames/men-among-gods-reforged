@@ -51,7 +51,7 @@ enum CharacterNameValidationError {
 /// Normalizes a character name and validates global availability constraints.
 ///
 /// # Arguments
-/// * `con` - Multiplexed KeyDB connection.
+/// * `con` - Multiplexed Valkey connection.
 /// * `name` - Raw user-provided character name.
 /// * `exclude_character_id` - Character ID to ignore during duplicate checks.
 ///
@@ -134,10 +134,10 @@ fn character_name_error_response(
 
 /// Creates a new character for the authenticated account.
 /// Validates the JWT from the `Authorization` header, validates the request payload, and then
-/// writes the character data to KeyDB.
+/// writes the character data to Valkey.
 ///
 /// # Arguments
-/// * `con` - Multiplexed KeyDB connection provided by Axum state.
+/// * `con` - Multiplexed Valkey connection provided by Axum state.
 /// * `headers` - Request headers used to extract the `Authorization: Bearer <JWT>` token.
 /// * `payload` - Character creation fields (name/description/sex/class).
 ///
@@ -146,7 +146,7 @@ fn character_name_error_response(
 /// * `(StatusCode::UNAUTHORIZED, CharacterErrorResponse)` when the token is missing/invalid or the account is not found.
 /// * `(StatusCode::BAD_REQUEST, CharacterErrorResponse)` when the request payload is invalid; the
 ///   envelope explains exactly which name or description rule was violated.
-/// * `(StatusCode::INTERNAL_SERVER_ERROR, CharacterErrorResponse)` on KeyDB or internal failures.
+/// * `(StatusCode::INTERNAL_SERVER_ERROR, CharacterErrorResponse)` on Valkey or internal failures.
 pub(crate) async fn create_new_character(
     State(state): State<ApiState>,
     auth: AuthUser,
@@ -281,16 +281,16 @@ pub(crate) async fn create_new_character(
 
 /// Fetches all characters for the authenticated account.
 /// Validates the JWT from the `Authorization` header, resolves the account ID via the username
-/// index key, then loads character hashes from KeyDB.
+/// index key, then loads character hashes from Valkey.
 ///
 /// # Arguments
-/// * `con` - Multiplexed KeyDB connection provided by Axum state.
+/// * `con` - Multiplexed Valkey connection provided by Axum state.
 /// * `headers` - Request headers used to extract the `Authorization: Bearer <JWT>` token.
 ///
 /// # Returns
 /// * `(StatusCode::OK, GetCharactersResponse)` with zero or more characters.
 /// * `(StatusCode::UNAUTHORIZED, empty)` when the token is missing/invalid or the account is not found.
-/// * `(StatusCode::INTERNAL_SERVER_ERROR, empty)` on KeyDB or internal failures.
+/// * `(StatusCode::INTERNAL_SERVER_ERROR, empty)` on Valkey or internal failures.
 pub(crate) async fn get_characters(
     State(state): State<ApiState>,
     auth: AuthUser,
@@ -315,7 +315,7 @@ pub(crate) async fn get_characters(
 /// Creates a short-lived, one-time login ticket for the game server.
 ///
 /// The client uses its account JWT to mint a ticket for a specific character ID.
-/// The game server later consumes the ticket from KeyDB during the TCP login handshake.
+/// The game server later consumes the ticket from Valkey during the TCP login handshake.
 pub(crate) async fn create_game_login_ticket(
     State(state): State<ApiState>,
     auth: AuthUser,
@@ -557,14 +557,14 @@ pub(crate) async fn create_game_login_ticket(
 /// keys, and writes the account hash.
 ///
 /// # Arguments
-/// * `con` - Multiplexed KeyDB connection provided by Axum state.
+/// * `con` - Multiplexed Valkey connection provided by Axum state.
 /// * `payload` - Account creation fields (email/username/password).
 ///
 /// # Returns
 /// * `(StatusCode::CREATED, CreateAccountResponse)` with `id` set on success.
 /// * `(StatusCode::BAD_REQUEST, CreateAccountResponse)` when validation fails.
 /// * `(StatusCode::CONFLICT, CreateAccountResponse)` when email or username already exists.
-/// * `(StatusCode::INTERNAL_SERVER_ERROR, CreateAccountResponse)` on KeyDB or internal failures.
+/// * `(StatusCode::INTERNAL_SERVER_ERROR, CreateAccountResponse)` on Valkey or internal failures.
 pub(crate) async fn create_account(
     State(state): State<ApiState>,
     Json(payload): Json<CreateAccountRequest>,
@@ -618,7 +618,7 @@ pub(crate) async fn create_account(
     }
 
     // Server-side rehash of the client-submitted PHC string before any
-    // KeyDB writes. Storing only this value means a KeyDB compromise never
+    // Valkey writes. Storing only this value means a Valkey compromise never
     // yields a directly-replayable credential against the API.
     let stored_password = match password::hash_for_storage(&payload.password) {
         Ok(value) => value,
@@ -738,7 +738,7 @@ pub(crate) async fn create_account(
 /// the provided fields on the character hash.
 ///
 /// # Arguments
-/// * `con` - Multiplexed KeyDB connection provided by Axum state.
+/// * `con` - Multiplexed Valkey connection provided by Axum state.
 /// * `headers` - Request headers used to extract the `Authorization: Bearer <JWT>` token.
 /// * `character_id` - Character ID extracted from the URL path (`/characters/{id}`).
 /// * `payload` - Fields to update (`name` and/or `description`).
@@ -747,7 +747,7 @@ pub(crate) async fn create_account(
 /// * `StatusCode::OK` on success.
 /// * `StatusCode::BAD_REQUEST` when no updatable fields are provided.
 /// * `StatusCode::UNAUTHORIZED` when the token is missing/invalid, the account is missing, or the character is not owned.
-/// * `StatusCode::INTERNAL_SERVER_ERROR` on KeyDB or internal failures.
+/// * `StatusCode::INTERNAL_SERVER_ERROR` on Valkey or internal failures.
 pub(crate) async fn update_character(
     State(state): State<ApiState>,
     auth: AuthUser,
@@ -893,14 +893,14 @@ pub(crate) async fn update_character(
 /// the character hash and removes it from the ownership set.
 ///
 /// # Arguments
-/// * `con` - Multiplexed KeyDB connection provided by Axum state.
+/// * `con` - Multiplexed Valkey connection provided by Axum state.
 /// * `headers` - Request headers used to extract the `Authorization: Bearer <JWT>` token.
 /// * `character_id` - Character ID extracted from the URL path (`/characters/{id}`).
 ///
 /// # Returns
 /// * `StatusCode::OK` on success.
 /// * `StatusCode::UNAUTHORIZED` when the token is missing/invalid, the account is missing, or the character is not owned.
-/// * `StatusCode::INTERNAL_SERVER_ERROR` on KeyDB or internal failures.
+/// * `StatusCode::INTERNAL_SERVER_ERROR` on Valkey or internal failures.
 pub(crate) async fn delete_character(
     State(state): State<ApiState>,
     auth: AuthUser,
@@ -944,14 +944,14 @@ pub(crate) async fn delete_character(
 /// a JWT signed with `API_JWT_SECRET` that expires in ~1 hour.
 ///
 /// # Arguments
-/// * `con` - Multiplexed KeyDB connection provided by Axum state.
+/// * `con` - Multiplexed Valkey connection provided by Axum state.
 /// * `payload` - Login credentials (username/password).
 ///
 /// # Returns
 /// * `(StatusCode::OK, LoginResponse)` containing a JWT token on success.
 /// * `(StatusCode::BAD_REQUEST, LoginResponse)` when the password format is invalid.
 /// * `(StatusCode::UNAUTHORIZED, LoginResponse)` when the username is unknown or the password does not match.
-/// * `(StatusCode::INTERNAL_SERVER_ERROR, LoginResponse)` when KeyDB fails or `API_JWT_SECRET` is missing.
+/// * `(StatusCode::INTERNAL_SERVER_ERROR, LoginResponse)` when Valkey fails or `API_JWT_SECRET` is missing.
 pub(crate) async fn login(
     State(state): State<ApiState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
@@ -1123,7 +1123,7 @@ const RESET_TTL_SECS: u64 = 900;
 ///
 /// # Arguments
 ///
-/// * `state` - Shared application state (KeyDB + optional email sender).
+/// * `state` - Shared application state (Valkey + optional email sender).
 /// * `connect_info` - Client socket address used for per-IP rate limiting.
 /// * `payload` - Username and email submitted by the client.
 ///
@@ -1225,7 +1225,7 @@ pub(crate) async fn request_password_reset(
         OsRng.try_next_u32().expect("OS random source unavailable") % 1_000_000
     );
 
-    // ── Store in KeyDB (one active per account) ──────────────────────
+    // ── Store in Valkey (one active per account) ──────────────────────
     let reset_key = format!("password_reset:{}", account_id);
     let _: Result<(), _> = con.del(&reset_key).await;
     let _: Result<(), _> = redis::cmd("HSET")
@@ -1260,7 +1260,7 @@ pub(crate) async fn request_password_reset(
 ///
 /// # Arguments
 ///
-/// * `state` - Shared application state (KeyDB connection).
+/// * `state` - Shared application state (Valkey connection).
 /// * `payload` - Username, 6-digit code, and new password (Argon2 PHC hash).
 ///
 /// # Returns

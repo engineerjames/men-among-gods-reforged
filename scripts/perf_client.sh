@@ -2,7 +2,7 @@
 # perf_client.sh — orchestrate an instrumented, scripted client run.
 #
 # The client-side counterpart of perf_loadtest.sh. End to end it:
-#   1. Brings up the supporting stack (KeyDB + account API) via docker compose
+#   1. Brings up the supporting stack (Valkey + account API) via docker compose
 #      and seeds the world snapshot if needed.
 #   2. Builds and starts the game server natively (plain build, it is not the
 #      thing being measured) unless --skip-server says one is already running.
@@ -38,7 +38,7 @@
 #   samply load perf-runs/client-<timestamp>/samply-profile.json.gz
 #
 # Requirements:
-#   - A populated `.env` at the repo root (KEYDB_PASSWORD, API_JWT_SECRET,
+#   - A populated `.env` at the repo root (VALKEY_PASSWORD, API_JWT_SECRET,
 #     MAG_GOD_PASSWORD at minimum).
 #   - docker + docker compose, cargo, python3, a display (the client opens
 #     an SDL window).
@@ -95,7 +95,7 @@ Options:
   --profile NAME         Cargo profile for the builds             (default profiling)
   --out-dir DIR          Root directory for run artifacts         (default perf-runs)
   --skip-build           Reuse already-built server/client binaries
-  --skip-stack           Assume KeyDB + API are already up
+  --skip-stack           Assume Valkey + API are already up
   --skip-server          Assume a game server is already listening on 127.0.0.1:5555
   --down-stack           Run `docker compose down` when finished
   --analyze-only DIR     Skip the run; just re-analyze an existing run dir
@@ -181,10 +181,10 @@ set -a
 source .env
 set +a
 
-: "${KEYDB_PASSWORD:?KEYDB_PASSWORD must be set in .env}"
+: "${VALKEY_PASSWORD:?VALKEY_PASSWORD must be set in .env}"
 : "${MAG_GOD_PASSWORD:?MAG_GOD_PASSWORD must be set in .env}"
 
-export MAG_KEYDB_URL="${MAG_KEYDB_URL:-redis://:${KEYDB_PASSWORD}@127.0.0.1:5556/}"
+export MAG_VALKEY_URL="${MAG_VALKEY_URL:-redis://:${VALKEY_PASSWORD}@127.0.0.1:5556/}"
 
 RUN_STAMP="$(date +%Y-%m-%d_%H-%M-%S)"
 RUN_DIR="${OUT_ROOT%/}/client-${RUN_STAMP}"
@@ -254,23 +254,21 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 # ---------------------------------------------------------------------------
-# 1. Supporting stack (KeyDB + account API)
+# 1. Supporting stack (Valkey + account API)
 # ---------------------------------------------------------------------------
 
 if [[ "${SKIP_STACK}" -eq 0 ]]; then
     command -v docker >/dev/null || die "docker not found on PATH (use --skip-stack to bypass)"
 
-    log "Starting KeyDB + account API (docker compose)..."
-    docker compose up -d --wait keydb api > "${RUN_DIR}/compose.log" 2>&1 \
-        || { tail -30 "${RUN_DIR}/compose.log" >&2; die "docker compose failed to start keydb/api"; }
+    log "Starting Valkey + account API (docker compose)..."
+    docker compose up -d --build --wait valkey api > "${RUN_DIR}/compose.log" 2>&1 \
+        || { tail -30 "${RUN_DIR}/compose.log" >&2; die "docker compose failed to start valkey/api"; }
 
     # A leftover per-IP request bucket from an aborted run would 429 the login.
-    docker compose exec -T keydb keydb-cli -p 5556 -a "${KEYDB_PASSWORD}" \
-        --no-auth-warning --scan --pattern 'rate:public:*' 2>/dev/null \
-        | while read -r stale_key; do
-            [[ -n "${stale_key}" ]] && docker compose exec -T keydb keydb-cli -p 5556 \
-                -a "${KEYDB_PASSWORD}" --no-auth-warning del "${stale_key}" >/dev/null 2>&1
-        done
+    # The container's REDISCLI_AUTH supplies the password.
+    docker compose exec -T valkey sh -c \
+        "valkey-cli -p 5556 --scan --pattern 'rate:public:*' | xargs -r valkey-cli -p 5556 del" \
+        >/dev/null 2>&1 || true
 fi
 
 # ---------------------------------------------------------------------------
@@ -335,7 +333,7 @@ wait_for_port() {
 }
 
 if [[ "${SKIP_SERVER}" -eq 0 ]]; then
-    log "Seeding world snapshot into KeyDB (skipped if already seeded)..."
+    log "Seeding world snapshot into Valkey (skipped if already seeded)..."
     "${SNAPSHOT_BIN}" import --skip-if-seeded --input server/assets/world_seed.wsnap \
         > "${RUN_DIR}/world-seed.log" 2>&1 \
         || { tail -20 "${RUN_DIR}/world-seed.log" >&2; die "world seeding failed"; }

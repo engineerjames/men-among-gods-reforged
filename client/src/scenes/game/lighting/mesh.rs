@@ -134,7 +134,7 @@ impl LightmapLayout {
 /// Rebuilds the floor lightmap: a screen-aligned texel grid whose colours are
 /// the light field evaluated at the ground point under each texel centre.
 ///
-/// Drawn once over the unlit floor with `BlendMode::Mod` and linear
+/// Drawn once over the unlit floor with `BlendMode::MOD` and linear
 /// filtering, this multiplies every floor pixel by the light from the actual
 /// sources around it, and by the field's soft visibility so the edge of sight
 /// fades out to black instead of ending in tile diamonds. Uploading one small

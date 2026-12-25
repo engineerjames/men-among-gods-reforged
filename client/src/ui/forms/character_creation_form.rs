@@ -1003,7 +1003,7 @@ impl Widget for CharacterCreationForm {
             self.bounds.width,
             self.bounds.height,
         );
-        ctx.canvas.set_blend_mode(BlendMode::Blend);
+        ctx.canvas.set_blend_mode(BlendMode::BLEND);
         ctx.canvas.set_draw_color(Color::RGBA(15, 15, 30, 210));
         ctx.canvas.fill_rect(panel_rect)?;
         ctx.canvas.set_draw_color(Color::RGBA(100, 100, 160, 200));
@@ -1089,7 +1089,7 @@ impl Widget for CharacterCreationForm {
             self.class_col_bounds[i] = Bounds::new(col_x, class_col_y, CLASS_COL_W, CLASS_COL_H);
 
             let col_rect = sdl2::rect::Rect::new(col_x, class_col_y, CLASS_COL_W, CLASS_COL_H);
-            ctx.canvas.set_blend_mode(BlendMode::Blend);
+            ctx.canvas.set_blend_mode(BlendMode::BLEND);
             ctx.canvas.set_draw_color(Color::RGBA(20, 20, 40, 200));
             ctx.canvas.fill_rect(col_rect)?;
 
@@ -1158,7 +1158,7 @@ impl Widget for CharacterCreationForm {
         cursor_y += BTN_H as i32 + 8;
 
         if self.show_busy {
-            ctx.canvas.set_blend_mode(BlendMode::Blend);
+            ctx.canvas.set_blend_mode(BlendMode::BLEND);
             ctx.canvas.set_draw_color(Color::RGBA(15, 15, 30, 170));
             ctx.canvas.fill_rect(sdl2::rect::Rect::new(
                 self.bounds.x + 1,
@@ -1176,7 +1176,7 @@ impl Widget for CharacterCreationForm {
         };
         let box_x = self.bounds.x + PAD_X;
         let box_rect = sdl2::rect::Rect::new(box_x, cursor_y, INPUT_W, FLAVOR_BOX_H);
-        ctx.canvas.set_blend_mode(BlendMode::Blend);
+        ctx.canvas.set_blend_mode(BlendMode::BLEND);
         ctx.canvas.set_draw_color(Color::RGBA(10, 10, 25, 200));
         ctx.canvas.fill_rect(box_rect)?;
         ctx.canvas.set_draw_color(Color::RGBA(80, 80, 120, 180));
@@ -1242,7 +1242,7 @@ impl CharacterCreationForm {
     fn render_info_panel(&mut self, ctx: &mut RenderContext<'_, '_>) -> Result<(), String> {
         let panel = self.info_bounds();
         let panel_rect = sdl2::rect::Rect::new(panel.x, panel.y, panel.width, panel.height);
-        ctx.canvas.set_blend_mode(BlendMode::Blend);
+        ctx.canvas.set_blend_mode(BlendMode::BLEND);
         ctx.canvas.set_draw_color(Color::RGBA(15, 15, 30, 210));
         ctx.canvas.fill_rect(panel_rect)?;
         ctx.canvas.set_draw_color(Color::RGBA(100, 100, 160, 200));

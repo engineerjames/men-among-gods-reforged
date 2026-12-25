@@ -101,7 +101,7 @@ fn watcher_loop(tx: Sender<BanActionRequest>, shutdown: Arc<AtomicBool>) {
             match super::connection::connect() {
                 Ok(connection) => con = Some(connection),
                 Err(error) => {
-                    log::warn!("ban action watcher: keydb connect failed: {}", error);
+                    log::warn!("ban action watcher: valkey connect failed: {}", error);
                     continue;
                 }
             }

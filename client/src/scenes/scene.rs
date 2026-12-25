@@ -416,7 +416,7 @@ impl SceneManager {
 
         if alpha > 0.0 {
             let prev_blend_mode = canvas.blend_mode();
-            canvas.set_blend_mode(BlendMode::Blend);
+            canvas.set_blend_mode(BlendMode::BLEND);
             canvas.set_draw_color(Color::RGBA(0, 0, 0, (alpha * 255.0) as u8));
             let _ = canvas.fill_rect(Rect::new(0, 0, TARGET_WIDTH_INT, TARGET_HEIGHT_INT));
             canvas.set_blend_mode(prev_blend_mode);

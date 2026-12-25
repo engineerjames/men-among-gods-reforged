@@ -1,16 +1,16 @@
-//! Shared KeyDB key schema and helpers for externally managed text data.
+//! Shared Valkey key schema and helpers for externally managed text data.
 //!
 //! This module centralises the storage format for text content such as
 //! badwords so the API, server, and utility binaries agree on keys,
 //! validation, and bincode encoding.
 
-/// KeyDB key holding the bincode-encoded badwords list.
+/// Valkey key holding the bincode-encoded badwords list.
 pub const BADWORDS_KEY: &str = "game:badwords";
 
-/// KeyDB counter incremented after successful badwords writes.
+/// Valkey counter incremented after successful badwords writes.
 pub const BADWORDS_VERSION_KEY: &str = "game:meta:badwords:version";
 
-/// KeyDB key the API writes a JSON text-reload payload into.
+/// Valkey key the API writes a JSON text-reload payload into.
 pub const TEXT_RELOAD_REQUEST_KEY: &str = "game:text:reload_request";
 
 /// Pub/sub channel reserved for text reload notifications.
@@ -92,7 +92,7 @@ impl std::fmt::Display for TextStoreError {
 
 impl std::error::Error for TextStoreError {}
 
-/// Build the KeyDB key for a text-reload status entry.
+/// Build the Valkey key for a text-reload status entry.
 ///
 /// # Arguments
 ///
@@ -157,7 +157,7 @@ pub fn normalize_badword(raw: &str) -> Result<String, TextStoreError> {
 ///
 /// # Arguments
 ///
-/// * `raw_words` - Raw badword entries supplied by an operator or loaded from KeyDB.
+/// * `raw_words` - Raw badword entries supplied by an operator or loaded from Valkey.
 ///
 /// # Returns
 ///
@@ -182,7 +182,7 @@ pub fn normalize_badwords(raw_words: &[String]) -> Result<Vec<String>, TextStore
     Ok(words)
 }
 
-/// Encode a canonical badwords list to its KeyDB byte representation.
+/// Encode a canonical badwords list to its Valkey byte representation.
 ///
 /// # Arguments
 ///
@@ -197,11 +197,11 @@ pub fn encode_badwords(words: &[String]) -> Result<Vec<u8>, TextStoreError> {
         .map_err(|err| TextStoreError::Encode(err.to_string()))
 }
 
-/// Decode badwords from their KeyDB byte representation.
+/// Decode badwords from their Valkey byte representation.
 ///
 /// # Arguments
 ///
-/// * `bytes` - Raw bincode bytes loaded from KeyDB.
+/// * `bytes` - Raw bincode bytes loaded from Valkey.
 ///
 /// # Returns
 ///

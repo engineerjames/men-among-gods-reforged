@@ -15,7 +15,7 @@ use crate::{ApiState, helpers, pipelines};
 /// Authenticated user resolved from a valid `Authorization: Bearer <JWT>`.
 #[derive(Debug, Clone)]
 pub(crate) struct AuthUser {
-    /// Numeric account identifier from KeyDB.
+    /// Numeric account identifier from Valkey.
     pub account_id: u64,
     /// Lowercase username (matches the JWT `sub` claim and the
     /// `account:username:{lc}` index key).

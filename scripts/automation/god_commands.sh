@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # god_commands.sh — end-to-end UI test for god commands with partial-name targets.
 #
-# Runs god_commands.uiscript via perf_client.sh (KeyDB + API in docker, native
+# Runs god_commands.uiscript via perf_client.sh (Valkey + API in docker, native
 # server, isolated client): a new character says the god password, goes to
 # 512 512 and walks through most god commands by partial name, including bad
 # inputs. Afterwards this asserts on the chat replies the client echoed to its

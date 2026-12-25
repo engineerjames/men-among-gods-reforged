@@ -9,14 +9,14 @@
 # Steps:
 #   1. mag-admin world populate (or reset-char for each --reset-char ID)
 #   2. wait for the 10s respawn timer so spawned NPCs exist in memory
-#   3. mag-admin world rebuild-lights (also persists the spawned NPCs to KeyDB)
+#   3. mag-admin world rebuild-lights (also persists the spawned NPCs to Valkey)
 #   4. world-snapshot export -> clear-players -> verify
 #   5. move the verified snapshot to --output
 #
 # Requirements:
-#   The game server, API, and KeyDB must be running, with the new templates
+#   The game server, API, and Valkey must be running, with the new templates
 #   already saved (template viewer in LiveApi mode). MAG_ADMIN_API_TOKEN,
-#   MAG_API_BASE_URL, and MAG_KEYDB_URL are read from the environment or .env.
+#   MAG_API_BASE_URL, and MAG_VALKEY_URL are read from the environment or .env.
 #
 # Examples:
 #   ./scripts/initialize_world.sh
@@ -104,7 +104,7 @@ sleep "${SPAWN_WAIT}"
 echo "==> Rebuilding map lighting"
 mag_admin world rebuild-lights --wait --timeout-seconds "${TIMEOUT}"
 
-echo "==> Exporting world from KeyDB"
+echo "==> Exporting world from Valkey"
 world_snapshot export --output "${WORK_DIR}/full.wsnap"
 
 echo "==> Removing player characters"

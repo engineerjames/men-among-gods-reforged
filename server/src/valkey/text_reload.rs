@@ -1,4 +1,4 @@
-//! Background watcher that polls KeyDB for admin-issued text reload requests.
+//! Background watcher that polls Valkey for admin-issued text reload requests.
 //!
 //! The API writes a JSON-shaped payload to
 //! [`core::text_store::TEXT_RELOAD_REQUEST_KEY`]. This watcher polls that key
@@ -53,7 +53,7 @@ impl TextReloadWatcher {
     /// Spawn the watcher thread.
     ///
     /// Returns `None` when disabled via [`DISABLE_ENV`] or when thread startup
-    /// fails. KeyDB connection failures are retried inside the thread.
+    /// fails. Valkey connection failures are retried inside the thread.
     ///
     /// # Returns
     ///
@@ -128,7 +128,7 @@ fn watcher_loop(tx: Sender<TextReloadRequest>, shutdown: Arc<AtomicBool>) {
             match super::connection::connect() {
                 Ok(connection) => con = Some(connection),
                 Err(error) => {
-                    log::warn!("text reload watcher: keydb connect failed: {}", error);
+                    log::warn!("text reload watcher: valkey connect failed: {}", error);
                     continue;
                 }
             }
@@ -175,7 +175,7 @@ fn watcher_loop(tx: Sender<TextReloadRequest>, shutdown: Arc<AtomicBool>) {
 ///
 /// # Arguments
 ///
-/// * `raw` - Payload string read from KeyDB.
+/// * `raw` - Payload string read from Valkey.
 ///
 /// # Returns
 ///
@@ -211,13 +211,13 @@ fn extract_string_field(raw: &str, field: &str) -> Option<String> {
 ///
 /// # Arguments
 ///
-/// * `con` - Open KeyDB connection.
+/// * `con` - Open Valkey connection.
 /// * `request_id` - Identifier of the request that was processed.
 ///
 /// # Returns
 ///
 /// * `Ok(())` on success.
-/// * `Err(String)` on KeyDB failure.
+/// * `Err(String)` on Valkey failure.
 pub fn write_applied_status(con: &mut redis::Connection, request_id: &str) -> Result<(), String> {
     let key = text_store::text_reload_status_key(request_id);
     let now = std::time::SystemTime::now()

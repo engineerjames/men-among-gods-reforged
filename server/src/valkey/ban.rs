@@ -1,4 +1,4 @@
-//! Synchronous KeyDB helpers for durable ban enforcement.
+//! Synchronous Valkey helpers for durable ban enforcement.
 
 use core::ban_store::{BAN_ACTIVE_INDEX_KEY, BAN_VERSION_KEY, BanRecord, BanTarget};
 use redis::Commands;
@@ -13,24 +13,24 @@ use redis::Commands;
 ///
 /// * `Ok(Some(record))` when an active ban exists.
 /// * `Ok(None)` when no active ban exists or the record is expired.
-/// * `Err(message)` on KeyDB or decode failure.
+/// * `Err(message)` on Valkey or decode failure.
 pub fn active_ban_for_target(target: &BanTarget) -> Result<Option<BanRecord>, String> {
     let mut con = super::connection::connect()?;
     active_ban_for_target_with_connection(&mut con, target)
 }
 
-/// Load an active ban using an existing KeyDB connection.
+/// Load an active ban using an existing Valkey connection.
 ///
 /// # Arguments
 ///
-/// * `con` - Open KeyDB connection.
+/// * `con` - Open Valkey connection.
 /// * `target` - Canonical ban target.
 ///
 /// # Returns
 ///
 /// * `Ok(Some(record))` when an active ban exists.
 /// * `Ok(None)` when no active ban exists or the record is expired.
-/// * `Err(message)` on KeyDB or decode failure.
+/// * `Err(message)` on Valkey or decode failure.
 pub fn active_ban_for_target_with_connection(
     con: &mut redis::Connection,
     target: &BanTarget,
@@ -60,7 +60,7 @@ pub fn active_ban_for_target_with_connection(
 ///
 /// * `Ok(true)` when an active ban exists.
 /// * `Ok(false)` when no active ban exists.
-/// * `Err(message)` on KeyDB or decode failure.
+/// * `Err(message)` on Valkey or decode failure.
 pub fn target_is_banned(target: &BanTarget) -> Result<bool, String> {
     active_ban_for_target(target).map(|record| record.is_some())
 }
@@ -74,7 +74,7 @@ pub fn target_is_banned(target: &BanTarget) -> Result<bool, String> {
 /// # Returns
 ///
 /// * `Ok(version)` with the updated ban-store version.
-/// * `Err(message)` on KeyDB or encode failure.
+/// * `Err(message)` on Valkey or encode failure.
 pub fn upsert_ban_record(record: &BanRecord) -> Result<u64, String> {
     let mut con = super::connection::connect()?;
     let key = record.target.active_key();
@@ -97,7 +97,7 @@ pub fn upsert_ban_record(record: &BanRecord) -> Result<u64, String> {
 ///
 /// * `Ok(true)` when a record was deleted.
 /// * `Ok(false)` when no active record existed.
-/// * `Err(message)` on KeyDB failure.
+/// * `Err(message)` on Valkey failure.
 pub fn remove_ban_target(target: &BanTarget) -> Result<bool, String> {
     let mut con = super::connection::connect()?;
     let key = target.active_key();

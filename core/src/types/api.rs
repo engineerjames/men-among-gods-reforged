@@ -178,7 +178,7 @@ pub struct NetworkTestSummaryResponse {
 
 /// Metadata stored behind a short-lived game login ticket.
 ///
-/// The API writes this payload into KeyDB after authenticating account
+/// The API writes this payload into Valkey after authenticating account
 /// ownership and validating protocol compatibility. The game server consumes
 /// it atomically during TCP login and uses it to initialize the same transient
 /// player fields previously carried by the challenge response packet.
@@ -209,7 +209,7 @@ impl GameLoginTicketMetadata {
     ///
     /// # Arguments
     ///
-    /// * `bytes` - Raw bincode bytes loaded from KeyDB.
+    /// * `bytes` - Raw bincode bytes loaded from Valkey.
     ///
     /// # Returns
     ///
@@ -248,7 +248,7 @@ pub struct CharacterSummary {
 
     /// Server-authored sprite ID for the character-selection screen.
     ///
-    /// This is optional during rollout so older KeyDB hashes can still be
+    /// This is optional during rollout so older Valkey hashes can still be
     /// loaded before the selection metadata backfill has been applied.
     pub selection_sprite_id: Option<u16>,
 

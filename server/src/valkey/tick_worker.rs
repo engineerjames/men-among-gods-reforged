@@ -1,6 +1,6 @@
-//! Background KeyDB worker for operations initiated by the game tick loop.
+//! Background Valkey worker for operations initiated by the game tick loop.
 //!
-//! The worker owns the blocking KeyDB calls and returns owned results through
+//! The worker owns the blocking Valkey calls and returns owned results through
 //! an in-process channel. The game loop remains the sole owner of `GameState`.
 
 use super::{ban, connection};
@@ -25,7 +25,7 @@ pub struct LoginRequest {
     pub address: u32,
 }
 
-/// Data returned after KeyDB successfully resolves an API login.
+/// Data returned after Valkey successfully resolves an API login.
 #[derive(Clone, Debug)]
 pub struct LoginResolution {
     /// Ticket metadata issued by the API service.
@@ -48,8 +48,8 @@ pub enum LoginFailureKind {
     CharacterMissing,
     /// A durable account, character, or IPv4 ban matched.
     Banned,
-    /// KeyDB access or decoding failed.
-    KeyDb,
+    /// Valkey access or decoding failed.
+    Valkey,
 }
 
 /// Structured failure returned for one login request.
@@ -70,7 +70,7 @@ pub struct BanWriteRequest {
     pub action: BanWriteAction,
 }
 
-/// Durable ban operation handled by the KeyDB worker.
+/// Durable ban operation handled by the Valkey worker.
 #[derive(Clone, Debug)]
 pub enum BanWriteAction {
     /// Store or replace a durable ban record.
@@ -79,19 +79,19 @@ pub enum BanWriteAction {
     Remove(BanTarget),
 }
 
-/// Error returned when the KeyDB worker is no longer accepting requests.
+/// Error returned when the Valkey worker is no longer accepting requests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TickKeyDbSendError;
+pub struct TickValkeySendError;
 
-impl fmt::Display for TickKeyDbSendError {
+impl fmt::Display for TickValkeySendError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("KeyDB tick worker is unavailable")
+        formatter.write_str("Valkey tick worker is unavailable")
     }
 }
 
-impl std::error::Error for TickKeyDbSendError {}
+impl std::error::Error for TickValkeySendError {}
 
-/// KeyDB status entry written after an admin request is applied.
+/// Valkey status entry written after an admin request is applied.
 #[derive(Clone, Debug)]
 pub enum AdminStatusKind {
     /// Template reload status.
@@ -137,7 +137,7 @@ pub enum ActionStatusRequest {
 
 /// Result payload from an admin reload read.
 ///
-/// The worker owns the KeyDB data and transfers these vectors to the tick
+/// The worker owns the Valkey data and transfers these vectors to the tick
 /// thread so `GameState` remains single-threaded.
 pub enum AdminReloadResult {
     /// Loaded template slices requested by the API.
@@ -160,8 +160,8 @@ pub enum BanWriteResult {
     Removed(bool),
 }
 
-/// Request sent to the KeyDB worker.
-pub enum TickKeyDbRequest {
+/// Request sent to the Valkey worker.
+pub enum TickValkeyRequest {
     /// Resolve an API login without touching `GameState`.
     Login(LoginRequest),
     /// Persist the internal gameplay slot for an API character.
@@ -208,8 +208,8 @@ pub enum TickKeyDbRequest {
     Shutdown,
 }
 
-/// Event returned by the KeyDB worker.
-pub enum TickKeyDbEvent {
+/// Event returned by the Valkey worker.
+pub enum TickValkeyEvent {
     /// Result of one login resolution request.
     LoginResolved {
         /// Original request identity used for stale-result checks.
@@ -221,14 +221,14 @@ pub enum TickKeyDbEvent {
     WriteCompleted {
         /// Human-readable operation label.
         operation: &'static str,
-        /// Result returned by KeyDB.
+        /// Result returned by Valkey.
         result: Result<(), String>,
     },
     /// Completion of a durable ban operation with its original context.
     BanWriteCompleted {
         /// Original request context.
         request: BanWriteRequest,
-        /// Result returned by KeyDB.
+        /// Result returned by Valkey.
         result: Result<BanWriteResult, String>,
     },
     /// Completion of an admin reload or status write.
@@ -244,7 +244,7 @@ pub enum TickKeyDbEvent {
     ActionStatusCompleted {
         /// Request identifier for diagnostics.
         request_id: String,
-        /// Result returned by KeyDB.
+        /// Result returned by Valkey.
         result: Result<(), String>,
     },
 }
@@ -260,34 +260,34 @@ pub enum AdminReloadRequest {
     Text(super::text_reload::TextReloadRequest),
 }
 
-/// Cloneable request sender for KeyDB work initiated by the tick thread.
+/// Cloneable request sender for Valkey work initiated by the tick thread.
 ///
 /// Keeping this sender in `GameState` lets gameplay code enqueue persistence
-/// without taking ownership of the `Server` or waiting for KeyDB.
+/// without taking ownership of the `Server` or waiting for Valkey.
 #[derive(Clone)]
-pub struct TickKeyDbClient {
-    tx: Sender<TickKeyDbRequest>,
+pub struct TickValkeyClient {
+    tx: Sender<TickValkeyRequest>,
 }
 
-impl TickKeyDbClient {
+impl TickValkeyClient {
     /// Queue persistence of selection-screen metadata.
     pub fn submit_selection_metadata(
         &self,
         character_id: u64,
         character: core::types::Character,
-    ) -> Result<(), TickKeyDbSendError> {
+    ) -> Result<(), TickValkeySendError> {
         self.tx
-            .send(TickKeyDbRequest::SyncCharacterSelectionMetadata {
+            .send(TickValkeyRequest::SyncCharacterSelectionMetadata {
                 character_id,
                 character: Box::new(character),
             })
-            .map_err(|_| TickKeyDbSendError)
+            .map_err(|_| TickValkeySendError)
     }
 
     /// Queue a durable ban operation.
     pub fn submit_ban_write(&self, request: BanWriteRequest) -> Result<(), Box<BanWriteRequest>> {
         self.tx
-            .send(TickKeyDbRequest::BanWrite(request.clone()))
+            .send(TickValkeyRequest::BanWrite(request.clone()))
             .map_err(|_| Box::new(request))
     }
 
@@ -300,11 +300,11 @@ impl TickKeyDbClient {
     /// # Returns
     ///
     /// * `Ok(())` when the request was queued.
-    /// * `Err(TickKeyDbSendError)` when the worker has already stopped.
-    pub fn submit_erase_character_slot(&self, server_id: u32) -> Result<(), TickKeyDbSendError> {
+    /// * `Err(TickValkeySendError)` when the worker has already stopped.
+    pub fn submit_erase_character_slot(&self, server_id: u32) -> Result<(), TickValkeySendError> {
         self.tx
-            .send(TickKeyDbRequest::EraseCharacterSlot { server_id })
-            .map_err(|_| TickKeyDbSendError)
+            .send(TickValkeyRequest::EraseCharacterSlot { server_id })
+            .map_err(|_| TickValkeySendError)
     }
 
     /// Queue deletion of an API character record by id.
@@ -316,21 +316,24 @@ impl TickKeyDbClient {
     /// # Returns
     ///
     /// * `Ok(())` when the request was queued.
-    /// * `Err(TickKeyDbSendError)` when the worker has already stopped.
-    pub fn submit_delete_api_character(&self, character_id: u64) -> Result<(), TickKeyDbSendError> {
+    /// * `Err(TickValkeySendError)` when the worker has already stopped.
+    pub fn submit_delete_api_character(
+        &self,
+        character_id: u64,
+    ) -> Result<(), TickValkeySendError> {
         self.tx
-            .send(TickKeyDbRequest::DeleteApiCharacter { character_id })
-            .map_err(|_| TickKeyDbSendError)
+            .send(TickValkeyRequest::DeleteApiCharacter { character_id })
+            .map_err(|_| TickValkeySendError)
     }
 
     /// Queue an admin data load.
     pub fn submit_admin_reload(
         &self,
         request: AdminReloadRequest,
-    ) -> Result<(), TickKeyDbSendError> {
+    ) -> Result<(), TickValkeySendError> {
         self.tx
-            .send(TickKeyDbRequest::AdminReload { request })
-            .map_err(|_| TickKeyDbSendError)
+            .send(TickValkeyRequest::AdminReload { request })
+            .map_err(|_| TickValkeySendError)
     }
 
     /// Queue an admin applied-status write.
@@ -338,31 +341,31 @@ impl TickKeyDbClient {
         &self,
         kind: AdminStatusKind,
         request_id: String,
-    ) -> Result<(), TickKeyDbSendError> {
+    ) -> Result<(), TickValkeySendError> {
         self.tx
-            .send(TickKeyDbRequest::AdminStatus { kind, request_id })
-            .map_err(|_| TickKeyDbSendError)
+            .send(TickValkeyRequest::AdminStatus { kind, request_id })
+            .map_err(|_| TickValkeySendError)
     }
 
     /// Queue an admin action status update.
     pub fn submit_action_status(
         &self,
         request: ActionStatusRequest,
-    ) -> Result<(), TickKeyDbSendError> {
+    ) -> Result<(), TickValkeySendError> {
         self.tx
-            .send(TickKeyDbRequest::ActionStatus(request))
-            .map_err(|_| TickKeyDbSendError)
+            .send(TickValkeyRequest::ActionStatus(request))
+            .map_err(|_| TickValkeySendError)
     }
 }
 
-/// Handle for the KeyDB worker used by the server tick loop.
-pub struct TickKeyDbWorker {
-    tx: Sender<TickKeyDbRequest>,
-    rx: Receiver<TickKeyDbEvent>,
+/// Handle for the Valkey worker used by the server tick loop.
+pub struct TickValkeyWorker {
+    tx: Sender<TickValkeyRequest>,
+    rx: Receiver<TickValkeyEvent>,
     handle: Option<JoinHandle<()>>,
 }
 
-impl TickKeyDbWorker {
+impl TickValkeyWorker {
     /// Spawn a worker thread with a private request and event channel.
     ///
     /// # Returns
@@ -376,9 +379,9 @@ impl TickKeyDbWorker {
         let (request_tx, request_rx) = mpsc::channel();
         let (event_tx, event_rx) = mpsc::channel();
         let handle = thread::Builder::new()
-            .name("keydb-tick-worker".to_owned())
+            .name("valkey-tick-worker".to_owned())
             .spawn(move || worker_loop(request_rx, event_tx))
-            .expect("failed to spawn KeyDB tick worker");
+            .expect("failed to spawn Valkey tick worker");
 
         Self {
             tx: request_tx,
@@ -387,14 +390,14 @@ impl TickKeyDbWorker {
         }
     }
 
-    /// Return a cloneable sender for non-blocking KeyDB requests.
-    pub fn client(&self) -> TickKeyDbClient {
-        TickKeyDbClient {
+    /// Return a cloneable sender for non-blocking Valkey requests.
+    pub fn client(&self) -> TickValkeyClient {
+        TickValkeyClient {
             tx: self.tx.clone(),
         }
     }
 
-    /// Queue a login resolution without waiting for KeyDB.
+    /// Queue a login resolution without waiting for Valkey.
     ///
     /// # Arguments
     ///
@@ -406,7 +409,7 @@ impl TickKeyDbWorker {
     /// * `Err(request)` when the worker has already stopped.
     pub fn submit_login(&self, request: LoginRequest) -> Result<(), LoginRequest> {
         self.tx
-            .send(TickKeyDbRequest::Login(request.clone()))
+            .send(TickValkeyRequest::Login(request.clone()))
             .map_err(|_| request)
     }
 
@@ -425,13 +428,13 @@ impl TickKeyDbWorker {
         &self,
         character_id: u64,
         server_id: u32,
-    ) -> Result<(), TickKeyDbSendError> {
+    ) -> Result<(), TickValkeySendError> {
         self.tx
-            .send(TickKeyDbRequest::SetCharacterServerId {
+            .send(TickValkeyRequest::SetCharacterServerId {
                 character_id,
                 server_id,
             })
-            .map_err(|_| TickKeyDbSendError)
+            .map_err(|_| TickValkeySendError)
     }
 
     /// Queue persistence of selection-screen metadata.
@@ -449,38 +452,38 @@ impl TickKeyDbWorker {
         &self,
         character_id: u64,
         character: core::types::Character,
-    ) -> Result<(), TickKeyDbSendError> {
+    ) -> Result<(), TickValkeySendError> {
         self.client()
             .submit_selection_metadata(character_id, character)
     }
 
-    /// Queue a durable ban operation without waiting for KeyDB.
+    /// Queue a durable ban operation without waiting for Valkey.
     pub fn submit_ban_write(&self, request: BanWriteRequest) -> Result<(), Box<BanWriteRequest>> {
         self.client().submit_ban_write(request)
     }
 
-    /// Queue an admin data load without waiting for KeyDB.
+    /// Queue an admin data load without waiting for Valkey.
     pub fn submit_admin_reload(
         &self,
         request: AdminReloadRequest,
-    ) -> Result<(), TickKeyDbSendError> {
+    ) -> Result<(), TickValkeySendError> {
         self.client().submit_admin_reload(request)
     }
 
-    /// Queue an admin applied-status write without waiting for KeyDB.
+    /// Queue an admin applied-status write without waiting for Valkey.
     pub fn submit_admin_status(
         &self,
         kind: AdminStatusKind,
         request_id: String,
-    ) -> Result<(), TickKeyDbSendError> {
+    ) -> Result<(), TickValkeySendError> {
         self.client().submit_admin_status(kind, request_id)
     }
 
-    /// Queue an admin action status update without waiting for KeyDB.
+    /// Queue an admin action status update without waiting for Valkey.
     pub fn submit_action_status(
         &self,
         request: ActionStatusRequest,
-    ) -> Result<(), TickKeyDbSendError> {
+    ) -> Result<(), TickValkeySendError> {
         self.client().submit_action_status(request)
     }
 
@@ -490,7 +493,7 @@ impl TickKeyDbWorker {
     ///
     /// * `Some(event)` when a result is ready.
     /// * `None` when no result is ready or the worker has stopped.
-    pub fn try_recv(&self) -> Option<TickKeyDbEvent> {
+    pub fn try_recv(&self) -> Option<TickValkeyEvent> {
         match self.rx.try_recv() {
             Ok(event) => Some(event),
             Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => None,
@@ -506,68 +509,68 @@ impl TickKeyDbWorker {
             return;
         }
 
-        let _ = self.tx.send(TickKeyDbRequest::Shutdown);
+        let _ = self.tx.send(TickValkeyRequest::Shutdown);
         if let Some(handle) = self.handle.take()
             && let Err(error) = handle.join()
         {
-            log::error!("KeyDB tick worker thread panicked: {error:?}");
+            log::error!("Valkey tick worker thread panicked: {error:?}");
         }
     }
 }
 
-impl Drop for TickKeyDbWorker {
+impl Drop for TickValkeyWorker {
     fn drop(&mut self) {
         self.shutdown();
     }
 }
 
-fn worker_loop(rx: Receiver<TickKeyDbRequest>, tx: Sender<TickKeyDbEvent>) {
+fn worker_loop(rx: Receiver<TickValkeyRequest>, tx: Sender<TickValkeyEvent>) {
     while let Ok(request) = rx.recv() {
         match request {
-            TickKeyDbRequest::Login(request) => {
-                let event = TickKeyDbEvent::LoginResolved {
+            TickValkeyRequest::Login(request) => {
+                let event = TickValkeyEvent::LoginResolved {
                     request: request.clone(),
                     result: resolve_login(&request),
                 };
                 if tx.send(event).is_err() {
-                    log::info!("KeyDB tick worker: event receiver dropped");
+                    log::info!("Valkey tick worker: event receiver dropped");
                     return;
                 }
             }
-            TickKeyDbRequest::SetCharacterServerId {
+            TickValkeyRequest::SetCharacterServerId {
                 character_id,
                 server_id,
             } => {
                 let result = connection::set_character_server_id(character_id, server_id);
                 if tx
-                    .send(TickKeyDbEvent::WriteCompleted {
+                    .send(TickValkeyEvent::WriteCompleted {
                         operation: "set character server id",
                         result,
                     })
                     .is_err()
                 {
-                    log::info!("KeyDB tick worker: event receiver dropped");
+                    log::info!("Valkey tick worker: event receiver dropped");
                     return;
                 }
             }
-            TickKeyDbRequest::SyncCharacterSelectionMetadata {
+            TickValkeyRequest::SyncCharacterSelectionMetadata {
                 character_id,
                 character,
             } => {
                 let result =
                     connection::sync_character_selection_metadata(character_id, &character);
                 if tx
-                    .send(TickKeyDbEvent::WriteCompleted {
+                    .send(TickValkeyEvent::WriteCompleted {
                         operation: "sync character selection metadata",
                         result,
                     })
                     .is_err()
                 {
-                    log::info!("KeyDB tick worker: event receiver dropped");
+                    log::info!("Valkey tick worker: event receiver dropped");
                     return;
                 }
             }
-            TickKeyDbRequest::EraseCharacterSlot { server_id } => {
+            TickValkeyRequest::EraseCharacterSlot { server_id } => {
                 let result = connection::erase_character_slot(server_id).map(|deleted| {
                     if let Some(character_id) = deleted {
                         log::info!(
@@ -576,30 +579,30 @@ fn worker_loop(rx: Receiver<TickKeyDbRequest>, tx: Sender<TickKeyDbEvent>) {
                     }
                 });
                 if tx
-                    .send(TickKeyDbEvent::WriteCompleted {
+                    .send(TickValkeyEvent::WriteCompleted {
                         operation: "erase character slot",
                         result,
                     })
                     .is_err()
                 {
-                    log::info!("KeyDB tick worker: event receiver dropped");
+                    log::info!("Valkey tick worker: event receiver dropped");
                     return;
                 }
             }
-            TickKeyDbRequest::DeleteApiCharacter { character_id } => {
+            TickValkeyRequest::DeleteApiCharacter { character_id } => {
                 let result = connection::delete_api_character(character_id);
                 if tx
-                    .send(TickKeyDbEvent::WriteCompleted {
+                    .send(TickValkeyEvent::WriteCompleted {
                         operation: "delete api character",
                         result,
                     })
                     .is_err()
                 {
-                    log::info!("KeyDB tick worker: event receiver dropped");
+                    log::info!("Valkey tick worker: event receiver dropped");
                     return;
                 }
             }
-            TickKeyDbRequest::BanWrite(request) => {
+            TickValkeyRequest::BanWrite(request) => {
                 let result = match &request.action {
                     BanWriteAction::Upsert(record) => {
                         ban::upsert_ban_record(record).map(BanWriteResult::Upserted)
@@ -609,14 +612,14 @@ fn worker_loop(rx: Receiver<TickKeyDbRequest>, tx: Sender<TickKeyDbEvent>) {
                     }
                 };
                 if tx
-                    .send(TickKeyDbEvent::BanWriteCompleted { request, result })
+                    .send(TickValkeyEvent::BanWriteCompleted { request, result })
                     .is_err()
                 {
-                    log::info!("KeyDB tick worker: event receiver dropped");
+                    log::info!("Valkey tick worker: event receiver dropped");
                     return;
                 }
             }
-            TickKeyDbRequest::AdminReload { request } => {
+            TickValkeyRequest::AdminReload { request } => {
                 let (request_id, result) = match request {
                     AdminReloadRequest::Templates(request) => {
                         let request_id = request.request_id.clone();
@@ -630,43 +633,43 @@ fn worker_loop(rx: Receiver<TickKeyDbRequest>, tx: Sender<TickKeyDbEvent>) {
                     }
                 };
                 if tx
-                    .send(TickKeyDbEvent::AdminCompleted {
+                    .send(TickValkeyEvent::AdminCompleted {
                         operation: "admin reload",
                         request_id,
                         result,
                     })
                     .is_err()
                 {
-                    log::info!("KeyDB tick worker: event receiver dropped");
+                    log::info!("Valkey tick worker: event receiver dropped");
                     return;
                 }
             }
-            TickKeyDbRequest::AdminStatus { kind, request_id } => {
+            TickValkeyRequest::AdminStatus { kind, request_id } => {
                 let result = write_admin_status(&kind, &request_id).map(|()| None);
                 if tx
-                    .send(TickKeyDbEvent::AdminCompleted {
+                    .send(TickValkeyEvent::AdminCompleted {
                         operation: "admin status",
                         request_id,
                         result,
                     })
                     .is_err()
                 {
-                    log::info!("KeyDB tick worker: event receiver dropped");
+                    log::info!("Valkey tick worker: event receiver dropped");
                     return;
                 }
             }
-            TickKeyDbRequest::ActionStatus(request) => {
+            TickValkeyRequest::ActionStatus(request) => {
                 let request_id = action_status_request_id(&request).to_owned();
                 let result = write_action_status(request);
                 if tx
-                    .send(TickKeyDbEvent::ActionStatusCompleted { request_id, result })
+                    .send(TickValkeyEvent::ActionStatusCompleted { request_id, result })
                     .is_err()
                 {
-                    log::info!("KeyDB tick worker: event receiver dropped");
+                    log::info!("Valkey tick worker: event receiver dropped");
                     return;
                 }
             }
-            TickKeyDbRequest::Shutdown => return,
+            TickValkeyRequest::Shutdown => return,
         }
     }
 }
@@ -749,7 +752,7 @@ fn write_action_status(request: ActionStatusRequest) -> Result<(), String> {
 fn resolve_login(request: &LoginRequest) -> Result<LoginResolution, LoginFailure> {
     let ticket =
         connection::consume_login_ticket(request.ticket).map_err(|message| LoginFailure {
-            kind: LoginFailureKind::KeyDb,
+            kind: LoginFailureKind::Valkey,
             message,
         })?;
     let ticket = ticket.ok_or_else(|| LoginFailure {
@@ -759,7 +762,7 @@ fn resolve_login(request: &LoginRequest) -> Result<LoginResolution, LoginFailure
 
     let character = connection::load_character(ticket.character_id)
         .map_err(|message| LoginFailure {
-            kind: LoginFailureKind::KeyDb,
+            kind: LoginFailureKind::Valkey,
             message,
         })?
         .ok_or_else(|| LoginFailure {
@@ -770,7 +773,7 @@ fn resolve_login(request: &LoginRequest) -> Result<LoginResolution, LoginFailure
     let slot_owner = match character.server_id {
         Some(server_id) => {
             connection::load_character_slot_owner(server_id).map_err(|message| LoginFailure {
-                kind: LoginFailureKind::KeyDb,
+                kind: LoginFailureKind::Valkey,
                 message,
             })?
         }
@@ -791,7 +794,7 @@ fn resolve_login(request: &LoginRequest) -> Result<LoginResolution, LoginFailure
 
     for target in targets {
         let banned = ban::target_is_banned(&target).map_err(|message| LoginFailure {
-            kind: LoginFailureKind::KeyDb,
+            kind: LoginFailureKind::Valkey,
             message,
         })?;
         if banned {
@@ -805,7 +808,7 @@ fn resolve_login(request: &LoginRequest) -> Result<LoginResolution, LoginFailure
     let motd = match connection::load_message_of_the_day() {
         Ok(value) => Some(value),
         Err(error) => {
-            log::warn!("KeyDB MOTD read failed during login resolution: {error}");
+            log::warn!("Valkey MOTD read failed during login resolution: {error}");
             None
         }
     };
@@ -832,7 +835,7 @@ mod tests {
             address: 0x0102_0304,
         };
 
-        let event = TickKeyDbEvent::LoginResolved {
+        let event = TickValkeyEvent::LoginResolved {
             request: request.clone(),
             result: Err(LoginFailure {
                 kind: LoginFailureKind::TicketMissing,
@@ -841,26 +844,26 @@ mod tests {
         };
 
         match event {
-            TickKeyDbEvent::LoginResolved {
+            TickValkeyEvent::LoginResolved {
                 request: returned,
                 result: Err(failure),
             } => {
                 assert_eq!(returned, request);
                 assert_eq!(failure.kind, LoginFailureKind::TicketMissing);
             }
-            TickKeyDbEvent::LoginResolved { result: Ok(_), .. } => {
+            TickValkeyEvent::LoginResolved { result: Ok(_), .. } => {
                 panic!("expected a failed login result")
             }
-            TickKeyDbEvent::WriteCompleted { .. } => {
+            TickValkeyEvent::WriteCompleted { .. } => {
                 panic!("expected a login result")
             }
-            TickKeyDbEvent::BanWriteCompleted { .. } => {
+            TickValkeyEvent::BanWriteCompleted { .. } => {
                 panic!("expected a login result")
             }
-            TickKeyDbEvent::AdminCompleted { .. } => {
+            TickValkeyEvent::AdminCompleted { .. } => {
                 panic!("expected a login result")
             }
-            TickKeyDbEvent::ActionStatusCompleted { .. } => {
+            TickValkeyEvent::ActionStatusCompleted { .. } => {
                 panic!("expected a login result")
             }
         }

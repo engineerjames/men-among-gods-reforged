@@ -198,7 +198,7 @@ impl Widget for CertDialog {
             crate::constants::TARGET_WIDTH_INT,
             crate::constants::TARGET_HEIGHT_INT,
         );
-        ctx.canvas.set_blend_mode(BlendMode::Blend);
+        ctx.canvas.set_blend_mode(BlendMode::BLEND);
         ctx.canvas.set_draw_color(Color::RGBA(0, 0, 0, 140));
         ctx.canvas.fill_rect(screen)?;
 

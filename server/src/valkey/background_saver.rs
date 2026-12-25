@@ -1,4 +1,4 @@
-/// Background persistence thread for writing game data to KeyDB.
+/// Background persistence thread for writing game data to Valkey.
 ///
 /// The main game loop (single-threaded) periodically clones slices of
 /// in-memory data and sends them to this background thread via an `mpsc`
@@ -97,7 +97,7 @@ pub struct SaveCompletion {
     pub request_id: String,
     /// Outcome message produced by the tick-thread mutation.
     pub message: String,
-    /// Result of the KeyDB write.
+    /// Result of the Valkey write.
     pub result: Result<(), String>,
 }
 
@@ -204,13 +204,13 @@ pub fn spawn() -> BackgroundSaver {
 //  Background thread main loop
 // ---------------------------------------------------------------------------
 
-/// Make a bounded number of KeyDB connection attempts for one save job.
+/// Make a bounded number of Valkey connection attempts for one save job.
 fn connect_for_job() -> Option<redis::Connection> {
     for attempt in 1..=3 {
         match connection::connect() {
             Ok(con) => return Some(con),
             Err(error) => {
-                log::error!("Background saver: KeyDB connect attempt {attempt}/3 failed: {error}");
+                log::error!("Background saver: Valkey connect attempt {attempt}/3 failed: {error}");
                 if attempt < 3 {
                     thread::sleep(std::time::Duration::from_millis(100));
                 }
@@ -261,7 +261,7 @@ fn saver_thread_main(rx: mpsc::Receiver<SaveJob>) {
                         );
                     }
                 } else {
-                    log::warn!("Background save characters skipped: KeyDB unavailable");
+                    log::warn!("Background save characters skipped: Valkey unavailable");
                 }
             }
             SaveJob::Items(data, start_idx) => {
@@ -283,7 +283,7 @@ fn saver_thread_main(rx: mpsc::Receiver<SaveJob>) {
                         );
                     }
                 } else {
-                    log::warn!("Background save items skipped: KeyDB unavailable");
+                    log::warn!("Background save items skipped: Valkey unavailable");
                 }
             }
             SaveJob::MapTiles(data, start_linear) => {
@@ -300,7 +300,7 @@ fn saver_thread_main(rx: mpsc::Receiver<SaveJob>) {
                         );
                     }
                 } else {
-                    log::warn!("Background save map tiles skipped: KeyDB unavailable");
+                    log::warn!("Background save map tiles skipped: Valkey unavailable");
                 }
             }
             SaveJob::SmallData { effects, globals } => {
@@ -318,7 +318,7 @@ fn saver_thread_main(rx: mpsc::Receiver<SaveJob>) {
                         log::debug!("Background save: small data in {:.2?}", t.elapsed());
                     }
                 } else {
-                    log::warn!("Background save small data skipped: KeyDB unavailable");
+                    log::warn!("Background save small data skipped: Valkey unavailable");
                 }
             }
             SaveJob::LiveStatus(status) => {
@@ -328,7 +328,7 @@ fn saver_thread_main(rx: mpsc::Receiver<SaveJob>) {
                         con = None;
                     }
                 } else {
-                    log::warn!("Background publish live status skipped: KeyDB unavailable");
+                    log::warn!("Background publish live status skipped: Valkey unavailable");
                 }
             }
             SaveJob::RuntimeData {
@@ -351,7 +351,7 @@ fn saver_thread_main(rx: mpsc::Receiver<SaveJob>) {
                         &globals,
                     )
                 } else {
-                    Err("KeyDB unavailable for full runtime save".to_owned())
+                    Err("Valkey unavailable for full runtime save".to_owned())
                 };
                 if let Err(error) = &result {
                     log::error!("Background full runtime save failed: {error}");
@@ -430,7 +430,7 @@ mod tests {
     /// panic — the `Drop` impl calls `shutdown()` internally.
     ///
     /// Note: this test relies on the saver thread attempting to connect to
-    /// KeyDB.  We bypass `spawn()` and manually wire up the channel so the
+    /// Valkey.  We bypass `spawn()` and manually wire up the channel so the
     /// thread exits immediately on `Shutdown` without needing a connection.
     #[test]
     fn drop_without_explicit_shutdown_does_not_panic() {
