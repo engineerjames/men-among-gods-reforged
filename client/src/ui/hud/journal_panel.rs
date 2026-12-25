@@ -649,7 +649,7 @@ impl JournalPanel {
             } else {
                 NAV_BG
             };
-            ctx.canvas.set_blend_mode(BlendMode::Blend);
+            ctx.canvas.set_blend_mode(BlendMode::BLEND);
             ctx.canvas.set_draw_color(bg);
             ctx.canvas
                 .fill_rect(sdl2::rect::Rect::new(row.x, row.y, row.width, row.height))?;
@@ -684,7 +684,7 @@ impl JournalPanel {
             } else {
                 NAV_BG
             };
-            ctx.canvas.set_blend_mode(BlendMode::Blend);
+            ctx.canvas.set_blend_mode(BlendMode::BLEND);
             ctx.canvas.set_draw_color(bg);
             ctx.canvas
                 .fill_rect(sdl2::rect::Rect::new(row.x, row.y, row.width, row.height))?;
@@ -1139,7 +1139,7 @@ impl JournalPanel {
                 let header_h = glyph_h + 2 * SPOILER_PAD_Y;
 
                 let header_rect = sdl2::rect::Rect::new(x, y, text_width, header_h.max(0) as u32);
-                ctx.canvas.set_blend_mode(BlendMode::Blend);
+                ctx.canvas.set_blend_mode(BlendMode::BLEND);
                 ctx.canvas.set_draw_color(SPOILER_BOX_BG);
                 ctx.canvas.fill_rect(header_rect)?;
                 ctx.canvas.set_draw_color(SPOILER_BOX_BORDER);
@@ -1349,7 +1349,7 @@ impl Widget for JournalPanel {
             self.bounds.width,
             self.bounds.height,
         );
-        ctx.canvas.set_blend_mode(BlendMode::Blend);
+        ctx.canvas.set_blend_mode(BlendMode::BLEND);
         ctx.canvas.set_draw_color(self.bg_color);
         ctx.canvas.fill_rect(rect)?;
         ctx.canvas.set_draw_color(self.border_color);

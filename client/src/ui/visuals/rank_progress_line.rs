@@ -136,7 +136,7 @@ impl Widget for RankProgressLine {
         let filled_w = ((self.progress * f64::from(total_w)).round() as u32).min(total_w);
         let unfilled_w = total_w.saturating_sub(filled_w);
 
-        ctx.canvas.set_blend_mode(BlendMode::Blend);
+        ctx.canvas.set_blend_mode(BlendMode::BLEND);
 
         // Filled portion (left).
         if filled_w > 0 {

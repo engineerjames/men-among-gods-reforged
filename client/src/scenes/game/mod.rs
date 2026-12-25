@@ -2104,7 +2104,7 @@ impl GameScene {
         let size = 8i32; // arm length in pixels
 
         // White crosshair with slight transparency
-        canvas.set_blend_mode(sdl2::render::BlendMode::Blend);
+        canvas.set_blend_mode(sdl2::render::BlendMode::BLEND);
         canvas.set_draw_color(Color::RGBA(255, 255, 255, 220));
 
         // Horizontal line

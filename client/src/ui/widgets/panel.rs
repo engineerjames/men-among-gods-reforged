@@ -124,7 +124,7 @@ impl Widget for Panel {
         // Background
         match self.background {
             Background::SolidColor(color) => {
-                ctx.canvas.set_blend_mode(BlendMode::Blend);
+                ctx.canvas.set_blend_mode(BlendMode::BLEND);
                 ctx.canvas.set_draw_color(color);
                 ctx.canvas.fill_rect(rect)?;
             }

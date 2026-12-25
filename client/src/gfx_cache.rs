@@ -144,7 +144,7 @@ impl<'tc> GraphicsCache<'tc> {
                 .create_texture_streaming(Some(PixelFormatEnum::ABGR8888), 128, 128)
             {
                 Ok(mut tex) => {
-                    tex.set_blend_mode(sdl2::render::BlendMode::Blend);
+                    tex.set_blend_mode(sdl2::render::BlendMode::BLEND);
                     self.minimap_texture = Some(tex);
                 }
                 Err(e) => {
@@ -158,7 +158,7 @@ impl<'tc> GraphicsCache<'tc> {
     /// does not exist yet or has a different size.
     ///
     /// The texture is ABGR8888 (`[r, g, b, a]` bytes in memory), multiplies
-    /// whatever it is drawn over (`BlendMode::Mod`) and is linearly filtered so
+    /// whatever it is drawn over (`BlendMode::MOD`) and is linearly filtered so
     /// the light is interpolated smoothly between texels when it is stretched.
     ///
     /// # Arguments
@@ -181,7 +181,7 @@ impl<'tc> GraphicsCache<'tc> {
                 .creator
                 .create_texture_streaming(Some(PixelFormatEnum::ABGR8888), width, height)
                 .map_err(|e| e.to_string())?;
-            tex.set_blend_mode(sdl2::render::BlendMode::Mod);
+            tex.set_blend_mode(sdl2::render::BlendMode::MOD);
             tex.set_scale_mode(sdl2::render::ScaleMode::Linear);
             self.lightmap_texture = Some(tex);
         }

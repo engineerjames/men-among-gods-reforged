@@ -337,7 +337,7 @@ impl Widget for QuitConfirmDialog {
 
         // Dim overlay covering the whole viewport.
         let (w, h) = ctx.canvas.output_size()?;
-        ctx.canvas.set_blend_mode(BlendMode::Blend);
+        ctx.canvas.set_blend_mode(BlendMode::BLEND);
         ctx.canvas.set_draw_color(Color::RGBA(0, 0, 0, 160));
         ctx.canvas.fill_rect(sdl2::rect::Rect::new(0, 0, w, h))?;
 

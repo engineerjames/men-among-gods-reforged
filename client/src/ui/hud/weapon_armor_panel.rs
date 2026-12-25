@@ -198,7 +198,7 @@ impl Widget for WeaponArmorPanel {
     ///
     /// * `Ok(())` on success, or an SDL2 error string.
     fn render(&mut self, ctx: &mut RenderContext<'_, '_>) -> Result<(), String> {
-        ctx.canvas.set_blend_mode(BlendMode::Blend);
+        ctx.canvas.set_blend_mode(BlendMode::BLEND);
         ctx.canvas.set_draw_color(self.bg_color);
         ctx.canvas.fill_rect(sdl2::rect::Rect::new(
             self.bounds.x,

@@ -445,7 +445,7 @@ impl Widget for SkillPickerPopup {
             return Ok(());
         }
 
-        ctx.canvas.set_blend_mode(BlendMode::Blend);
+        ctx.canvas.set_blend_mode(BlendMode::BLEND);
 
         // Background.
         ctx.canvas.set_draw_color(BG_COLOR);

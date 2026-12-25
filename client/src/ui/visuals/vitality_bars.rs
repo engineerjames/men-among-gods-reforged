@@ -441,7 +441,7 @@ impl VitalityChevrons {
     /// innermost (narrowest / shortest).  Each layer's height scales
     /// proportionally with its half-width so that the arm slope is consistent
     /// across all three.  All layers share the same feet y; tips are staggered.
-    /// Uses `BlendMode::None` so chevrons are always fully opaque.
+    /// Uses `BlendMode::NONE` so chevrons are always fully opaque.
     ///
     /// # Arguments
     ///
@@ -452,7 +452,7 @@ impl VitalityChevrons {
     /// * `Ok(())` on success, or an SDL2 error string.
     pub fn render(&mut self, ctx: &mut RenderContext<'_, '_>) -> Result<(), String> {
         let canvas = &mut ctx.canvas;
-        canvas.set_blend_mode(BlendMode::None);
+        canvas.set_blend_mode(BlendMode::NONE);
         let layer_inset = ARM_THICKNESS + LAYER_GAP;
 
         let layers: [(f32, Color, i32); 3] = [

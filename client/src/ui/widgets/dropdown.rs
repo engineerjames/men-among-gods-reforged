@@ -253,7 +253,7 @@ impl Widget for Dropdown {
     }
 
     fn render(&mut self, ctx: &mut RenderContext<'_, '_>) -> Result<(), String> {
-        ctx.canvas.set_blend_mode(BlendMode::Blend);
+        ctx.canvas.set_blend_mode(BlendMode::BLEND);
 
         // --- Header ---
         let header_rect = sdl2::rect::Rect::new(
@@ -273,11 +273,11 @@ impl Widget for Dropdown {
 
         // Hover highlight (controller focus or mouse hover)
         if self.hovered {
-            ctx.canvas.set_blend_mode(BlendMode::Add);
+            ctx.canvas.set_blend_mode(BlendMode::ADD);
             ctx.canvas
                 .set_draw_color(Color::RGBA(255, 255, 255, self.hover_alpha));
             ctx.canvas.fill_rect(header_rect)?;
-            ctx.canvas.set_blend_mode(BlendMode::Blend);
+            ctx.canvas.set_blend_mode(BlendMode::BLEND);
         }
 
         // Selected text
@@ -341,11 +341,11 @@ impl Widget for Dropdown {
 
                 // Highlight hovered or selected
                 if Some(i) == self.hovered_option {
-                    ctx.canvas.set_blend_mode(BlendMode::Add);
+                    ctx.canvas.set_blend_mode(BlendMode::ADD);
                     ctx.canvas
                         .set_draw_color(Color::RGBA(255, 255, 255, self.hover_alpha));
                     ctx.canvas.fill_rect(row_rect)?;
-                    ctx.canvas.set_blend_mode(BlendMode::Blend);
+                    ctx.canvas.set_blend_mode(BlendMode::BLEND);
                 } else if i == self.selected {
                     ctx.canvas.set_draw_color(Color::RGBA(60, 60, 90, 200));
                     ctx.canvas.fill_rect(row_rect)?;

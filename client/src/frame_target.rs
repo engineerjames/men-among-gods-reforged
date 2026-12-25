@@ -108,7 +108,7 @@ impl<'tc> FrameTarget<'tc> {
             .create_texture_target(None, logical.0 * scale, logical.1 * scale)
             .map_err(|e| e.to_string())?;
         // The frame is opaque; ignore whatever alpha the scenes left behind.
-        texture.set_blend_mode(BlendMode::None);
+        texture.set_blend_mode(BlendMode::NONE);
         Ok(Self { texture, scale })
     }
 

@@ -289,7 +289,7 @@ impl Widget for Slider {
             track_w,
             TRACK_H,
         );
-        ctx.canvas.set_blend_mode(BlendMode::Blend);
+        ctx.canvas.set_blend_mode(BlendMode::BLEND);
         ctx.canvas.set_draw_color(if dim {
             Color::RGBA(70, 70, 80, 120)
         } else {
@@ -347,11 +347,11 @@ impl Widget for Slider {
                 self.bounds.width,
                 self.bounds.height,
             );
-            ctx.canvas.set_blend_mode(BlendMode::Add);
+            ctx.canvas.set_blend_mode(BlendMode::ADD);
             ctx.canvas
                 .set_draw_color(Color::RGBA(255, 255, 255, self.hover_alpha));
             ctx.canvas.fill_rect(full_rect)?;
-            ctx.canvas.set_blend_mode(BlendMode::Blend);
+            ctx.canvas.set_blend_mode(BlendMode::BLEND);
         }
 
         // Active adjust mode: draw gold border to indicate controller is adjusting.
@@ -362,7 +362,7 @@ impl Widget for Slider {
                 self.bounds.width,
                 self.bounds.height,
             );
-            ctx.canvas.set_blend_mode(BlendMode::Blend);
+            ctx.canvas.set_blend_mode(BlendMode::BLEND);
             ctx.canvas.set_draw_color(Color::RGBA(255, 200, 50, 220));
             ctx.canvas.draw_rect(full_rect)?;
             if full_rect.width() > 2 && full_rect.height() > 2 {

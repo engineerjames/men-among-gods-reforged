@@ -766,7 +766,7 @@ impl InventoryPanel {
         )?;
 
         if hovered {
-            tex.set_blend_mode(sdl2::render::BlendMode::Add);
+            tex.set_blend_mode(sdl2::render::BlendMode::ADD);
             tex.set_alpha_mod(96);
             let result = ctx.canvas.copy(
                 tex,
@@ -774,7 +774,7 @@ impl InventoryPanel {
                 Some(sdl2::rect::Rect::new(x, y, q.width, q.height)),
             );
             tex.set_alpha_mod(255);
-            tex.set_blend_mode(sdl2::render::BlendMode::Blend);
+            tex.set_blend_mode(sdl2::render::BlendMode::BLEND);
             result?;
         }
         Ok(())
@@ -957,7 +957,7 @@ impl Widget for InventoryPanel {
             self.bounds.width,
             self.bounds.height,
         );
-        ctx.canvas.set_blend_mode(BlendMode::Blend);
+        ctx.canvas.set_blend_mode(BlendMode::BLEND);
         ctx.canvas.set_draw_color(self.bg_color);
         ctx.canvas.fill_rect(rect)?;
         ctx.canvas.set_draw_color(self.border_color);
@@ -1046,11 +1046,11 @@ impl Widget for InventoryPanel {
         let tex = ctx.gfx.get_texture(trash_sprite);
         ctx.canvas.copy(tex, Some(trash_src), Some(trash_dst))?;
         if trash_armed {
-            tex.set_blend_mode(BlendMode::Add);
+            tex.set_blend_mode(BlendMode::ADD);
             tex.set_alpha_mod(64);
             let result = ctx.canvas.copy(tex, Some(trash_src), Some(trash_dst));
             tex.set_alpha_mod(255);
-            tex.set_blend_mode(BlendMode::Blend);
+            tex.set_blend_mode(BlendMode::BLEND);
             result?;
         }
 
@@ -1152,7 +1152,7 @@ impl Widget for InventoryPanel {
             };
 
             if let Some(r) = sel_rect {
-                ctx.canvas.set_blend_mode(BlendMode::Blend);
+                ctx.canvas.set_blend_mode(BlendMode::BLEND);
                 ctx.canvas.set_draw_color(CONTROLLER_SELECT_COLOR);
                 ctx.canvas.draw_rect(r)?;
                 // Inner rect for 2px-thick border effect.
