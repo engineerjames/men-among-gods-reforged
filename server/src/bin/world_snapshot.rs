@@ -644,7 +644,7 @@ fn cmd_import(input: &Path, skip_if_seeded: bool, force: bool) {
             process::exit(1);
         });
 
-    let total_keys = snapshot.map.len()
+    let total_keys = snapshot.map.len() / core::map_store::MAP_CHUNK_TILES
         + snapshot.items.len()
         + snapshot.item_templates.len()
         + snapshot.characters.len()
