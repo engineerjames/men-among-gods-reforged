@@ -192,22 +192,8 @@ fn restore_stack(gs: &mut GameState, cn: usize, slot: StackSlot, (rest, single):
     let now = slot.get(gs, cn);
     slot.set(gs, cn, rest);
     gs.characters[cn].set_do_update_flags();
-    if now == 0 || (now == single && gs.merge_item_stack(single, rest, 0) > 0) {
-        return;
-    }
-    if God::give_character_item(gs, cn, now) {
-        return;
-    }
-    let (x, y) = (gs.characters[cn].x as usize, gs.characters[cn].y as usize);
-    if God::drop_item_fuzzy(gs, now, x, y) {
-        gs.do_character_log(
-            cn,
-            core::types::FontColor::Yellow,
-            &format!("You have no room for the {}, so you drop it.\n", gs.items[now].get_name()),
-        );
-    } else {
-        log::warn!("use_driver: no room to place item {now} for character {cn}; destroying it");
-        gs.items[now].used = USE_EMPTY;
+    if now != 0 && !(now == single && gs.merge_item_stack(single, rest, 0) > 0) {
+        gs.stash_loose_item(cn, now);
     }
 }
 

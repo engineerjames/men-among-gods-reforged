@@ -3,7 +3,7 @@ use mag_core::{
     circular_buffer::CircularBuffer,
     constants::{MAX_SPEEDTAB_INDEX, MF_BANK, TICKS, TILEX, TILEY},
     logout_reasons::get_exit_reason,
-    server_commands::{ServerCommand, ServerCommandData, ServerCommandType},
+    server_commands::{ItemCountArea, ServerCommand, ServerCommandData, ServerCommandType},
     types::ClientPlayer,
 };
 
@@ -674,6 +674,15 @@ impl PlayerState {
                 self.character_info.citem = i32::from(*citem);
                 self.character_info.citem_p = i32::from(*citem_p);
             }
+            ServerCommandData::SetItemCount { area, index, count } => match area {
+                ItemCountArea::Inventory => {
+                    if let Some(slot) = self.character_info.item_count.get_mut(*index as usize) {
+                        *slot = *count;
+                    }
+                }
+                ItemCountArea::Cursor => self.character_info.citem_count = *count,
+                ItemCountArea::Look => self.incoming_look.set_count(*index as usize, *count),
+            },
             ServerCommandData::Tick { ctick } => {
                 self.server_ctick = *ctick;
                 self.server_ctick_pending = true;

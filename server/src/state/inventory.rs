@@ -354,10 +354,22 @@ impl GameState {
         self.items[single].carried = cn as u16;
         self.characters[cn].citem = single as u32;
         let given = self.do_give_citem(cn, co, single);
-        if !given {
-            self.merge_item_stack(single, item_idx, 0);
-        }
+
+        // A failed or rejected give may hand the single back (onto the cursor
+        // or into the backpack); fold it into the stack again.
+        let returned = self.characters[cn].citem as usize;
         self.characters[cn].citem = item_idx as u32;
+        if let Some(slot) = (0..40).find(|&n| self.characters[cn].item[n] as usize == single) {
+            self.characters[cn].item[slot] = 0;
+        }
+        let single_back = self.items[single].used != core::constants::USE_EMPTY
+            && self.items[single].carried as usize == cn;
+        if single_back && self.merge_item_stack(single, item_idx, 0) == 0 {
+            self.stash_loose_item(cn, single);
+        }
+        if returned != 0 && returned != single && returned & 0x8000_0000 == 0 {
+            self.stash_loose_item(cn, returned);
+        }
         self.characters[cn].set_do_update_flags();
         given
     }

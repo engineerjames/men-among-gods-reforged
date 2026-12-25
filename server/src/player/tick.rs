@@ -1686,6 +1686,43 @@ mod tests {
     }
 
     #[test]
+    fn plr_change_stats_sends_stack_counts_only_on_change() {
+        with_test_gs(|gs| {
+            let (cn, nr) = add_test_player(gs);
+            attach_test_socket(gs, nr);
+            gs.players[nr].cpl.name = gs.characters[cn].name;
+
+            gs.items[10].used = USE_ACTIVE;
+            gs.items[10].set_stack_count(5);
+            gs.characters[cn].item[3] = 10;
+            change_stats(gs, nr);
+            let tbuf = &gs.players[nr].tbuf;
+            assert_eq!(tbuf[0], ServerCommandType::SetCharItem as u8);
+            assert_eq!(tbuf[9..14], encode_item_count(ItemCountArea::Inventory, 3, 5));
+
+            reset_tbuf(gs, nr);
+            change_stats(gs, nr);
+            assert_eq!(gs.players[nr].tptr, 0);
+
+            gs.items[10].set_stack_count(1);
+            change_stats(gs, nr);
+            assert_eq!(
+                gs.players[nr].tbuf[..5],
+                encode_item_count(ItemCountArea::Inventory, 3, 0)
+            );
+
+            reset_tbuf(gs, nr);
+            gs.characters[cn].item[3] = 0;
+            gs.players[nr].cpl.item[3] = 0;
+            gs.items[10].set_stack_count(7);
+            gs.characters[cn].citem = 10;
+            change_stats(gs, nr);
+            assert_eq!(gs.players[nr].tbuf[0], ServerCommandType::SetCharObj as u8);
+            assert_eq!(gs.players[nr].tbuf[5..10], encode_item_count(ItemCountArea::Cursor, 0, 7));
+        });
+    }
+
+    #[test]
     fn newly_held_quest_item_sets_item_obtained_bit() {
         with_test_gs(|gs| {
             let (cn, nr) = add_test_player(gs);

@@ -153,6 +153,33 @@ impl GameState {
         }
         changed
     }
+
+    /// Finds a home for a loose item that `cn` must keep but has no slot for.
+    ///
+    /// The item goes into `cn`'s backpack (joining matching stacks), else onto
+    /// the floor near `cn`, and is destroyed only when neither is possible.
+    ///
+    /// # Arguments
+    ///
+    /// * `cn` - Character that owns the item.
+    /// * `item_idx` - Item that is not referenced by any slot.
+    pub(crate) fn stash_loose_item(&mut self, cn: usize, item_idx: usize) {
+        if God::give_character_item(self, cn, item_idx) {
+            return;
+        }
+        let (x, y) = (self.characters[cn].x as usize, self.characters[cn].y as usize);
+        if God::drop_item_fuzzy(self, item_idx, x, y) {
+            let name = self.items[item_idx].get_name().to_owned();
+            self.do_character_log(
+                cn,
+                core::types::FontColor::Yellow,
+                &format!("You have no room for the {name}, so you drop it.\n"),
+            );
+        } else {
+            log::warn!("stash_loose_item: no room for item {item_idx} of character {cn}; destroying it");
+            self.items[item_idx].used = USE_EMPTY;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -379,15 +406,14 @@ pub(crate) mod tests {
             let (cn, _nr) = add_test_player(gs);
             let co = 2;
             gs.characters[co].used = USE_ACTIVE;
+            gs.characters[co].data[49] = STACK_TEMPLATE as i32;
+            gs.characters[co].data[50] = 1;
             gs.characters[cn].citem = add_stack(gs, 1, cn, 5) as u32;
 
             assert!(gs.do_give(cn, co));
             assert_eq!(gs.characters[cn].citem, 1);
             assert_eq!(gs.items[1].stack_count(), 4);
-            let got = gs.characters[co].citem as usize;
-            assert_ne!(got, 1);
-            assert_eq!(gs.items[got].stack_count(), 1);
-            assert_eq!(gs.items[got].carried as usize, co);
+            assert!(gs.characters[cn].item.iter().all(|&it| it == 0));
 
             let pl = 3;
             gs.characters[pl].used = USE_ACTIVE;
@@ -396,6 +422,28 @@ pub(crate) mod tests {
             assert_eq!(gs.characters[cn].citem, 0);
             assert_eq!(gs.characters[pl].citem, 1);
             assert_eq!(gs.items[1].stack_count(), 4);
+        });
+    }
+
+    #[test]
+    fn npc_rejecting_one_from_stack_returns_it_to_the_stack() {
+        with_test_gs(|gs| {
+            let (cn, _nr) = add_test_player(gs);
+            let co = 2;
+            gs.characters[co].used = USE_ACTIVE;
+            gs.characters[cn].citem = add_stack(gs, 1, cn, 5) as u32;
+
+            gs.do_give(cn, co);
+            assert_eq!(gs.characters[cn].citem, 1);
+            assert_eq!(gs.items[1].stack_count(), 5);
+            assert!(gs.characters[cn].item.iter().all(|&it| it == 0));
+            assert_eq!(gs.characters[co].citem, 0);
+
+            // Same with a full backpack, where the single comes back on the cursor.
+            fill_backpack(gs, cn);
+            gs.do_give(cn, co);
+            assert_eq!(gs.characters[cn].citem, 1);
+            assert_eq!(gs.items[1].stack_count(), 5);
         });
     }
 
