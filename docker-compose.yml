@@ -115,7 +115,6 @@ services:
       server-seed:
         condition: service_completed_successfully
     environment:
-      MAG_STORAGE_BACKEND: valkey
       MAG_VALKEY_URL: redis://:${VALKEY_PASSWORD:?VALKEY_PASSWORD is required}@valkey:5556/
       SERVER_TLS_CERT: /certs/server.crt
       SERVER_TLS_KEY: /certs/server.key

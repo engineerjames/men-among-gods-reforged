@@ -229,12 +229,10 @@ if [[ "${SKIP_STACK}" -eq 0 ]]; then
     # Every bot shares one source IP, so a leftover per-IP request bucket from
     # an earlier aborted run would 429 the whole bootstrap. These keys are
     # ephemeral counters; dropping them is always safe.
-    docker compose exec -T valkey valkey-cli -p 5556 -a "${VALKEY_PASSWORD}" \
-        --no-auth-warning --scan --pattern 'rate:public:*' 2>/dev/null \
-        | while read -r stale_key; do
-            [[ -n "${stale_key}" ]] && docker compose exec -T valkey valkey-cli -p 5556 \
-                -a "${VALKEY_PASSWORD}" --no-auth-warning del "${stale_key}" >/dev/null 2>&1
-        done
+    # The container's REDISCLI_AUTH supplies the password.
+    docker compose exec -T valkey sh -c \
+        "valkey-cli -p 5556 --scan --pattern 'rate:public:*' | xargs -r valkey-cli -p 5556 del" \
+        >/dev/null 2>&1 || true
 fi
 
 # ---------------------------------------------------------------------------

@@ -265,12 +265,10 @@ if [[ "${SKIP_STACK}" -eq 0 ]]; then
         || { tail -30 "${RUN_DIR}/compose.log" >&2; die "docker compose failed to start valkey/api"; }
 
     # A leftover per-IP request bucket from an aborted run would 429 the login.
-    docker compose exec -T valkey valkey-cli -p 5556 -a "${VALKEY_PASSWORD}" \
-        --no-auth-warning --scan --pattern 'rate:public:*' 2>/dev/null \
-        | while read -r stale_key; do
-            [[ -n "${stale_key}" ]] && docker compose exec -T valkey valkey-cli -p 5556 \
-                -a "${VALKEY_PASSWORD}" --no-auth-warning del "${stale_key}" >/dev/null 2>&1
-        done
+    # The container's REDISCLI_AUTH supplies the password.
+    docker compose exec -T valkey sh -c \
+        "valkey-cli -p 5556 --scan --pattern 'rate:public:*' | xargs -r valkey-cli -p 5556 del" \
+        >/dev/null 2>&1 || true
 fi
 
 # ---------------------------------------------------------------------------

@@ -4,7 +4,7 @@
 /// templates, and text data) as bincode-encoded blobs in Valkey, keyed per-entity.
 ///
 /// Key schema:
-/// - `game:map:{x}:{y}`     — 1,048,576 map tiles (bincode `Map`)
+/// - `game:map_chunk:{cx}:{cy}` — 256 map chunks of 64x64 tiles (bincode `Vec<Map>`)
 /// - `game:item:{idx}`       — 98,304 item slots (bincode `Item`)
 /// - `game:titem:{idx}`      — 4,548 item templates (bincode `Item`)
 /// - `game:char:{idx}`       — 8,192 character slots (bincode `Character`)
@@ -16,6 +16,10 @@
 /// - `game:motd`             — 1 key (UTF-8 string)
 /// - `game:meta:version`     — schema version integer
 use bincode::{Decode, Encode};
+use core::map_store::{
+    MAP_CHUNK_BAND_TILES, MAP_CHUNK_KEY_PREFIX, MAP_CHUNKS_X, MAP_CHUNKS_Y, decode_map_chunk,
+    encode_map_chunk, gather_chunk, map_chunk_key, scatter_chunk,
+};
 use redis::{Commands, Connection, pipe};
 
 /// Current schema version written to the `game:meta:version` key.
@@ -171,59 +175,47 @@ pub fn load_indexed_entities<T: Decode<()>>(
     Ok(results)
 }
 
-/// Load all map tiles from `game:map:{x}:{y}` keys.
+/// Load all map tiles from `game:map_chunk:{cx}:{cy}` keys.
 ///
-/// Tiles are stored one-per-key in row-major order (`x` varies fastest).
-/// The total number of tiles is `SERVER_MAPX * SERVER_MAPY` (1,048,576).
+/// The world is stored as [`MAP_CHUNKS_X`] x [`MAP_CHUNKS_Y`] square chunks
+/// (see [`core::map_store`]). Each pipeline fetches one full-width band of
+/// chunks, which is then scattered back into row-major order.
 ///
 /// # Arguments
 ///
-/// * `con` - An open Redis/Valkey connection.
+/// * `con` - An open Valkey connection.
 ///
 /// # Returns
 ///
-/// * A flat `Vec<Map>` in row-major order, or an `Err` if any tile is
-///   missing or cannot be decoded.
+/// * A flat `Vec<Map>` in row-major order (`SERVER_MAPX * SERVER_MAPY`
+///   tiles), or an `Err` if any chunk is missing or cannot be decoded.
 pub fn load_map(con: &mut Connection) -> Result<Vec<core::types::Map>, String> {
-    let map_x = core::constants::SERVER_MAPX as usize;
-    let map_y = core::constants::SERVER_MAPY as usize;
-    let total = map_x * map_y;
-    let mut results: Vec<core::types::Map> = Vec::with_capacity(total);
+    let mut map = vec![core::types::Map::default(); MAP_CHUNKS_Y * MAP_CHUNK_BAND_TILES];
 
-    for batch_start in (0..total).step_by(PIPELINE_BATCH_SIZE) {
-        let batch_end = (batch_start + PIPELINE_BATCH_SIZE).min(total);
+    for (cy, band) in map.chunks_exact_mut(MAP_CHUNK_BAND_TILES).enumerate() {
         let mut pipeline = pipe();
-        for linear in batch_start..batch_end {
-            let x = linear % map_x;
-            let y = linear / map_x;
-            pipeline.cmd("GET").arg(format!("game:map:{x}:{y}"));
+        for cx in 0..MAP_CHUNKS_X {
+            pipeline.cmd("GET").arg(map_chunk_key(cx, cy));
         }
-        let batch_bytes: Vec<Vec<u8>> = pipeline
+        let chunks: Vec<Option<Vec<u8>>> = pipeline
             .query(con)
-            .map_err(|e| format!("Valkey pipeline GET game:map: {e}"))?;
+            .map_err(|e| format!("Valkey pipeline GET {MAP_CHUNK_KEY_PREFIX}*:{cy}: {e}"))?;
 
-        for (rel_idx, bytes) in batch_bytes.into_iter().enumerate() {
-            let abs = batch_start + rel_idx;
-            if bytes.is_empty() {
-                return Err(format!(
-                    "Missing key game:map:{}:{}",
-                    abs % map_x,
-                    abs / map_x
-                ));
-            }
-            let (val, _) = bincode::decode_from_slice(&bytes, bincode::config::standard())
-                .map_err(|e| format!("Decode game:map:{}:{}: {e}", abs % map_x, abs / map_x))?;
-            results.push(val);
+        for (cx, bytes) in chunks.into_iter().enumerate() {
+            let key = map_chunk_key(cx, cy);
+            let bytes = bytes.ok_or_else(|| format!("Missing key {key}"))?;
+            let tiles = decode_map_chunk(&bytes).map_err(|e| format!("Decode {key}: {e}"))?;
+            scatter_chunk(band, cx, &tiles);
         }
     }
 
-    Ok(results)
+    Ok(map)
 }
 
 /// Count map tiles that differ from a completely empty/default tile.
 ///
 /// A healthy world map has many non-default tiles because terrain sprites,
-/// walls, flags, items, and occupants are persisted in `game:map:*` records.
+/// walls, flags, items, and occupants are persisted in the map chunks.
 ///
 /// # Arguments
 ///
@@ -256,7 +248,7 @@ fn validate_loaded_map(map: &[core::types::Map]) -> Result<usize, String> {
     let non_default = count_non_default_map_tiles(map);
     if non_default == 0 {
         return Err(
-            "Loaded Valkey map contains zero non-default tiles; game:map:* data appears empty or corrupt. Re-import a world snapshot with `world-snapshot import --force --input server/assets/world_seed.wsnap` before starting the server.".to_owned(),
+            "Loaded Valkey map contains zero non-default tiles; map chunk data appears empty or corrupt. Re-import a world snapshot with `world-snapshot import --force --input server/assets/world_seed.wsnap` before starting the server.".to_owned(),
         );
     }
 
@@ -547,87 +539,87 @@ pub fn load_bad_words(con: &mut Connection) -> Result<Vec<String>, String> {
     core::text_store::decode_badwords(&bytes).map_err(|e| e.to_string())
 }
 
-/// Save all map tiles to Valkey under `game:map:{x}:{y}` keys.
+/// Save all map tiles to Valkey under `game:map_chunk:{cx}:{cy}` keys.
+///
+/// Refuses to write an all-default map so a corrupt in-memory world can never
+/// overwrite good persisted data.
 ///
 /// # Arguments
 ///
-/// * `con` - An open Redis/Valkey connection.
+/// * `con` - An open Valkey connection.
 /// * `map` - All map tiles in row-major order.
 ///
 /// # Returns
 ///
 /// * `Ok(())` on success, or an `Err` describing the failure.
 pub fn save_map(con: &mut Connection, map: &[core::types::Map]) -> Result<(), String> {
-    let map_x = core::constants::SERVER_MAPX as usize;
-    let total = map.len();
-
     let non_default = validate_loaded_map(map)?;
 
     log::info!(
         "  Saving {} map tiles ({} non-default)...",
-        total,
+        map.len(),
         non_default
     );
-    for batch_start in (0..total).step_by(PIPELINE_BATCH_SIZE) {
-        let batch_end = (batch_start + PIPELINE_BATCH_SIZE).min(total);
-        let mut pipeline = pipe();
-        for (offset, tile) in map[batch_start..batch_end].iter().enumerate() {
-            let linear = batch_start + offset;
-            let x = linear % map_x;
-            let y = linear / map_x;
-            let bytes = encode(tile)?;
-            pipeline
-                .cmd("SET")
-                .arg(format!("game:map:{x}:{y}"))
-                .arg(bytes);
-        }
-        pipeline
-            .query::<()>(con)
-            .map_err(|e| format!("Valkey pipeline SET game:map: {e}"))?;
-    }
+    save_map_range(con, map, 0)?;
     log::info!("  Map tiles saved.");
     Ok(())
 }
 
-/// Save a contiguous range of map tiles (by linear index) to Valkey.
+/// Save a contiguous, chunk-aligned range of map tiles (by linear index).
 ///
-/// Used by the background saver to persist half the map per cycle.
+/// Used by the background saver to persist half the map per cycle. The range
+/// must cover whole bands of chunks: both `start_linear` and `map.len()` must
+/// be multiples of [`MAP_CHUNK_BAND_TILES`].
 ///
 /// # Arguments
 ///
-/// * `con`          - An open Redis/Valkey connection.
+/// * `con`          - An open Valkey connection.
 /// * `map`          - The slice of map tiles to save.
 /// * `start_linear` - The absolute linear index of `map[0]`.
 ///
 /// # Returns
 ///
-/// * `Ok(())` on success, or an `Err` describing the failure.
+/// * `Ok(())` on success, or an `Err` describing a misaligned range or a
+///   pipeline/encode failure.
 pub fn save_map_range(
     con: &mut Connection,
     map: &[core::types::Map],
     start_linear: usize,
 ) -> Result<(), String> {
-    let map_x = core::constants::SERVER_MAPX as usize;
-    let total = map.len();
+    let first_cy = first_chunk_band(start_linear, map.len())?;
 
-    for batch_start in (0..total).step_by(PIPELINE_BATCH_SIZE) {
-        let batch_end = (batch_start + PIPELINE_BATCH_SIZE).min(total);
+    for (offset, band) in map.chunks_exact(MAP_CHUNK_BAND_TILES).enumerate() {
+        let cy = first_cy + offset;
         let mut pipeline = pipe();
-        for (offset, tile) in map[batch_start..batch_end].iter().enumerate() {
-            let abs = start_linear + batch_start + offset;
-            let x = abs % map_x;
-            let y = abs / map_x;
-            let bytes = encode(tile)?;
-            pipeline
-                .cmd("SET")
-                .arg(format!("game:map:{x}:{y}"))
-                .arg(bytes);
+        for cx in 0..MAP_CHUNKS_X {
+            let bytes = encode_map_chunk(&gather_chunk(band, cx)).map_err(|e| e.to_string())?;
+            pipeline.cmd("SET").arg(map_chunk_key(cx, cy)).arg(bytes);
         }
         pipeline
             .query::<()>(con)
-            .map_err(|e| format!("Valkey pipeline SET game:map range: {e}"))?;
+            .map_err(|e| format!("Valkey pipeline SET {MAP_CHUNK_KEY_PREFIX}*:{cy}: {e}"))?;
     }
     Ok(())
+}
+
+/// Validate that a linear tile range covers whole chunk bands.
+///
+/// # Arguments
+///
+/// * `start_linear` - Absolute linear index of the first tile in the range.
+/// * `len` - Number of tiles in the range.
+///
+/// # Returns
+///
+/// * `Ok(cy)` with the chunk row of the first band.
+/// * `Err` when either bound is not a multiple of [`MAP_CHUNK_BAND_TILES`].
+fn first_chunk_band(start_linear: usize, len: usize) -> Result<usize, String> {
+    if start_linear % MAP_CHUNK_BAND_TILES != 0 || len % MAP_CHUNK_BAND_TILES != 0 {
+        return Err(format!(
+            "Map save range (start {start_linear}, len {len}) is not aligned to {MAP_CHUNK_BAND_TILES}-tile chunk bands"
+        ));
+    }
+    Ok(start_linear / MAP_CHUNK_BAND_TILES)
 }
 
 /// Save all item slots to Valkey under `game:item:{idx}` keys.
@@ -921,6 +913,16 @@ mod tests {
         let err = validate_loaded_map(&map).expect_err("default map should fail validation");
 
         assert!(err.contains("world-snapshot import --force"));
+    }
+
+    /// Background-saver halves start on chunk bands; partial bands are rejected.
+    #[test]
+    fn first_chunk_band_requires_aligned_ranges() {
+        let total = (core::constants::SERVER_MAPX * core::constants::SERVER_MAPY) as usize;
+        assert_eq!(first_chunk_band(0, total / 2), Ok(0));
+        assert_eq!(first_chunk_band(total / 2, total / 2), Ok(MAP_CHUNKS_Y / 2));
+        assert!(first_chunk_band(1, MAP_CHUNK_BAND_TILES).is_err());
+        assert!(first_chunk_band(0, MAP_CHUNK_BAND_TILES + 1).is_err());
     }
 
     /// Round-trip encode/decode for a default `Item`.
