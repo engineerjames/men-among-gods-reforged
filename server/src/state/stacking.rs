@@ -157,9 +157,14 @@ impl GameState {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use crate::driver::use_item::use_driver;
     use crate::game_state::GameState;
-    use crate::test_helpers::{add_test_player, with_test_gs};
-    use core::constants::{ITEM_STACK_MAX_IDX, ItemFlags, USE_ACTIVE, USE_EMPTY};
+    use crate::god::God;
+    use crate::player::commands::plr_cmd_inv;
+    use crate::test_helpers::{add_test_player, with_test_gs, write_inbuf};
+    use core::constants::{
+        CharacterFlags, INV_SPLIT, IT_FLASK, ITEM_STACK_MAX_IDX, ItemFlags, USE_ACTIVE, USE_EMPTY,
+    };
 
     /// Template id used for stackable test items.
     pub(crate) const STACK_TEMPLATE: usize = 101;
@@ -235,6 +240,244 @@ pub(crate) mod tests {
             assert_eq!(gs.characters[cn].item[7], 3);
             assert_eq!(gs.items[3].stack_count(), 1);
             assert!(!gs.merge_inventory_stacks(cn));
+        });
+    }
+
+    /// Fills every empty backpack slot of `cn` with distinct non-stackable items.
+    fn fill_backpack(gs: &mut GameState, cn: usize) {
+        for n in 0..40 {
+            if gs.characters[cn].item[n] == 0 {
+                let idx = 200 + n;
+                gs.items[idx].used = USE_ACTIVE;
+                gs.items[idx].carried = cn as u16;
+                gs.characters[cn].item[n] = idx as u32;
+            }
+        }
+    }
+
+    /// Builds a `plr_cmd_inv` packet.
+    fn inv_packet(what: u32, n: u32, co: u32) -> [u8; 13] {
+        let mut packet = [0u8; 13];
+        packet[1..5].copy_from_slice(&what.to_le_bytes());
+        packet[5..9].copy_from_slice(&n.to_le_bytes());
+        packet[9..13].copy_from_slice(&co.to_le_bytes());
+        packet
+    }
+
+    #[test]
+    fn give_spreads_over_partial_stacks_and_keeps_item_id() {
+        with_test_gs(|gs| {
+            let (cn, _nr) = add_test_player(gs);
+            gs.characters[cn].item[2] = add_stack(gs, 1, cn, 6) as u32;
+            gs.characters[cn].item[5] = add_stack(gs, 2, cn, 7) as u32;
+            let given = add_stack(gs, 3, 0, 5);
+
+            assert!(God::give_character_item(gs, cn, given));
+            assert_eq!(gs.characters[cn].item[2], given as u32);
+            assert_eq!(gs.items[given].stack_count(), 10);
+            assert_eq!(gs.items[given].carried as usize, cn);
+            assert_eq!(gs.items[1].used, USE_EMPTY);
+            assert_eq!(gs.items[2].stack_count(), 8);
+            assert_eq!(gs.characters[cn].item[0], 0);
+        });
+    }
+
+    #[test]
+    fn give_tops_up_partial_then_uses_free_slot() {
+        with_test_gs(|gs| {
+            let (cn, _nr) = add_test_player(gs);
+            gs.characters[cn].item[2] = add_stack(gs, 1, cn, 9) as u32;
+            let given = add_stack(gs, 3, 0, 4);
+
+            assert!(God::give_character_item(gs, cn, given));
+            assert_eq!(gs.items[1].stack_count(), 10);
+            assert_eq!(gs.characters[cn].item[0], given as u32);
+            assert_eq!(gs.items[given].stack_count(), 3);
+        });
+    }
+
+    #[test]
+    fn give_to_full_backpack_only_fits_into_stack_room() {
+        with_test_gs(|gs| {
+            let (cn, _nr) = add_test_player(gs);
+            gs.characters[cn].item[0] = add_stack(gs, 1, cn, 9) as u32;
+            fill_backpack(gs, cn);
+
+            let too_many = add_stack(gs, 3, 0, 3);
+            assert!(!God::give_character_item(gs, cn, too_many));
+            assert_eq!(gs.items[1].stack_count(), 9);
+            assert_eq!(gs.items[too_many].stack_count(), 3);
+            assert_eq!(gs.items[too_many].carried, 0);
+
+            let one = add_stack(gs, 4, 0, 1);
+            assert!(God::give_character_item(gs, cn, one));
+            assert_eq!(gs.characters[cn].item[0], one as u32);
+            assert_eq!(gs.items[one].stack_count(), 10);
+        });
+    }
+
+    #[test]
+    fn dropping_cursor_stack_on_matching_slot_tops_it_up_before_swapping() {
+        with_test_gs(|gs| {
+            let (cn, nr) = add_test_player(gs);
+            gs.characters[cn].citem = add_stack(gs, 1, cn, 4) as u32;
+            gs.characters[cn].item[3] = add_stack(gs, 2, cn, 8) as u32;
+
+            write_inbuf(gs, nr, &inv_packet(0, 3, 0));
+            plr_cmd_inv(gs, nr);
+            assert_eq!(gs.characters[cn].item[3], 2);
+            assert_eq!(gs.items[2].stack_count(), 10);
+            assert_eq!(gs.characters[cn].citem, 1);
+            assert_eq!(gs.items[1].stack_count(), 2);
+
+            // The slot is full now, so the next click swaps as before.
+            write_inbuf(gs, nr, &inv_packet(0, 3, 0));
+            plr_cmd_inv(gs, nr);
+            assert_eq!(gs.characters[cn].item[3], 1);
+            assert_eq!(gs.characters[cn].citem, 2);
+
+            gs.items[2].set_stack_count(3);
+            write_inbuf(gs, nr, &inv_packet(0, 3, 0));
+            plr_cmd_inv(gs, nr);
+            assert_eq!(gs.characters[cn].citem, 0);
+            assert_eq!(gs.items[1].stack_count(), 5);
+            assert_eq!(gs.items[2].used, USE_EMPTY);
+        });
+    }
+
+    #[test]
+    fn inv_split_moves_clamped_amount_to_empty_cursor() {
+        with_test_gs(|gs| {
+            let (cn, nr) = add_test_player(gs);
+            gs.characters[cn].item[5] = add_stack(gs, 1, cn, 8) as u32;
+
+            write_inbuf(gs, nr, &inv_packet(INV_SPLIT, 5, 3));
+            plr_cmd_inv(gs, nr);
+            let split = gs.characters[cn].citem as usize;
+            assert_ne!(split, 0);
+            assert_eq!(gs.items[split].stack_count(), 3);
+            assert_eq!(gs.items[split].carried as usize, cn);
+            assert_eq!(gs.items[1].stack_count(), 5);
+
+            // A held cursor blocks splitting.
+            write_inbuf(gs, nr, &inv_packet(INV_SPLIT, 5, 1));
+            plr_cmd_inv(gs, nr);
+            assert_eq!(gs.items[1].stack_count(), 5);
+
+            gs.characters[cn].citem = 0;
+            gs.items[split].used = USE_EMPTY;
+            write_inbuf(gs, nr, &inv_packet(INV_SPLIT, 5, 1000));
+            plr_cmd_inv(gs, nr);
+            assert_eq!(gs.items[gs.characters[cn].citem as usize].stack_count(), 4);
+            assert_eq!(gs.items[1].stack_count(), 1);
+        });
+    }
+
+    #[test]
+    fn giving_stack_to_npc_hands_over_one_but_player_gets_all() {
+        with_test_gs(|gs| {
+            let (cn, _nr) = add_test_player(gs);
+            let co = 2;
+            gs.characters[co].used = USE_ACTIVE;
+            gs.characters[cn].citem = add_stack(gs, 1, cn, 5) as u32;
+
+            assert!(gs.do_give(cn, co));
+            assert_eq!(gs.characters[cn].citem, 1);
+            assert_eq!(gs.items[1].stack_count(), 4);
+            let got = gs.characters[co].citem as usize;
+            assert_ne!(got, 1);
+            assert_eq!(gs.items[got].stack_count(), 1);
+            assert_eq!(gs.items[got].carried as usize, co);
+
+            let pl = 3;
+            gs.characters[pl].used = USE_ACTIVE;
+            gs.characters[pl].flags = CharacterFlags::Player.bits();
+            assert!(gs.do_give(cn, pl));
+            assert_eq!(gs.characters[cn].citem, 0);
+            assert_eq!(gs.characters[pl].citem, 1);
+            assert_eq!(gs.items[1].stack_count(), 4);
+        });
+    }
+
+    #[test]
+    fn using_potion_stack_keeps_stack_in_place_and_moves_flask_out() {
+        with_test_gs(|gs| {
+            let (cn, _nr) = add_test_player(gs);
+            gs.item_templates[IT_FLASK].used = USE_ACTIVE;
+            gs.characters[cn].item[0] = add_stack(gs, 1, cn, 3) as u32;
+            gs.characters[cn].citem = add_stack(gs, 2, cn, 2) as u32;
+
+            use_driver(gs, cn, 1, true);
+            assert_eq!(gs.characters[cn].item[0], 1);
+            assert_eq!(gs.items[1].stack_count(), 2);
+            assert_eq!(gs.characters[cn].citem, 2);
+            assert_eq!(gs.items[2].stack_count(), 2);
+            let flask = gs.characters[cn].item[1] as usize;
+            assert_eq!(gs.items[flask].temp as usize, IT_FLASK);
+
+            use_driver(gs, cn, 2, true);
+            assert_eq!(gs.characters[cn].citem, 2);
+            assert_eq!(gs.items[2].stack_count(), 1);
+            let flask = gs.characters[cn].item[2] as usize;
+            assert_eq!(gs.items[flask].temp as usize, IT_FLASK);
+        });
+    }
+
+    #[test]
+    fn depot_deposit_tops_up_existing_stacks_first() {
+        with_test_gs(|gs| {
+            let (cn, _nr) = add_test_player(gs);
+            gs.characters[cn].flags |= CharacterFlags::God.bits();
+            gs.characters[cn].depot[4] = add_stack(gs, 1, 0, 8) as u32;
+
+            gs.characters[cn].citem = add_stack(gs, 2, cn, 5) as u32;
+            gs.do_depot_char(cn, cn, 0);
+            assert_eq!(gs.characters[cn].citem, 0);
+            assert_eq!(gs.items[1].stack_count(), 10);
+            assert_eq!(gs.characters[cn].depot[0], 2);
+            assert_eq!(gs.items[2].stack_count(), 3);
+
+            gs.characters[cn].citem = add_stack(gs, 3, cn, 2) as u32;
+            gs.do_depot_char(cn, cn, 0);
+            assert_eq!(gs.characters[cn].citem, 0);
+            assert_eq!(gs.items[3].used, USE_EMPTY);
+            assert_eq!(gs.items[2].stack_count(), 5);
+        });
+    }
+
+    #[test]
+    fn merchant_sells_one_from_stack_and_buys_whole_stack() {
+        with_test_gs(|gs| {
+            let (cn, _nr) = add_test_player(gs);
+            gs.characters[cn].flags |= CharacterFlags::Infrared.bits();
+            gs.characters[cn].gold = 10_000;
+            let co = 2;
+            let merchant_template = 300;
+            gs.item_templates[merchant_template].flags = ItemFlags::IF_MISC.bits();
+            let merchant = &mut gs.characters[co];
+            merchant.used = USE_ACTIVE;
+            merchant.flags = CharacterFlags::Merchant.bits();
+            merchant.x = 11;
+            merchant.y = 10;
+            merchant.data[0] = merchant_template as i32;
+            merchant.gold = 10_000;
+            gs.characters[co].item[0] = add_stack(gs, 1, co, 5) as u32;
+            gs.items[1].value = 100;
+
+            gs.do_shop_char(cn, co, 0, 0);
+            assert_eq!(gs.characters[co].item[0], 1);
+            assert_eq!(gs.items[1].stack_count(), 4);
+            let bought = gs.characters[cn].item[0] as usize;
+            assert_eq!(gs.items[bought].stack_count(), 1);
+            assert_eq!(gs.characters[cn].gold, 10_000 - 400);
+
+            let sold = add_stack(gs, 3, cn, 3);
+            gs.items[sold].value = 100;
+            gs.items[sold].flags |= ItemFlags::IF_MISC.bits();
+            gs.characters[cn].citem = sold as u32;
+            gs.do_shop_char(cn, co, 0, 0);
+            assert_eq!(gs.characters[cn].citem, 0);
+            assert_eq!(gs.characters[cn].gold, 10_000 - 400 + 3 * 25);
         });
     }
 }
