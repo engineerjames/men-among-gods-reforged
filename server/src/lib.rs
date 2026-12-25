@@ -2,16 +2,16 @@
 //!
 //! The `server` crate is primarily a binary (the game server), but this
 //! `lib.rs` exposes a small set of modules so that the `server-utils` crate
-//! (template viewer, map viewer) can reuse KeyDB connectivity and the
+//! (template viewer, map viewer) can reuse Valkey connectivity and the
 //! points-calculation logic without duplicating code.
 
-/// KeyDB integration: connection helper, persistence layer, snapshot I/O,
+/// Valkey integration: connection helper, persistence layer, snapshot I/O,
 /// background saver, and pub/sub patch watchers.
 ///
-/// See [`keydb`] for the full submodule layout. Common entry points:
-/// [`keydb::connection::connect`], [`keydb::store::load_all`],
-/// [`keydb::snapshot::WorldSnapshot`].
-pub mod keydb;
+/// See [`valkey`] for the full submodule layout. Common entry points:
+/// [`valkey::connection::connect`], [`valkey::store::load_all`],
+/// [`valkey::snapshot::WorldSnapshot`].
+pub mod valkey;
 
 /// Pure functions for calculating character experience points.
 ///

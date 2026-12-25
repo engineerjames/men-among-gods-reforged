@@ -1,4 +1,4 @@
-//! Shared KeyDB key schema and payload for the server's public live status.
+//! Shared Valkey key schema and payload for the server's public live status.
 //!
 //! The game server publishes a compact [`LiveStatus`] snapshot to
 //! [`LIVE_STATUS_KEY`] every [`LIVE_STATUS_INTERVAL_TICKS`] ticks with a TTL
@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::constants::CharacterFlags;
 use crate::types::Global;
 
-/// KeyDB key holding the bincode-encoded [`LiveStatus`].
+/// Valkey key holding the bincode-encoded [`LiveStatus`].
 pub const LIVE_STATUS_KEY: &str = "game:live:status";
 
 /// Ticks between live status publications (~10 s at 36 TPS).
@@ -249,7 +249,7 @@ pub struct LiveStatus {
 }
 
 impl LiveStatus {
-    /// Serialize to bincode bytes for KeyDB storage.
+    /// Serialize to bincode bytes for Valkey storage.
     ///
     /// # Returns
     ///
@@ -258,7 +258,7 @@ impl LiveStatus {
         bincode::encode_to_vec(self, bincode::config::standard()).map_err(|e| e.to_string())
     }
 
-    /// Deserialize from bincode bytes read from KeyDB.
+    /// Deserialize from bincode bytes read from Valkey.
     ///
     /// # Arguments
     ///

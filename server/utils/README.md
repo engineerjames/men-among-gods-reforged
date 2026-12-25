@@ -10,10 +10,10 @@ A graphical tool built with egui for viewing and editing item templates, charact
 
 The viewer now supports two world-data sources:
 
-- Live KeyDB at `127.0.0.1:5556`: read-only view of the latest persisted server state.
+- Live Valkey at `127.0.0.1:5556`: read-only view of the latest persisted server state.
 - `.wsnap` snapshot files: editable offline backups with `Save Snapshot As...`.
 
-Live KeyDB mode intentionally does not write back while the server is running. The game server owns the authoritative in-memory state and periodically persists to KeyDB, so external live edits would be overwritten.
+Live Valkey mode intentionally does not write back while the server is running. The game server owns the authoritative in-memory state and periodically persists to Valkey, so external live edits would be overwritten.
 
 **Usage:**
 ```bash
@@ -25,7 +25,7 @@ cargo run --package server-utils --bin template_viewer -- --snapshot path/to/bac
 ```
 
 **Features:**
-- Open and browse live persisted data from KeyDB in read-only mode
+- Open and browse live persisted data from Valkey in read-only mode
 - Open and edit `.wsnap` backup files
 - Save edited backups with `Save Snapshot As...`
 - View detailed information about each template including:
@@ -39,7 +39,7 @@ cargo run --package server-utils --bin template_viewer -- --snapshot path/to/bac
 **How to Use:**
 1. Start the local Docker stack if you want live data: `docker compose up -d --build`
 2. Run the application on the host
-3. Use `File --> Data Source` to switch between live KeyDB and snapshot mode
+3. Use `File --> Data Source` to switch between live Valkey and snapshot mode
 4. In snapshot mode, edit data and use `File --> Save Snapshot As...`
 
 **Running from the project root:**
@@ -61,12 +61,12 @@ For production rollout and rollback procedure, see
 
 Like the template viewer, it supports two world-data sources:
 
-- Live KeyDB at `127.0.0.1:5556`: read-only view of the latest persisted world state.
+- Live Valkey at `127.0.0.1:5556`: read-only view of the latest persisted world state.
 - `.wsnap` snapshot files: editable offline backups with `Save Snapshot As...`.
 
 **Usage:**
 ```bash
-# Default: connect to live KeyDB in read-only mode
+# Default: connect to live Valkey in read-only mode
 cargo run --package server-utils --bin map_viewer
 
 # Open an editable world snapshot backup
@@ -89,7 +89,7 @@ An admin API client for operator workflows. By default it opens a guided
 interactive menu organized into world effects, badword management, template
 management, globals, and quit. Scriptable command mode is explicit: pass
 `--auto` before the subcommand. The tool talks to the API and never connects
-directly to KeyDB.
+directly to Valkey.
 
 **Usage:**
 ```bash
@@ -197,14 +197,14 @@ a new file instead of overwriting `--snapshot`.
 
 ### Template Sync
 
-Pushes item/character templates from a `.wsnap` file into live KeyDB. It
+Pushes item/character templates from a `.wsnap` file into live Valkey. It
 prints which templates (and fields) differ, writes only the changed slots,
 bumps the template version counters, and asks the running server to
 hot-reload them. Only `game:titem:*` / `game:tchar:*` keys are touched.
 
 **Usage:**
 ```bash
-# Preview differences against KeyDB without writing
+# Preview differences against Valkey without writing
 cargo run --package server-utils --bin template-sync -- --dry-run
 
 # Sync both kinds from the default server/assets/world_seed.wsnap
@@ -218,7 +218,7 @@ cargo run --package server-utils --bin template-sync -- --file my_templates.wsna
 - `--file <path>` (source snapshot, default `server/assets/world_seed.wsnap`)
 - `--items` / `--chars` (limit to one template kind; default is both)
 - `--dry-run` (report differences only)
-- `--no-reload` (write to KeyDB without asking the server to reload)
+- `--no-reload` (write to Valkey without asking the server to reload)
 
 A typical template change is `template-search ... --write` to edit the
 snapshot, then `template-sync --dry-run` to review and `template-sync` to apply.
@@ -234,10 +234,10 @@ cargo run --package server-utils --bin template_viewer
 cargo run --package server-utils --bin mag-admin -- --auto badwords list
 ```
 
-The viewers use the same KeyDB URL resolution as the server crate:
+The viewers use the same Valkey URL resolution as the server crate:
 
-- `MAG_KEYDB_URL` if set
-- otherwise `KEYDB_PASSWORD` from the repo `.env`
+- `MAG_VALKEY_URL` if set
+- otherwise `VALKEY_PASSWORD` from the repo `.env`
 - otherwise unauthenticated `redis://127.0.0.1:5556/`
 
 That means a normal repo-local `.env` file is enough for host-native viewer runs.

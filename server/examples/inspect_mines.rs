@@ -4,7 +4,7 @@
 //! Usage: `cargo run -p server --example inspect_mines -- <path.wsnap>`
 //! (export live data first with `world-snapshot export --output <file>`).
 
-use server::keydb::snapshot::WorldSnapshot;
+use server::valkey::snapshot::WorldSnapshot;
 use std::collections::BTreeMap;
 
 fn main() {

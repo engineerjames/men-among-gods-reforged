@@ -2,8 +2,8 @@
 # perf_loadtest.sh — orchestrate an instrumented server performance run.
 #
 # What it does, end to end:
-#   1. Brings up the supporting stack (KeyDB + account API) via docker compose.
-#   2. Seeds the world snapshot into KeyDB if it is not seeded yet.
+#   1. Brings up the supporting stack (Valkey + account API) via docker compose.
+#   2. Seeds the world snapshot into Valkey if it is not seeded yet.
 #   3. Builds the game server with the `measure-time` feature on the
 #      `profiling` cargo profile (release-like codegen + full debug info).
 #   4. Starts that server natively on the host so profilers can attach.
@@ -25,7 +25,7 @@
 #   ./scripts/perf_loadtest.sh --analyze-only perf-runs/2026-09-28_10-00-00
 #
 # Requirements:
-#   - A populated `.env` at the repo root (KEYDB_PASSWORD, API_JWT_SECRET,
+#   - A populated `.env` at the repo root (VALKEY_PASSWORD, API_JWT_SECRET,
 #     MAG_GOD_PASSWORD at minimum).
 #   - docker + docker compose, cargo, python3.
 #   - macOS `sample` is optional; the run continues without it.
@@ -77,8 +77,8 @@ Options:
   --config PATH          Loadtest TOML config                 (default loadtest/loadtest.toml)
   --out-dir DIR          Root directory for run artifacts     (default perf-runs)
   --skip-build           Reuse an already-built server/loadtest binary
-  --skip-stack           Assume KeyDB + API are already up
-  --reset-world          Wipe the KeyDB volume and re-seed before running.
+  --skip-stack           Assume Valkey + API are already up
+  --reset-world          Wipe the Valkey volume and re-seed before running.
                          Use this when previous runs have left hundreds of
                          characters crowding the spawn point (the server then
                          logs "could not drop new character"). Bot accounts
@@ -148,10 +148,10 @@ set -a
 source .env
 set +a
 
-: "${KEYDB_PASSWORD:?KEYDB_PASSWORD must be set in .env}"
+: "${VALKEY_PASSWORD:?VALKEY_PASSWORD must be set in .env}"
 : "${MAG_GOD_PASSWORD:?MAG_GOD_PASSWORD must be set in .env}"
 
-export MAG_KEYDB_URL="${MAG_KEYDB_URL:-redis://:${KEYDB_PASSWORD}@127.0.0.1:5556/}"
+export MAG_VALKEY_URL="${MAG_VALKEY_URL:-redis://:${VALKEY_PASSWORD}@127.0.0.1:5556/}"
 
 # Each bot holds a persistent socket; raise the soft fd limit when we can.
 if [[ "$(ulimit -Sn)" -lt 4096 ]]; then
@@ -204,36 +204,36 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 # ---------------------------------------------------------------------------
-# 1. Supporting stack (KeyDB + account API)
+# 1. Supporting stack (Valkey + account API)
 # ---------------------------------------------------------------------------
 
 if [[ "${SKIP_STACK}" -eq 0 ]]; then
     command -v docker >/dev/null || die "docker not found on PATH (use --skip-stack to bypass)"
 
     if [[ "${RESET_WORLD}" -eq 1 ]]; then
-        # Game data and API account/character records live in the same KeyDB.
+        # Game data and API account/character records live in the same Valkey.
         # Re-importing only the world snapshot would leave the API pointing at
         # characters the game server no longer knows about, and every login
         # would fail, so reset both together.
-        log "Wiping KeyDB volume for a clean world (--reset-world)..."
+        log "Wiping Valkey volume for a clean world (--reset-world)..."
         docker compose down -v > "${RUN_DIR}/compose.log" 2>&1 \
             || { tail -30 "${RUN_DIR}/compose.log" >&2; die "docker compose down -v failed"; }
     fi
 
-    log "Starting KeyDB + account API (docker compose)..."
-    # Only keydb/api/certgen are started: the game server runs natively so we
+    log "Starting Valkey + account API (docker compose)..."
+    # Only valkey/api/certgen are started: the game server runs natively so we
     # can profile it, and seeding is done with a host-built world-snapshot.
-    docker compose up -d --wait keydb api >> "${RUN_DIR}/compose.log" 2>&1 \
-        || { tail -30 "${RUN_DIR}/compose.log" >&2; die "docker compose failed to start keydb/api"; }
+    docker compose up -d --wait valkey api >> "${RUN_DIR}/compose.log" 2>&1 \
+        || { tail -30 "${RUN_DIR}/compose.log" >&2; die "docker compose failed to start valkey/api"; }
 
     # Every bot shares one source IP, so a leftover per-IP request bucket from
     # an earlier aborted run would 429 the whole bootstrap. These keys are
     # ephemeral counters; dropping them is always safe.
-    docker compose exec -T keydb keydb-cli -p 5556 -a "${KEYDB_PASSWORD}" \
+    docker compose exec -T valkey valkey-cli -p 5556 -a "${VALKEY_PASSWORD}" \
         --no-auth-warning --scan --pattern 'rate:public:*' 2>/dev/null \
         | while read -r stale_key; do
-            [[ -n "${stale_key}" ]] && docker compose exec -T keydb keydb-cli -p 5556 \
-                -a "${KEYDB_PASSWORD}" --no-auth-warning del "${stale_key}" >/dev/null 2>&1
+            [[ -n "${stale_key}" ]] && docker compose exec -T valkey valkey-cli -p 5556 \
+                -a "${VALKEY_PASSWORD}" --no-auth-warning del "${stale_key}" >/dev/null 2>&1
         done
 fi
 
@@ -280,7 +280,7 @@ fi
 # 4. Seed the world
 # ---------------------------------------------------------------------------
 
-log "Seeding world snapshot into KeyDB (skipped if already seeded)..."
+log "Seeding world snapshot into Valkey (skipped if already seeded)..."
 "${SNAPSHOT_BIN}" import --skip-if-seeded --input server/assets/world_seed.wsnap \
     > "${RUN_DIR}/world-seed.log" 2>&1 \
     || { tail -20 "${RUN_DIR}/world-seed.log" >&2; die "world seeding failed"; }

@@ -1,4 +1,4 @@
-//! Shared KeyDB key schema and helpers for item and character templates.
+//! Shared Valkey key schema and helpers for item and character templates.
 //!
 //! This module is consumed by the running server (`server` crate), the API
 //! service (`api` crate), and viewer utilities (`server-utils` crate) so that
@@ -16,22 +16,22 @@ use crate::types::{Character, Item};
 //  Key prefixes
 // ---------------------------------------------------------------------------
 
-/// KeyDB key prefix for item templates: `game:titem:{idx}`.
+/// Valkey key prefix for item templates: `game:titem:{idx}`.
 pub const ITEM_TEMPLATE_KEY_PREFIX: &str = "game:titem:";
 
-/// KeyDB key prefix for character templates: `game:tchar:{idx}`.
+/// Valkey key prefix for character templates: `game:tchar:{idx}`.
 pub const CHARACTER_TEMPLATE_KEY_PREFIX: &str = "game:tchar:";
 
-/// KeyDB key holding the schema version integer.
+/// Valkey key holding the schema version integer.
 pub const META_VERSION_KEY: &str = "game:meta:version";
 
-/// KeyDB counter incremented after any item-template write.
+/// Valkey counter incremented after any item-template write.
 pub const ITEM_TEMPLATE_VERSION_KEY: &str = "game:meta:templates:item_version";
 
-/// KeyDB counter incremented after any character-template write.
+/// Valkey counter incremented after any character-template write.
 pub const CHARACTER_TEMPLATE_VERSION_KEY: &str = "game:meta:templates:character_version";
 
-/// KeyDB key the API writes a JSON reload payload into.
+/// Valkey key the API writes a JSON reload payload into.
 ///
 /// Carries `{ kinds, requested_at, request_id }`. The server's reload watcher
 /// polls this key, drains it, and writes a status entry under
@@ -126,7 +126,7 @@ impl TemplateKind {
     ///
     /// # Returns
     ///
-    /// * The KeyDB key prefix string (with trailing colon).
+    /// * The Valkey key prefix string (with trailing colon).
     pub fn key_prefix(self) -> &'static str {
         match self {
             Self::Item => ITEM_TEMPLATE_KEY_PREFIX,
@@ -138,7 +138,7 @@ impl TemplateKind {
     ///
     /// # Returns
     ///
-    /// * The KeyDB key name as a `&'static str`.
+    /// * The Valkey key name as a `&'static str`.
     pub fn version_key(self) -> &'static str {
         match self {
             Self::Item => ITEM_TEMPLATE_VERSION_KEY,
@@ -163,7 +163,7 @@ impl TemplateKind {
 //  Key helpers
 // ---------------------------------------------------------------------------
 
-/// Build the KeyDB key for an item-template slot.
+/// Build the Valkey key for an item-template slot.
 ///
 /// # Arguments
 ///
@@ -176,7 +176,7 @@ pub fn item_template_key(index: usize) -> String {
     format!("{}{}", ITEM_TEMPLATE_KEY_PREFIX, index)
 }
 
-/// Build the KeyDB key for a character-template slot.
+/// Build the Valkey key for a character-template slot.
 ///
 /// # Arguments
 ///
@@ -189,7 +189,7 @@ pub fn character_template_key(index: usize) -> String {
     format!("{}{}", CHARACTER_TEMPLATE_KEY_PREFIX, index)
 }
 
-/// Build the KeyDB key for a reload-status response.
+/// Build the Valkey key for a reload-status response.
 ///
 /// # Arguments
 ///
@@ -259,7 +259,7 @@ pub fn encode_character_template(character: &Character) -> Result<Vec<u8>, Templ
     Ok(character.to_bytes())
 }
 
-/// Decode an item template from raw KeyDB bytes.
+/// Decode an item template from raw Valkey bytes.
 ///
 /// # Arguments
 ///
@@ -273,7 +273,7 @@ pub fn decode_item_template(bytes: &[u8]) -> Result<Item, TemplateError> {
     Item::from_bytes(bytes).ok_or_else(|| TemplateError::Decode("invalid item bytes".to_owned()))
 }
 
-/// Decode a character template from raw KeyDB bytes.
+/// Decode a character template from raw Valkey bytes.
 ///
 /// # Arguments
 ///

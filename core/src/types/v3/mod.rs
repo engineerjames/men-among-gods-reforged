@@ -12,7 +12,7 @@
 //!
 //! # Migration pattern
 //!
-//! See the v2 -> v3 migration in `server::keydb::snapshot::WorldSnapshot::from_file`
+//! See the v2 -> v3 migration in `server::valkey::snapshot::WorldSnapshot::from_file`
 //! for the concrete pattern: detect the legacy schema version, decode into the
 //! frozen v3 structs, then convert via `From<v3::Foo> for crate::types::Foo`.
 

@@ -29,7 +29,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// Maximum number of `MGET` commands to pipeline in a single round-trip.
 const PIPELINE_BATCH_SIZE: usize = 4096;
 
-/// TTL applied to reload-request payloads written to KeyDB.
+/// TTL applied to reload-request payloads written to Valkey.
 const MAP_RELOAD_REQUEST_TTL_SECS: u64 = 30;
 
 // ---------------------------------------------------------------------------
@@ -59,7 +59,7 @@ pub(crate) async fn get_map_bulk(State(state): State<ApiState>) -> Response {
                 Ok(v) => v,
                 Err(e) => {
                     warn!("admin get_map_bulk pipeline failed: {}", e);
-                    return internal_error("keydb_error", "Failed to read map tiles");
+                    return internal_error("valkey_error", "Failed to read map tiles");
                 }
             };
 
@@ -83,7 +83,7 @@ pub(crate) async fn get_map_bulk(State(state): State<ApiState>) -> Response {
                         Json(ErrorResponse::new(
                             "not_seeded",
                             format!(
-                                "Missing map tile {}:{}; the world snapshot has not been seeded into KeyDB",
+                                "Missing map tile {}:{}; the world snapshot has not been seeded into Valkey",
                                 x, y
                             ),
                         )),
@@ -128,7 +128,7 @@ pub(crate) async fn get_map_tile(
         Ok(v) => v,
         Err(e) => {
             warn!("admin get_map_tile GET {} failed: {}", key, e);
-            return internal_error("keydb_error", "Failed to read tile");
+            return internal_error("valkey_error", "Failed to read tile");
         }
     };
 
@@ -204,7 +204,7 @@ pub(crate) async fn put_map_tile(
         Ok(v) => v,
         Err(e) => {
             warn!("admin put_map_tile RPUSH failed: {}", e);
-            return internal_error("keydb_error", "Failed to enqueue map patch");
+            return internal_error("valkey_error", "Failed to enqueue map patch");
         }
     };
 
@@ -212,7 +212,7 @@ pub(crate) async fn put_map_tile(
         Ok(v) => v,
         Err(e) => {
             warn!("admin put_map_tile INCR {} failed: {}", MAP_VERSION_KEY, e);
-            return internal_error("keydb_error", "Failed to bump version");
+            return internal_error("valkey_error", "Failed to bump version");
         }
     };
 
@@ -234,7 +234,7 @@ pub(crate) async fn get_map_version(State(state): State<ApiState>) -> Response {
         Ok(v) => v.unwrap_or(0),
         Err(e) => {
             warn!("admin get_map_version GET failed: {}", e);
-            return internal_error("keydb_error", "Failed to read version");
+            return internal_error("valkey_error", "Failed to read version");
         }
     };
     Json(MapVersionResponse { version }).into_response()
@@ -275,7 +275,7 @@ pub(crate) async fn request_map_reload(
         .await
     {
         warn!("admin request_map_reload SET failed: {}", e);
-        return internal_error("keydb_error", "Failed to enqueue reload request");
+        return internal_error("valkey_error", "Failed to enqueue reload request");
     }
 
     let _: Result<i64, _> = redis::cmd("PUBLISH")
@@ -316,7 +316,7 @@ pub(crate) async fn get_map_reload_status(
         Ok(v) => v,
         Err(e) => {
             warn!("admin get_map_reload_status GET {} failed: {}", key, e);
-            return internal_error("keydb_error", "Failed to read status");
+            return internal_error("valkey_error", "Failed to read status");
         }
     };
 

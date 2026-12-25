@@ -36,7 +36,7 @@ use serde::{Deserialize, Serialize};
 use crate::ApiState;
 use crate::admin::types::ErrorResponse;
 
-/// How long a scanned leaderboard snapshot is reused before re-reading KeyDB.
+/// How long a scanned leaderboard snapshot is reused before re-reading Valkey.
 pub const LEADERBOARD_CACHE_TTL: Duration = Duration::from_secs(60);
 
 /// Default number of leaderboard entries when `?limit=` is omitted.
@@ -48,7 +48,7 @@ pub const MAX_LEADERBOARD_LIMIT: usize = 100;
 /// A "veteran" must have logged in within this many seconds.
 pub const VETERAN_RECENT_LOGIN_SECS: u64 = 30 * 24 * 3600;
 
-/// Number of `GET`s pipelined per KeyDB round trip while scanning characters.
+/// Number of `GET`s pipelined per Valkey round trip while scanning characters.
 const PIPELINE_BATCH_SIZE: usize = 4096;
 
 /// Compact per-player fields needed by the leaderboards and stats.
@@ -280,13 +280,13 @@ pub struct LeaderboardSnapshot {
     pub generated_at: u64,
     /// When the scan completed, for TTL checks.
     pub scanned: Instant,
-    /// All player characters found in KeyDB.
+    /// All player characters found in Valkey.
     pub players: Arc<Vec<PlayerSummary>>,
 }
 
 /// Shared, lazily refreshed leaderboard cache.
 ///
-/// The mutex is held across the KeyDB scan on purpose: concurrent callers
+/// The mutex is held across the Valkey scan on purpose: concurrent callers
 /// wait for one refresh instead of each issuing their own 8k-key pipeline.
 pub type LeaderboardCache = Arc<tokio::sync::Mutex<Option<LeaderboardSnapshot>>>;
 
@@ -593,7 +593,7 @@ async fn load_live_status(state: &ApiState) -> Result<LiveStatus, Response> {
         warn!("world: GET {LIVE_STATUS_KEY} failed: {e}");
         error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
-            "keydb_error",
+            "valkey_error",
             "Failed to read live status",
         )
     })?;
@@ -614,7 +614,7 @@ async fn load_live_status(state: &ApiState) -> Result<LiveStatus, Response> {
     })
 }
 
-/// Return the cached leaderboard snapshot, rescanning KeyDB when stale.
+/// Return the cached leaderboard snapshot, rescanning Valkey when stale.
 async fn load_leaderboard(state: &ApiState) -> Result<LeaderboardSnapshot, Response> {
     let mut guard = state.leaderboard_cache.lock().await;
     if let Some(snapshot) = guard.as_ref()
@@ -627,7 +627,7 @@ async fn load_leaderboard(state: &ApiState) -> Result<LeaderboardSnapshot, Respo
         warn!("world: character scan failed: {e}");
         error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
-            "keydb_error",
+            "valkey_error",
             "Failed to read characters",
         )
     })?;

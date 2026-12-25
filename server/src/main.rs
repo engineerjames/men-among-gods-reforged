@@ -140,7 +140,7 @@ fn main() -> Result<(), String> {
 
     if gs.globals.is_dirty() {
         log::warn!("************************************************************");
-        log::warn!("KeyDB game state was not closed cleanly last time.");
+        log::warn!("Valkey game state was not closed cleanly last time.");
         log::warn!("Continuing startup; recent gameplay may be missing or partially persisted.");
         log::warn!("Consider exporting a recovery snapshot before making manual repairs.");
         log::warn!("************************************************************");

@@ -8,7 +8,7 @@
 #
 # Run (screens land in perf-runs/client-*/screens):
 #   ./scripts/perf_client.sh --script scripts/automation/journal_reference_pages.uiscript --no-sample
-# Add --skip-stack --skip-server if KeyDB/API and a game server are already up.
+# Add --skip-stack --skip-server if Valkey/API and a game server are already up.
 #
 # While the Journal is open the game scene exposes @game.journal_<category>,
 # @game.journal_<category>_<subcategory> (for the shown subcategory column),

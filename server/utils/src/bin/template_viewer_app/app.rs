@@ -16,7 +16,7 @@ mod widgets;
 use super::graphics::GraphicsZipCache;
 use eframe::egui;
 use egui::Vec2;
-use server::keydb::snapshot::WorldSnapshot;
+use server::valkey::snapshot::WorldSnapshot;
 use server_utils::{AdminClient, DataSource, load_world_snapshot, save_world_snapshot};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};

@@ -4,7 +4,7 @@ use mag_core::types::CharacterSummary;
 use mag_core::{constants, template_store};
 use redis::AsyncCommands;
 
-/// Builds the KeyDB claim key used to enforce username uniqueness and resolve usernames
+/// Builds the Valkey claim key used to enforce username uniqueness and resolve usernames
 /// to account IDs.
 ///
 /// # Arguments
@@ -16,7 +16,7 @@ fn username_claim_key(username_lc: &str) -> String {
     format!("account:username:{}", username_lc)
 }
 
-/// Builds the KeyDB claim key used to enforce email uniqueness.
+/// Builds the Valkey claim key used to enforce email uniqueness.
 ///
 /// # Arguments
 /// * `email_lc` - Lowercased email.
@@ -27,7 +27,7 @@ fn email_claim_key(email_lc: &str) -> String {
     format!("account:email:{}", email_lc)
 }
 
-/// Builds the KeyDB key for the per-account character ID set.
+/// Builds the Valkey key for the per-account character ID set.
 ///
 /// # Arguments
 /// * `account_id` - Owning account ID.
@@ -38,7 +38,7 @@ fn account_characters_set_key(account_id: u64) -> String {
     format!("account:{}:characters", account_id)
 }
 
-/// Builds the KeyDB key used to claim a character name globally.
+/// Builds the Valkey key used to claim a character name globally.
 ///
 /// # Arguments
 /// * `name_lc` - Lowercased character name.
@@ -54,14 +54,14 @@ const CHAR_INDEX_MIGRATION_KEY: &str = "migration:char_indexes:v1";
 
 type StagedCharacterNameMatch = (bool, u64, String, Option<u64>, Option<u32>);
 
-/// Parses a numeric ID from a KeyDB key suffix.
+/// Parses a numeric ID from a Valkey key suffix.
 ///
 /// This is used to distinguish real object keys like `account:{id}` from metadata keys
 /// like `account:next_id`.
 ///
 /// # Arguments
 /// * `prefix` - Required key prefix (e.g. `"account:"`).
-/// * `key` - Full KeyDB key name to parse.
+/// * `key` - Full Valkey key name to parse.
 ///
 /// # Returns
 /// * `Some(id)` when `key` starts with `prefix` and the remainder is all digits.
@@ -74,18 +74,18 @@ fn parse_numeric_id(prefix: &str, key: &str) -> Option<u64> {
     rest.parse::<u64>().ok()
 }
 
-/// Scans KeyDB for keys matching a glob-style pattern.
+/// Scans Valkey for keys matching a glob-style pattern.
 ///
 /// Uses `SCAN` to avoid blocking the server like `KEYS` would.
 ///
 /// # Arguments
-/// * `con` - Multiplexed KeyDB connection.
+/// * `con` - Multiplexed Valkey connection.
 /// * `pattern` - Glob-style match pattern (e.g. `character:*`).
 /// * `count` - SCAN count hint per iteration.
 ///
 /// # Returns
 /// * `Ok(Vec<String>)` of matching key names.
-/// * `Err(redis::RedisError)` on KeyDB failure.
+/// * `Err(redis::RedisError)` on Valkey failure.
 async fn scan_keys_matching(
     con: &mut redis::aio::ConnectionManager,
     pattern: &str,
@@ -118,14 +118,14 @@ async fn scan_keys_matching(
 /// This uses a single atomic command: `SET account:username:{username} {account_id} NX`.
 ///
 /// # Arguments
-/// * `con` - Multiplexed KeyDB connection.
+/// * `con` - Multiplexed Valkey connection.
 /// * `username_lc` - Lowercased username to claim.
 /// * `account_id` - Account ID to store as the claim value.
 ///
 /// # Returns
 /// * `Ok(true)` if the claim was created.
 /// * `Ok(false)` if the claim already existed.
-/// * `Err(redis::RedisError)` on KeyDB failure.
+/// * `Err(redis::RedisError)` on Valkey failure.
 pub(crate) async fn claim_username(
     con: &mut redis::aio::ConnectionManager,
     username_lc: &str,
@@ -146,14 +146,14 @@ pub(crate) async fn claim_username(
 /// This uses a single atomic command: `SET account:email:{email} {account_id} NX`.
 ///
 /// # Arguments
-/// * `con` - Multiplexed KeyDB connection.
+/// * `con` - Multiplexed Valkey connection.
 /// * `email_lc` - Lowercased email to claim.
 /// * `account_id` - Account ID to store as the claim value.
 ///
 /// # Returns
 /// * `Ok(true)` if the claim was created.
 /// * `Ok(false)` if the claim already existed.
-/// * `Err(redis::RedisError)` on KeyDB failure.
+/// * `Err(redis::RedisError)` on Valkey failure.
 pub(crate) async fn claim_email(
     con: &mut redis::aio::ConnectionManager,
     email_lc: &str,
@@ -174,14 +174,14 @@ pub(crate) async fn claim_email(
 /// This is used to safely clean up claim keys without deleting another account's claim.
 ///
 /// # Arguments
-/// * `con` - Multiplexed KeyDB connection.
+/// * `con` - Multiplexed Valkey connection.
 /// * `key` - Claim key to release (e.g. `account:username:{username}`).
 /// * `account_id` - Account ID expected to be stored at `key`.
 ///
 /// # Returns
 /// * `Ok(true)` if the key was deleted.
 /// * `Ok(false)` if the key did not match `account_id` or did not exist.
-/// * `Err(redis::RedisError)` on KeyDB failure.
+/// * `Err(redis::RedisError)` on Valkey failure.
 pub(crate) async fn release_claim_if_matches(
     con: &mut redis::aio::ConnectionManager,
     key: &str,
@@ -199,13 +199,13 @@ pub(crate) async fn release_claim_if_matches(
 /// Resolves an account ID by username using the username claim key.
 ///
 /// # Arguments
-/// * `con` - Multiplexed KeyDB connection.
+/// * `con` - Multiplexed Valkey connection.
 /// * `username_lc` - Lowercased username to resolve.
 ///
 /// # Returns
 /// * `Ok(Some(account_id))` if the username is claimed.
 /// * `Ok(None)` if the username is not found.
-/// * `Err(redis::RedisError)` on KeyDB failure.
+/// * `Err(redis::RedisError)` on Valkey failure.
 pub(crate) async fn get_account_id_by_username(
     con: &mut redis::aio::ConnectionManager,
     username_lc: &str,
@@ -214,13 +214,13 @@ pub(crate) async fn get_account_id_by_username(
     con.get(key).await
 }
 
-/// Inserts an account hash into KeyDB.
+/// Inserts an account hash into Valkey.
 ///
 /// This performs a single `HSET` with all fields. Uniqueness is expected to be enforced
 /// externally (by username/email claim keys).
 ///
 /// # Arguments
-/// * `con` - Multiplexed KeyDB connection.
+/// * `con` - Multiplexed Valkey connection.
 /// * `id` - Newly allocated account ID.
 /// * `email_lc` - Lowercased email to store.
 /// * `username_lc` - Lowercased username to store.
@@ -228,7 +228,7 @@ pub(crate) async fn get_account_id_by_username(
 ///
 /// # Returns
 /// * `Ok(())` on success.
-/// * `Err(redis::RedisError)` on KeyDB failure.
+/// * `Err(redis::RedisError)` on Valkey failure.
 pub(crate) async fn insert_account_hash(
     con: &mut redis::aio::ConnectionManager,
     id: u64,
@@ -260,13 +260,13 @@ pub(crate) async fn insert_account_hash(
 /// Retrieves the stored password credential for an account.
 ///
 /// # Arguments
-/// * `con` - Multiplexed KeyDB connection.
+/// * `con` - Multiplexed Valkey connection.
 /// * `account_id` - Account ID whose password field should be read.
 ///
 /// # Returns
 /// * `Ok(Some(password))` if present.
 /// * `Ok(None)` if missing.
-/// * `Err(redis::RedisError)` on KeyDB failure.
+/// * `Err(redis::RedisError)` on Valkey failure.
 pub(crate) async fn get_account_password_hash(
     con: &mut redis::aio::ConnectionManager,
     account_id: u64,
@@ -278,13 +278,13 @@ pub(crate) async fn get_account_password_hash(
 /// Retrieves the stored email for an account.
 ///
 /// # Arguments
-/// * `con` - Multiplexed KeyDB connection.
+/// * `con` - Multiplexed Valkey connection.
 /// * `account_id` - Account ID whose email field should be read.
 ///
 /// # Returns
 /// * `Ok(Some(email))` if present.
 /// * `Ok(None)` if missing.
-/// * `Err(redis::RedisError)` on KeyDB failure.
+/// * `Err(redis::RedisError)` on Valkey failure.
 pub(crate) async fn get_account_email(
     con: &mut redis::aio::ConnectionManager,
     account_id: u64,
@@ -296,13 +296,13 @@ pub(crate) async fn get_account_email(
 /// Updates the password field on an account hash.
 ///
 /// # Arguments
-/// * `con` - Multiplexed KeyDB connection.
+/// * `con` - Multiplexed Valkey connection.
 /// * `account_id` - Account ID whose password should be updated.
 /// * `new_password` - New password credential to store.
 ///
 /// # Returns
 /// * `Ok(())` on success.
-/// * `Err(redis::RedisError)` on KeyDB failure.
+/// * `Err(redis::RedisError)` on Valkey failure.
 pub(crate) async fn set_account_password(
     con: &mut redis::aio::ConnectionManager,
     account_id: u64,
@@ -323,7 +323,7 @@ pub(crate) async fn set_account_password(
 /// single `HSET`.
 ///
 /// # Arguments
-/// * `con` - Multiplexed KeyDB connection.
+/// * `con` - Multiplexed Valkey connection.
 /// * `account_id` - Owning account ID to store in `account_id`.
 /// * `name` - Character name.
 /// * `description` - Optional character description.
@@ -332,7 +332,7 @@ pub(crate) async fn set_account_password(
 ///
 /// # Returns
 /// * `Ok(character_id)` on success.
-/// * `Err(redis::RedisError)` on KeyDB failure.
+/// * `Err(redis::RedisError)` on Valkey failure.
 pub(crate) async fn insert_new_character(
     con: &mut redis::aio::ConnectionManager,
     account_id: u64,
@@ -379,13 +379,13 @@ pub(crate) async fn insert_new_character(
 /// Gets the owning account ID for a character.
 ///
 /// # Arguments
-/// * `con` - Multiplexed KeyDB connection.
+/// * `con` - Multiplexed Valkey connection.
 /// * `character_id` - Character ID whose `account_id` field should be read.
 ///
 /// # Returns
 /// * `Ok(Some(account_id))` if present.
 /// * `Ok(None)` if missing.
-/// * `Err(redis::RedisError)` on KeyDB failure.
+/// * `Err(redis::RedisError)` on Valkey failure.
 pub(crate) async fn get_character_account_id(
     con: &mut redis::aio::ConnectionManager,
     character_id: u64,
@@ -397,13 +397,13 @@ pub(crate) async fn get_character_account_id(
 /// Gets the sex and class metadata used to derive game-login race data.
 ///
 /// # Arguments
-/// * `con` - Multiplexed KeyDB connection.
+/// * `con` - Multiplexed Valkey connection.
 /// * `character_id` - Character ID whose login metadata should be read.
 ///
 /// # Returns
 /// * `Ok(Some((sex, class)))` if both fields exist and decode to known values.
 /// * `Ok(None)` if fields are missing or invalid.
-/// * `Err(redis::RedisError)` on KeyDB failure.
+/// * `Err(redis::RedisError)` on Valkey failure.
 pub(crate) async fn get_character_login_traits(
     con: &mut redis::aio::ConnectionManager,
     character_id: u64,
@@ -444,13 +444,13 @@ pub(crate) async fn get_character_name(
 /// Gets the stored description for an API character.
 ///
 /// # Arguments
-/// * `con` - Multiplexed KeyDB connection.
+/// * `con` - Multiplexed Valkey connection.
 /// * `character_id` - Character ID whose `description` field should be read.
 ///
 /// # Returns
 /// * `Ok(Some(description))` if present.
 /// * `Ok(None)` if missing.
-/// * `Err(redis::RedisError)` on KeyDB failure.
+/// * `Err(redis::RedisError)` on Valkey failure.
 pub(crate) async fn get_character_description(
     con: &mut redis::aio::ConnectionManager,
     character_id: u64,
@@ -462,13 +462,13 @@ pub(crate) async fn get_character_description(
 /// Gets the linked game-server character slot for an API character.
 ///
 /// # Arguments
-/// * `con` - Multiplexed KeyDB connection.
+/// * `con` - Multiplexed Valkey connection.
 /// * `character_id` - API character ID whose `server_id` field should be read.
 ///
 /// # Returns
 /// * `Ok(Some(server_id))` if present.
 /// * `Ok(None)` if missing.
-/// * `Err(redis::RedisError)` on KeyDB failure.
+/// * `Err(redis::RedisError)` on Valkey failure.
 pub(crate) async fn get_character_server_id(
     con: &mut redis::aio::ConnectionManager,
     character_id: u64,
@@ -480,11 +480,11 @@ pub(crate) async fn get_character_server_id(
 /// Loads banned character-name patterns from game data.
 ///
 /// # Arguments
-/// * `con` - Multiplexed KeyDB connection.
+/// * `con` - Multiplexed Valkey connection.
 ///
 /// # Returns
 /// * `Ok(Vec<String>)` containing banned name substrings.
-/// * `Err(redis::RedisError)` on KeyDB failure.
+/// * `Err(redis::RedisError)` on Valkey failure.
 pub(crate) async fn load_bad_names(
     con: &mut redis::aio::ConnectionManager,
 ) -> Result<Vec<String>, redis::RedisError> {
@@ -503,13 +503,13 @@ pub(crate) async fn load_bad_names(
 /// Checks whether a name collides with a character template name.
 ///
 /// # Arguments
-/// * `con` - Multiplexed KeyDB connection.
+/// * `con` - Multiplexed Valkey connection.
 /// * `name` - Normalized character name to compare.
 ///
 /// # Returns
 /// * `Ok(true)` if a template has the same name, ignoring ASCII case.
 /// * `Ok(false)` otherwise.
-/// * `Err(redis::RedisError)` on KeyDB failure.
+/// * `Err(redis::RedisError)` on Valkey failure.
 pub(crate) async fn character_template_name_exists(
     con: &mut redis::aio::ConnectionManager,
     name: &str,
@@ -546,13 +546,13 @@ pub(crate) async fn character_template_name_exists(
 /// Checks whether a linked game character has the `NoDesc` flag set.
 ///
 /// # Arguments
-/// * `con` - Multiplexed KeyDB connection.
+/// * `con` - Multiplexed Valkey connection.
 /// * `server_id` - Game-server character slot ID.
 ///
 /// # Returns
 /// * `Ok(true)` if the slot exists and has `NoDesc`.
 /// * `Ok(false)` if absent, undecodable, or not flagged.
-/// * `Err(redis::RedisError)` on KeyDB failure.
+/// * `Err(redis::RedisError)` on Valkey failure.
 pub(crate) async fn character_slot_has_no_desc(
     con: &mut redis::aio::ConnectionManager,
     server_id: u32,
@@ -575,14 +575,14 @@ pub(crate) async fn character_slot_has_no_desc(
 /// This issues a single `HSET` containing only the fields that are `Some`.
 ///
 /// # Arguments
-/// * `con` - Multiplexed KeyDB connection.
+/// * `con` - Multiplexed Valkey connection.
 /// * `character_id` - Character ID to update.
 /// * `name` - Optional name value.
 /// * `description` - Optional description value.
 ///
 /// # Returns
 /// * `Ok(())` on success.
-/// * `Err(redis::RedisError)` on KeyDB failure.
+/// * `Err(redis::RedisError)` on Valkey failure.
 pub(crate) async fn update_character(
     con: &mut redis::aio::ConnectionManager,
     character_id: u64,
@@ -647,15 +647,15 @@ pub(crate) async fn set_character_server_id(
         .await
 }
 
-/// Deletes a character hash from KeyDB.
+/// Deletes a character hash from Valkey.
 ///
 /// # Arguments
-/// * `con` - Multiplexed KeyDB connection.
+/// * `con` - Multiplexed Valkey connection.
 /// * `character_id` - Character ID to delete.
 ///
 /// # Returns
 /// * `Ok(())` on success.
-/// * `Err(redis::RedisError)` on KeyDB failure.
+/// * `Err(redis::RedisError)` on Valkey failure.
 pub(crate) async fn delete_character(
     con: &mut redis::aio::ConnectionManager,
     character_id: u64,
@@ -693,13 +693,13 @@ pub(crate) async fn delete_character(
 /// stops early once `max` matches are found.
 ///
 /// # Arguments
-/// * `con` - Multiplexed KeyDB connection.
+/// * `con` - Multiplexed Valkey connection.
 /// * `account_id` - Account ID to count characters for.
 /// * `max` - Early-stop threshold (returns once count >= max).
 ///
 /// # Returns
 /// * `Ok(count)` where `count` is in `0..=max`.
-/// * `Err(redis::RedisError)` on KeyDB failure.
+/// * `Err(redis::RedisError)` on Valkey failure.
 #[allow(dead_code)]
 pub(crate) async fn count_characters_for_account_scan_up_to(
     con: &mut redis::aio::ConnectionManager,
@@ -942,12 +942,12 @@ pub(crate) async fn search_characters_by_name_scan(
 /// keys, reads each hash, and filters by `account_id`.
 ///
 /// # Arguments
-/// * `con` - Multiplexed KeyDB connection.
+/// * `con` - Multiplexed Valkey connection.
 /// * `account_id` - Account ID to filter on.
 ///
 /// # Returns
 /// * `Ok(Vec<CharacterSummary>)` for all matching characters.
-/// * `Err(redis::RedisError)` on KeyDB failure.
+/// * `Err(redis::RedisError)` on Valkey failure.
 #[allow(dead_code)]
 pub(crate) async fn list_characters_for_account_scan(
     con: &mut redis::aio::ConnectionManager,
@@ -1053,13 +1053,13 @@ pub(crate) async fn list_characters_for_account_scan(
 /// Adds a character ID to the per-account character set.
 ///
 /// # Arguments
-/// * `con` - KeyDB connection.
+/// * `con` - Valkey connection.
 /// * `account_id` - Owning account ID.
 /// * `character_id` - Character ID to add.
 ///
 /// # Returns
 /// * `Ok(())` on success.
-/// * `Err(redis::RedisError)` on KeyDB failure.
+/// * `Err(redis::RedisError)` on Valkey failure.
 pub(crate) async fn add_character_to_account_set(
     con: &mut redis::aio::ConnectionManager,
     account_id: u64,
@@ -1072,13 +1072,13 @@ pub(crate) async fn add_character_to_account_set(
 /// Removes a character ID from the per-account character set.
 ///
 /// # Arguments
-/// * `con` - KeyDB connection.
+/// * `con` - Valkey connection.
 /// * `account_id` - Owning account ID.
 /// * `character_id` - Character ID to remove.
 ///
 /// # Returns
 /// * `Ok(())` on success.
-/// * `Err(redis::RedisError)` on KeyDB failure.
+/// * `Err(redis::RedisError)` on Valkey failure.
 pub(crate) async fn remove_character_from_account_set(
     con: &mut redis::aio::ConnectionManager,
     account_id: u64,
@@ -1091,12 +1091,12 @@ pub(crate) async fn remove_character_from_account_set(
 /// Lists the character IDs belonging to an account from the per-account set.
 ///
 /// # Arguments
-/// * `con` - KeyDB connection.
+/// * `con` - Valkey connection.
 /// * `account_id` - Owning account ID.
 ///
 /// # Returns
 /// * `Ok(Vec<u64>)` of character IDs (unordered).
-/// * `Err(redis::RedisError)` on KeyDB failure.
+/// * `Err(redis::RedisError)` on Valkey failure.
 pub(crate) async fn list_account_character_ids(
     con: &mut redis::aio::ConnectionManager,
     account_id: u64,
@@ -1108,12 +1108,12 @@ pub(crate) async fn list_account_character_ids(
 /// Counts characters belonging to an account using the per-account set.
 ///
 /// # Arguments
-/// * `con` - KeyDB connection.
+/// * `con` - Valkey connection.
 /// * `account_id` - Owning account ID.
 ///
 /// # Returns
 /// * `Ok(count)` from `SCARD`.
-/// * `Err(redis::RedisError)` on KeyDB failure.
+/// * `Err(redis::RedisError)` on Valkey failure.
 pub(crate) async fn count_characters_for_account(
     con: &mut redis::aio::ConnectionManager,
     account_id: u64,
@@ -1129,14 +1129,14 @@ pub(crate) async fn count_characters_for_account(
 /// creates with the same name cannot both succeed.
 ///
 /// # Arguments
-/// * `con` - KeyDB connection.
+/// * `con` - Valkey connection.
 /// * `name` - Normalized character name (case-insensitive claim).
 /// * `character_id` - Character ID claiming the name.
 ///
 /// # Returns
 /// * `Ok(true)` if the claim was created.
 /// * `Ok(false)` if the name is already claimed by another character.
-/// * `Err(redis::RedisError)` on KeyDB failure.
+/// * `Err(redis::RedisError)` on Valkey failure.
 pub(crate) async fn claim_character_name(
     con: &mut redis::aio::ConnectionManager,
     name: &str,
@@ -1155,14 +1155,14 @@ pub(crate) async fn claim_character_name(
 /// Releases a character-name claim only if it still points at `character_id`.
 ///
 /// # Arguments
-/// * `con` - KeyDB connection.
+/// * `con` - Valkey connection.
 /// * `name` - Name to release.
 /// * `character_id` - Expected claim owner.
 ///
 /// # Returns
 /// * `Ok(true)` if the claim was deleted.
 /// * `Ok(false)` if the claim pointed at a different character (or was absent).
-/// * `Err(redis::RedisError)` on KeyDB failure.
+/// * `Err(redis::RedisError)` on Valkey failure.
 pub(crate) async fn release_character_name_if_matches(
     con: &mut redis::aio::ConnectionManager,
     name: &str,
@@ -1181,13 +1181,13 @@ pub(crate) async fn release_character_name_if_matches(
 /// Resolves a character name to its ID via the global claim key.
 ///
 /// # Arguments
-/// * `con` - KeyDB connection.
+/// * `con` - Valkey connection.
 /// * `name` - Character name (case-insensitive lookup).
 ///
 /// # Returns
 /// * `Ok(Some(character_id))` if claimed.
 /// * `Ok(None)` if no claim exists.
-/// * `Err(redis::RedisError)` on KeyDB failure.
+/// * `Err(redis::RedisError)` on Valkey failure.
 pub(crate) async fn get_character_id_by_name(
     con: &mut redis::aio::ConnectionManager,
     name: &str,
@@ -1204,12 +1204,12 @@ pub(crate) async fn get_character_id_by_name(
 /// run on startup.
 ///
 /// # Arguments
-/// * `con` - KeyDB connection.
+/// * `con` - Valkey connection.
 /// * `account_id` - Owning account ID.
 ///
 /// # Returns
 /// * `Ok(Vec<CharacterSummary>)` for all matching characters.
-/// * `Err(redis::RedisError)` on KeyDB failure.
+/// * `Err(redis::RedisError)` on Valkey failure.
 pub(crate) async fn list_characters_for_account(
     con: &mut redis::aio::ConnectionManager,
     account_id: u64,
@@ -1279,11 +1279,11 @@ pub(crate) async fn list_characters_for_account(
 /// Idempotent. Skipped (no-op) once `migration:char_indexes:v1` is set.
 ///
 /// # Arguments
-/// * `con` - KeyDB connection.
+/// * `con` - Valkey connection.
 ///
 /// # Returns
 /// * `Ok(())` after either skipping or completing the migration.
-/// * `Err(redis::RedisError)` on KeyDB failure.
+/// * `Err(redis::RedisError)` on Valkey failure.
 pub(crate) async fn migrate_character_indexes_v1(
     con: &mut redis::aio::ConnectionManager,
 ) -> Result<(), redis::RedisError> {

@@ -30,7 +30,7 @@ const MIN_JWT_SECRET_LEN: usize = 32;
 /// `State` extractor.
 #[derive(Clone)]
 pub struct ApiState {
-    /// Multiplexed KeyDB connection (via `ConnectionManager` for transparent
+    /// Multiplexed Valkey connection (via `ConnectionManager` for transparent
     /// reconnect on transient failures).
     pub con: redis::aio::ConnectionManager,
     /// Optional email sender (None when SMTP is not configured).
@@ -91,8 +91,8 @@ fn resolve_perf_log_file() -> Option<String> {
     }
 }
 
-fn resolve_keydb_url() -> String {
-    env::var("MAG_KEYDB_URL").unwrap_or_else(|_| "redis://127.0.0.1:5556/".to_owned())
+fn resolve_valkey_url() -> String {
+    env::var("MAG_VALKEY_URL").unwrap_or_else(|_| "redis://127.0.0.1:5556/".to_owned())
 }
 
 fn resolve_api_bind_addr() -> String {
@@ -106,8 +106,8 @@ fn resolve_api_port() -> u16 {
         .unwrap_or(5554)
 }
 
-async fn connect_keydb_with_retry(
-    keydb_url: &str,
+async fn connect_valkey_with_retry(
+    valkey_url: &str,
 ) -> Result<redis::aio::ConnectionManager, Box<dyn std::error::Error>> {
     const MAX_RETRIES: u32 = 5;
     const RETRY_DELAY_SECS: u64 = 6;
@@ -115,13 +115,13 @@ async fn connect_keydb_with_retry(
     let mut last_error: Option<Box<dyn std::error::Error>> = None;
 
     for attempt in 0..=MAX_RETRIES {
-        let client = match redis::Client::open(keydb_url) {
+        let client = match redis::Client::open(valkey_url) {
             Ok(client) => client,
             Err(err) => {
                 last_error = Some(Box::new(err));
                 if attempt < MAX_RETRIES {
                     warn!(
-                        "Failed to create KeyDB client (attempt {}/{}), retrying in {}s",
+                        "Failed to create Valkey client (attempt {}/{}), retrying in {}s",
                         attempt + 1,
                         MAX_RETRIES + 1,
                         RETRY_DELAY_SECS
@@ -138,7 +138,7 @@ async fn connect_keydb_with_retry(
                 last_error = Some(Box::new(err));
                 if attempt < MAX_RETRIES {
                     warn!(
-                        "Failed to connect to KeyDB (attempt {}/{}), retrying in {}s",
+                        "Failed to connect to Valkey (attempt {}/{}), retrying in {}s",
                         attempt + 1,
                         MAX_RETRIES + 1,
                         RETRY_DELAY_SECS
@@ -149,7 +149,7 @@ async fn connect_keydb_with_retry(
         }
     }
 
-    Err(last_error.unwrap_or_else(|| Box::new(std::io::Error::other("Failed to connect to KeyDB"))))
+    Err(last_error.unwrap_or_else(|| Box::new(std::io::Error::other("Failed to connect to Valkey"))))
 }
 
 #[tokio::main]
@@ -192,9 +192,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let jwt_secret: Arc<Vec<u8>> = Arc::new(jwt_secret_trimmed.as_bytes().to_vec());
 
-    let keydb_url = resolve_keydb_url();
-    let con = connect_keydb_with_retry(&keydb_url).await?;
-    info!("Connected to KeyDB");
+    let valkey_url = resolve_valkey_url();
+    let con = connect_valkey_with_retry(&valkey_url).await?;
+    info!("Connected to Valkey");
 
     // One-shot idempotent backfill: per-account character SET + global
     // character-name claim keys. Runs before we bind the listener so the

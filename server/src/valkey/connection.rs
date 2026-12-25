@@ -10,7 +10,7 @@ use std::time::Duration;
 
 static LOAD_DOTENV_ONCE: Once = Once::new();
 
-const KEYDB_IO_TIMEOUT: Duration = Duration::from_secs(3);
+const VALKEY_IO_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Load project `.env` exactly once for local utility binaries.
 ///
@@ -24,7 +24,7 @@ fn load_dotenv_once() {
     });
 }
 
-/// Resolve the KeyDB connection URL from process environment.
+/// Resolve the Valkey connection URL from process environment.
 ///
 /// Unit tests intentionally skip `.env` loading so they can control the
 /// environment deterministically without host-specific leakage.
@@ -36,15 +36,15 @@ fn load_dotenv_once() {
 /// # Returns
 ///
 /// * The resolved connection URL string.
-fn keydb_url_with_dotenv(load_dotenv: bool) -> String {
+fn valkey_url_with_dotenv(load_dotenv: bool) -> String {
     if load_dotenv {
         load_dotenv_once();
     }
 
-    if let Ok(url) = env::var("MAG_KEYDB_URL") {
+    if let Ok(url) = env::var("MAG_VALKEY_URL") {
         return url;
     }
-    if let Ok(password) = env::var("KEYDB_PASSWORD") {
+    if let Ok(password) = env::var("VALKEY_PASSWORD") {
         // Percent-encode the password so special characters don't break the URL.
         let encoded: String = password
             .chars()
@@ -60,65 +60,65 @@ fn keydb_url_with_dotenv(load_dotenv: bool) -> String {
     "redis://127.0.0.1:5556/".to_owned()
 }
 
-/// Return the KeyDB connection URL.
+/// Return the Valkey connection URL.
 ///
 /// Resolution order:
 ///
-/// 1. `MAG_KEYDB_URL` — used verbatim when set (covers all deployment
+/// 1. `MAG_VALKEY_URL` — used verbatim when set (covers all deployment
 ///    environments where the full URL including credentials is provided).
-/// 2. `KEYDB_PASSWORD` — when only the password is available (e.g. a
+/// 2. `VALKEY_PASSWORD` — when only the password is available (e.g. a
 ///    developer sourcing the project `.env` file before running a local
-///    utility against the docker-compose KeyDB), the URL is constructed as
+///    utility against the docker-compose Valkey), the URL is constructed as
 ///    `redis://:<password>@127.0.0.1:5556/`.
 /// 3. Hard-coded `redis://127.0.0.1:5556/` — unauthenticated local fallback
-///    for development environments that run KeyDB without a password.
+///    for development environments that run Valkey without a password.
 ///
 /// # Returns
 ///
 /// * The connection URL string.
-pub fn keydb_url() -> String {
-    keydb_url_with_dotenv(!cfg!(test))
+pub fn valkey_url() -> String {
+    valkey_url_with_dotenv(!cfg!(test))
 }
 
-/// Open a synchronous Redis/KeyDB connection.
+/// Open a synchronous Redis/Valkey connection.
 ///
-/// Uses the URL returned by [`keydb_url`].
+/// Uses the URL returned by [`valkey_url`].
 ///
 /// # Returns
 ///
 /// * `Ok(Connection)` on success.
 /// * `Err` with a human-readable message on failure.
 pub fn connect() -> Result<redis::Connection, String> {
-    let url = keydb_url();
+    let url = valkey_url();
     let client = redis::Client::open(url.as_str())
-        .map_err(|err| format!("Failed to open KeyDB client: {err}"))?;
+        .map_err(|err| format!("Failed to open Valkey client: {err}"))?;
     let connection = client
         .get_connection()
-        .map_err(|err| format!("Failed to connect to KeyDB: {err}"))?;
+        .map_err(|err| format!("Failed to connect to Valkey: {err}"))?;
     connection
-        .set_read_timeout(Some(KEYDB_IO_TIMEOUT))
-        .map_err(|err| format!("Failed to set KeyDB read timeout: {err}"))?;
+        .set_read_timeout(Some(VALKEY_IO_TIMEOUT))
+        .map_err(|err| format!("Failed to set Valkey read timeout: {err}"))?;
     connection
-        .set_write_timeout(Some(KEYDB_IO_TIMEOUT))
-        .map_err(|err| format!("Failed to set KeyDB write timeout: {err}"))?;
+        .set_write_timeout(Some(VALKEY_IO_TIMEOUT))
+        .map_err(|err| format!("Failed to set Valkey write timeout: {err}"))?;
     Ok(connection)
 }
 
-/// Load the current game MOTD value from KeyDB.
+/// Load the current game MOTD value from Valkey.
 ///
 /// Reads the `game:motd` key and returns its UTF-8 string payload.
 ///
 /// # Returns
 ///
 /// * `Ok(String)` with the current MOTD when the key exists.
-/// * `Err(String)` when connecting to KeyDB or reading the key fails.
+/// * `Err(String)` when connecting to Valkey or reading the key fails.
 pub fn load_message_of_the_day() -> Result<String, String> {
     let mut con = connect()?;
     con.get("game:motd")
-        .map_err(|err| format!("Failed to load game MOTD from KeyDB: {err}"))
+        .map_err(|err| format!("Failed to load game MOTD from Valkey: {err}"))
 }
 
-/// Atomically consumes a one-time game login ticket from KeyDB.
+/// Atomically consumes a one-time game login ticket from Valkey.
 ///
 /// # Arguments
 ///
@@ -128,7 +128,7 @@ pub fn load_message_of_the_day() -> Result<String, String> {
 ///
 /// * `Ok(Some(metadata))` when the ticket exists and decodes successfully.
 /// * `Ok(None)` when `ticket` is zero or no ticket key exists.
-/// * `Err(String)` when KeyDB access or metadata decoding fails.
+/// * `Err(String)` when Valkey access or metadata decoding fails.
 pub fn consume_login_ticket(ticket: u64) -> Result<Option<GameLoginTicketMetadata>, String> {
     if ticket == 0 {
         return Ok(None);
@@ -158,7 +158,7 @@ pub fn consume_login_ticket(ticket: u64) -> Result<Option<GameLoginTicketMetadat
     Ok(Some(metadata))
 }
 
-/// Loads an account-service character summary from KeyDB.
+/// Loads an account-service character summary from Valkey.
 ///
 /// # Arguments
 ///
@@ -168,7 +168,7 @@ pub fn consume_login_ticket(ticket: u64) -> Result<Option<GameLoginTicketMetadat
 ///
 /// * `Ok(Some(CharacterSummary))` when the character hash exists.
 /// * `Ok(None)` when no character hash exists.
-/// * `Err(String)` when KeyDB access or hash parsing fails.
+/// * `Err(String)` when Valkey access or hash parsing fails.
 pub fn load_character(character_id: u64) -> Result<Option<CharacterSummary>, String> {
     let mut con = connect()?;
     let key = format!("character:{}", character_id);
@@ -176,7 +176,7 @@ pub fn load_character(character_id: u64) -> Result<Option<CharacterSummary>, Str
     let raw: redis::Value = redis::cmd("HGETALL")
         .arg(&key)
         .query(&mut con)
-        .map_err(|err| format!("Failed to load character from KeyDB: {err}"))?;
+        .map_err(|err| format!("Failed to load character from Valkey: {err}"))?;
 
     let character_map: HashMap<String, String> =
         redis::from_redis_value(raw).map_err(|_| "Failed to parse character hash".to_owned())?;
@@ -259,7 +259,7 @@ fn derive_character_selection_metadata(character: &Character) -> Option<(Class, 
 /// # Returns
 ///
 /// * `Ok(())` on success.
-/// * `Err(String)` when connecting to KeyDB or updating the hash fails.
+/// * `Err(String)` when connecting to Valkey or updating the hash fails.
 fn set_character_selection_metadata(
     character_id: u64,
     class: Class,
@@ -293,7 +293,7 @@ fn set_character_selection_metadata(
 /// # Returns
 ///
 /// * `Ok(())` on success.
-/// * `Err(String)` when the metadata cannot be derived or the KeyDB update fails.
+/// * `Err(String)` when the metadata cannot be derived or the Valkey update fails.
 pub fn sync_character_selection_metadata(
     character_id: u64,
     character: &Character,
@@ -305,7 +305,7 @@ pub fn sync_character_selection_metadata(
     set_character_selection_metadata(character_id, class, sex, selection_sprite_id, rank_index)
 }
 
-/// KeyDB key holding the API character id that owns gameplay slot `server_id`.
+/// Valkey key holding the API character id that owns gameplay slot `server_id`.
 ///
 /// This is the reverse of the `server_id` field on `character:{id}` and lets the
 /// server verify at login that a slot still belongs to the character the API
@@ -333,7 +333,7 @@ fn character_slot_owner_key(server_id: u32) -> String {
 /// # Returns
 ///
 /// * `Ok(())` on success.
-/// * `Err(String)` when connecting to KeyDB or updating the hash fails.
+/// * `Err(String)` when connecting to Valkey or updating the hash fails.
 pub fn set_character_server_id(character_id: u64, server_id: u32) -> Result<(), String> {
     let mut con = connect()?;
     let key = format!("character:{}", character_id);
@@ -356,7 +356,7 @@ pub fn set_character_server_id(character_id: u64, server_id: u32) -> Result<(), 
 ///
 /// * `Ok(Some(character_id))` when an owner link exists.
 /// * `Ok(None)` when the slot has no recorded owner (legacy character or NPC).
-/// * `Err(String)` when KeyDB access fails.
+/// * `Err(String)` when Valkey access fails.
 pub fn load_character_slot_owner(server_id: u32) -> Result<Option<u64>, String> {
     let mut con = connect()?;
     con.get(character_slot_owner_key(server_id))
@@ -378,7 +378,7 @@ pub fn load_character_slot_owner(server_id: u32) -> Result<Option<u64>, String> 
 /// # Returns
 ///
 /// * `Ok(())` on success (including when the record was already gone).
-/// * `Err(String)` when KeyDB access fails.
+/// * `Err(String)` when Valkey access fails.
 pub fn delete_api_character(character_id: u64) -> Result<(), String> {
     let mut con = connect()?;
     let key = format!("character:{}", character_id);
@@ -417,14 +417,14 @@ pub fn delete_api_character(character_id: u64) -> Result<(), String> {
 ///
 /// # Arguments
 ///
-/// * `con` - Open KeyDB connection.
+/// * `con` - Open Valkey connection.
 /// * `key` - Key to conditionally delete.
 /// * `expected` - Value the key must hold for the delete to proceed.
 ///
 /// # Returns
 ///
 /// * `Ok(())` whether or not the key was deleted.
-/// * `Err(String)` when KeyDB access fails.
+/// * `Err(String)` when Valkey access fails.
 fn delete_key_if_value_matches(
     con: &mut redis::Connection,
     key: &str,
@@ -454,7 +454,7 @@ fn delete_key_if_value_matches(
 ///
 /// * `Ok(Some(character_id))` when a linked API character was deleted.
 /// * `Ok(None)` when the slot had no API owner.
-/// * `Err(String)` when KeyDB access fails.
+/// * `Err(String)` when Valkey access fails.
 pub fn erase_character_slot(server_id: u32) -> Result<Option<u64>, String> {
     let Some(character_id) = load_character_slot_owner(server_id)? else {
         return Ok(None);
@@ -489,110 +489,110 @@ mod tests {
             .unwrap_or_else(|poison| poison.into_inner())
     }
 
-    /// Save and restore KeyDB-related environment variables around a test.
-    struct KeyDbEnvScope {
+    /// Save and restore Valkey-related environment variables around a test.
+    struct ValkeyEnvScope {
         _guard: std::sync::MutexGuard<'static, ()>,
-        mag_keydb_url: Option<OsString>,
-        keydb_password: Option<OsString>,
+        mag_valkey_url: Option<OsString>,
+        valkey_password: Option<OsString>,
     }
 
-    impl KeyDbEnvScope {
-        /// Capture the current KeyDB-related environment variables.
+    impl ValkeyEnvScope {
+        /// Capture the current Valkey-related environment variables.
         fn capture() -> Self {
             let guard = env_test_guard();
             Self {
                 _guard: guard,
-                mag_keydb_url: std::env::var_os("MAG_KEYDB_URL"),
-                keydb_password: std::env::var_os("KEYDB_PASSWORD"),
+                mag_valkey_url: std::env::var_os("MAG_VALKEY_URL"),
+                valkey_password: std::env::var_os("VALKEY_PASSWORD"),
             }
         }
 
-        /// Set `MAG_KEYDB_URL` for the current test scope.
+        /// Set `MAG_VALKEY_URL` for the current test scope.
         ///
         /// # Arguments
         ///
         /// * `value` - URL value to install.
-        fn set_mag_keydb_url(&self, value: &str) {
-            // SAFETY: `KeyDbEnvScope` holds the process-wide env mutex for its lifetime.
+        fn set_mag_valkey_url(&self, value: &str) {
+            // SAFETY: `ValkeyEnvScope` holds the process-wide env mutex for its lifetime.
             unsafe {
-                std::env::set_var("MAG_KEYDB_URL", value);
+                std::env::set_var("MAG_VALKEY_URL", value);
             }
         }
 
-        /// Remove `MAG_KEYDB_URL` for the current test scope.
-        fn remove_mag_keydb_url(&self) {
-            // SAFETY: `KeyDbEnvScope` holds the process-wide env mutex for its lifetime.
+        /// Remove `MAG_VALKEY_URL` for the current test scope.
+        fn remove_mag_valkey_url(&self) {
+            // SAFETY: `ValkeyEnvScope` holds the process-wide env mutex for its lifetime.
             unsafe {
-                std::env::remove_var("MAG_KEYDB_URL");
+                std::env::remove_var("MAG_VALKEY_URL");
             }
         }
 
-        /// Set `KEYDB_PASSWORD` for the current test scope.
+        /// Set `VALKEY_PASSWORD` for the current test scope.
         ///
         /// # Arguments
         ///
         /// * `value` - Password value to install.
-        fn set_keydb_password(&self, value: &str) {
-            // SAFETY: `KeyDbEnvScope` holds the process-wide env mutex for its lifetime.
+        fn set_valkey_password(&self, value: &str) {
+            // SAFETY: `ValkeyEnvScope` holds the process-wide env mutex for its lifetime.
             unsafe {
-                std::env::set_var("KEYDB_PASSWORD", value);
+                std::env::set_var("VALKEY_PASSWORD", value);
             }
         }
 
-        /// Remove `KEYDB_PASSWORD` for the current test scope.
-        fn remove_keydb_password(&self) {
-            // SAFETY: `KeyDbEnvScope` holds the process-wide env mutex for its lifetime.
+        /// Remove `VALKEY_PASSWORD` for the current test scope.
+        fn remove_valkey_password(&self) {
+            // SAFETY: `ValkeyEnvScope` holds the process-wide env mutex for its lifetime.
             unsafe {
-                std::env::remove_var("KEYDB_PASSWORD");
+                std::env::remove_var("VALKEY_PASSWORD");
             }
         }
     }
 
-    impl Drop for KeyDbEnvScope {
+    impl Drop for ValkeyEnvScope {
         fn drop(&mut self) {
-            // SAFETY: `KeyDbEnvScope` still holds the process-wide env mutex during drop.
+            // SAFETY: `ValkeyEnvScope` still holds the process-wide env mutex during drop.
             unsafe {
-                match &self.mag_keydb_url {
-                    Some(value) => std::env::set_var("MAG_KEYDB_URL", value),
-                    None => std::env::remove_var("MAG_KEYDB_URL"),
+                match &self.mag_valkey_url {
+                    Some(value) => std::env::set_var("MAG_VALKEY_URL", value),
+                    None => std::env::remove_var("MAG_VALKEY_URL"),
                 }
-                match &self.keydb_password {
-                    Some(value) => std::env::set_var("KEYDB_PASSWORD", value),
-                    None => std::env::remove_var("KEYDB_PASSWORD"),
+                match &self.valkey_password {
+                    Some(value) => std::env::set_var("VALKEY_PASSWORD", value),
+                    None => std::env::remove_var("VALKEY_PASSWORD"),
                 }
             }
         }
     }
 
-    /// `MAG_KEYDB_URL` takes precedence over everything else.
+    /// `MAG_VALKEY_URL` takes precedence over everything else.
     #[test]
-    fn mag_keydb_url_takes_precedence() {
-        let env_scope = KeyDbEnvScope::capture();
-        env_scope.set_mag_keydb_url("redis://custom-host:1234/");
-        env_scope.set_keydb_password("should-be-ignored");
-        let url = keydb_url();
+    fn mag_valkey_url_takes_precedence() {
+        let env_scope = ValkeyEnvScope::capture();
+        env_scope.set_mag_valkey_url("redis://custom-host:1234/");
+        env_scope.set_valkey_password("should-be-ignored");
+        let url = valkey_url();
         assert_eq!(url, "redis://custom-host:1234/");
     }
 
-    /// When only `KEYDB_PASSWORD` is set the URL is constructed with auth
+    /// When only `VALKEY_PASSWORD` is set the URL is constructed with auth
     /// against the default local address.
     #[test]
-    fn keydb_password_constructs_authenticated_url() {
-        let env_scope = KeyDbEnvScope::capture();
-        env_scope.remove_mag_keydb_url();
-        env_scope.set_keydb_password("s3cr3t");
-        let url = keydb_url();
+    fn valkey_password_constructs_authenticated_url() {
+        let env_scope = ValkeyEnvScope::capture();
+        env_scope.remove_mag_valkey_url();
+        env_scope.set_valkey_password("s3cr3t");
+        let url = valkey_url();
         assert_eq!(url, "redis://:s3cr3t@127.0.0.1:5556/");
     }
 
     /// Special characters in the password are percent-encoded so the URL
     /// remains valid.
     #[test]
-    fn keydb_password_special_chars_are_percent_encoded() {
-        let env_scope = KeyDbEnvScope::capture();
-        env_scope.remove_mag_keydb_url();
-        env_scope.set_keydb_password("p@ss:w/rd!");
-        let url = keydb_url();
+    fn valkey_password_special_chars_are_percent_encoded() {
+        let env_scope = ValkeyEnvScope::capture();
+        env_scope.remove_mag_valkey_url();
+        env_scope.set_valkey_password("p@ss:w/rd!");
+        let url = valkey_url();
         assert_eq!(url, "redis://:p%40ss%3Aw%2Frd%21@127.0.0.1:5556/");
     }
 
@@ -600,10 +600,10 @@ mod tests {
     /// returned.
     #[test]
     fn unauthenticated_fallback_when_no_env_vars() {
-        let env_scope = KeyDbEnvScope::capture();
-        env_scope.remove_mag_keydb_url();
-        env_scope.remove_keydb_password();
-        let url = keydb_url();
+        let env_scope = ValkeyEnvScope::capture();
+        env_scope.remove_mag_valkey_url();
+        env_scope.remove_valkey_password();
+        let url = valkey_url();
         assert_eq!(url, "redis://127.0.0.1:5556/");
     }
 

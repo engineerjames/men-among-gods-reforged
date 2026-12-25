@@ -2,10 +2,10 @@
 
 This project is an authentication service implemented in Rust. It provides functionalities for user authentication, including user registration and token generation.
 
-# KeyDB setup
-The authentication service relies on KeyDB (a high-performance fork of Redis) for storing user data and session information.
+# Valkey setup
+The authentication service relies on Valkey (a high-performance fork of Redis) for storing user data and session information.
 
-Recommended local/prod-like setup is Docker Compose with KeyDB auth enabled.
+Recommended local/prod-like setup is Docker Compose with Valkey auth enabled.
 
 ## Docker Compose quick start
 
@@ -21,7 +21,7 @@ cp .env.example .env
 
 ```bash
 API_JWT_SECRET=<long-random-secret>
-KEYDB_PASSWORD=<long-random-password>
+VALKEY_PASSWORD=<long-random-password>
 ```
 
 3. Start services:
@@ -43,12 +43,12 @@ TLS_EXTRA_SAN="IP:203.0.113.10" docker compose up -d --build
 This starts:
 - API on `localhost:5554`
 - Game server on `localhost:5555`
-- KeyDB with password auth on a private compose network
+- Valkey with password auth on a private compose network
 
 4. Check logs:
 
 ```bash
-docker compose logs -f api server keydb
+docker compose logs -f api server valkey
 ```
 
 5. Stop services:
@@ -57,7 +57,7 @@ docker compose logs -f api server keydb
 docker compose down
 ```
 
-To remove KeyDB persisted data as well:
+To remove Valkey persisted data as well:
 
 ```bash
 docker compose down -v
@@ -84,9 +84,9 @@ or
 python -c "import secrets; print(secrets.token_hex(32))"
 ```   
 
-# KeyDB data model (key/value layout)
+# Valkey data model (key/value layout)
 
-This service stores accounts and characters in KeyDB using a small set of predictable key patterns.
+This service stores accounts and characters in Valkey using a small set of predictable key patterns.
 
 ## Key patterns
 
@@ -319,18 +319,18 @@ The game server publishes a compact `LiveStatus` snapshot
 The authentication service is designed to be integrated with both the game server and client applications. Over time this is hoped to be a tighter integration.
 
 ## Deployment 
-The authentication service lives on the same host as the game server and the KeyDB/Redis instance. This is illustrated in the diagram below:
+The authentication service lives on the same host as the game server and the Valkey/Redis instance. This is illustrated in the diagram below:
 
 ```mermaid
 flowchart LR
     subgraph VM/Physical Host
         API[Authentication Service, port 5554]
         GameServer[Game Server, port 5555]
-        KeyDB[KeyDB/Redis, port 5556, localhost only]
+        Valkey[Valkey/Redis, port 5556, localhost only]
     end
 
-    API <--> KeyDB
-    GameServer <--> KeyDB
+    API <--> Valkey
+    GameServer <--> Valkey
 
     Client[Client Application] <--> API
     Client[Client Application] <--> GameServer
@@ -338,9 +338,9 @@ flowchart LR
 
 ### Container deployment notes
 
-- The compose stack uses `MAG_KEYDB_URL` for both API and game server.
-- KeyDB auth is enabled via `--requirepass` and injected from `KEYDB_PASSWORD`.
-- KeyDB is not published to host ports by default, reducing external exposure.
+- The compose stack uses `MAG_VALKEY_URL` for both API and game server.
+- Valkey auth is enabled via `--requirepass` and injected from `VALKEY_PASSWORD`.
+- Valkey is not published to host ports by default, reducing external exposure.
 - API bind/port are controlled by `API_BIND_ADDR` and `API_PORT`.
 
 ## Communication flow - Account Creation
@@ -370,7 +370,7 @@ The API must be configured with SMTP credentials to send e-mails. If `SMTP_HOST`
 | `SMTP_PASSWORD` | SMTP auth password | *(none)* |
 | `SMTP_FROM` | Sender address for reset e-mails | *(none)* |
 
-### KeyDB keys used
+### Valkey keys used
 
 - `password_reset:{account_id}` — hash with fields `code` and `username`, TTL 900s (15 min).
 - `password_reset_attempts:{ip}` — counter with TTL 900s, max 3 per window (per-IP rate limit).
@@ -382,7 +382,7 @@ sequenceDiagram
     autonumber
     participant C as Client
     participant API as Auth Service
-    participant DB as KeyDB
+    participant DB as Valkey
     participant E as SMTP Server
 
     C->>API: POST /accounts/reset-password/request { username, email }
@@ -410,9 +410,9 @@ sequenceDiagram
 ```
 
 ## Communication flow - Playing the game
-This is where the API and game server meet. Gameplay world state is persisted in KeyDB and loaded into memory by the game server at startup. Fresh environments are seeded ahead of time from a `.wsnap` world snapshot, so the server starts from KeyDB rather than a removed flat-file backend.
+This is where the API and game server meet. Gameplay world state is persisted in Valkey and loaded into memory by the game server at startup. Fresh environments are seeded ahead of time from a `.wsnap` world snapshot, so the server starts from Valkey rather than a removed flat-file backend.
 
-When an account creates a character, the API writes the character metadata to KeyDB immediately. The game server establishes the runtime link the first time the player logs in with a one-time ticket: it loads the character record, creates or reuses the in-game character slot as needed, and then stores the active `server_id` back on the character record so the authentication service can enforce ownership and provide the character list to the client. The server also writes the reverse link `game:char_owner:{server_id} = character_id`.
+When an account creates a character, the API writes the character metadata to Valkey immediately. The game server establishes the runtime link the first time the player logs in with a one-time ticket: it loads the character record, creates or reuses the in-game character slot as needed, and then stores the active `server_id` back on the character record so the authentication service can enforce ownership and provide the character list to the client. The server also writes the reverse link `game:char_owner:{server_id} = character_id`.
 After that link exists, the game server also keeps the API-side `class`, `sex`, and `selection_sprite_id` fields synchronized with the live gameplay character so promoted and transformed characters render correctly on the selection screen.
 
 In-game character slots are recycled: once the server erases a player (inactivity expiry, invalid data, `#ERASEPLAYER`), the slot index can be reused by an NPC spawn or another player's new character. To keep a dangling `server_id` from attaching a login to the wrong entity, the server deletes the API `character:{id}` record (and its account-set / name-claim indexes) when it erases a slot, and at login it only reuses a linked slot that is non-empty, flagged as a player, and whose `game:char_owner` entry (when present) matches the ticket's `character_id`. A link that fails those checks is treated as deleted: the login is denied and the API record is removed so the character disappears from the selection screen.
@@ -423,7 +423,7 @@ sequenceDiagram
     autonumber
     participant C as Client
     participant API as Auth Service (API)
-    participant DB as KeyDB/Redis
+    participant DB as Valkey/Redis
     participant GS as Game Server
 
     C->>API: POST /login { username, password }
@@ -462,7 +462,7 @@ sequenceDiagram
     autonumber
     participant C as Client
     participant API as Auth Service (API)
-    participant DB as KeyDB/Redis
+    participant DB as Valkey/Redis
     participant GS as Game Server
 
     C->>API: POST /login { username, password }
@@ -576,7 +576,7 @@ client and the server agree on the wire format.
 `GET /admin/world/globals` reads the persisted `game:global` bincode value and
 returns an operator-facing JSON snapshot of counters, load/network totals,
 hourly arrays, moon markers, and global flags. It is read-only and observes the
-latest state written to KeyDB by the server saver.
+latest state written to Valkey by the server saver.
 
 `POST /admin/world/actions` accepts a tagged JSON action body such as
 `{"action":"populate_missing"}`, `{"action":"rebuild_lights"}`,
@@ -601,7 +601,7 @@ before it fires.
 The API enqueues a bincode request in
 `game:admin:world_action_queue`; the server drains it on the tick thread,
 flushes pending background saves before mutation, persists successful actions
-to KeyDB, and writes a pollable status under
+to Valkey, and writes a pollable status under
 `game:admin:world_action_status:{request_id}`. Legacy live `load`/`save`
 actions are intentionally not exposed; full world import/export remains the
 offline `world-snapshot` workflow.
@@ -609,7 +609,7 @@ offline `world-snapshot` workflow.
 `POST /admin/templates/reload` accepts a JSON body
 `{"kinds":["items","characters"]}` and returns
 `{"request_id":"...","kinds":[...]}`.
-The API enqueues the request via a short-lived KeyDB key
+The API enqueues the request via a short-lived Valkey key
 (`game:templates:reload_request`, TTL 30s) and the server's reload watcher
 consumes it on the tick thread, swaps the relevant template slices on
 `GameState`, and writes
@@ -618,7 +618,7 @@ minutes) which the GET endpoint exposes.
 
 ### Badwords text data
 
-Badwords are stored in KeyDB as a bincode `Vec<String>` at `game:badwords`,
+Badwords are stored in Valkey as a bincode `Vec<String>` at `game:badwords`,
 but the admin API exposes JSON for operator tooling and shell scripts. Mutating
 endpoints accept `{"words":[...]}`. Entries are canonicalized by trimming,
 removing whitespace, lowercasing ASCII letters, rejecting control characters,
@@ -688,11 +688,11 @@ When this API is exposed outside a single host, these are the high-impact improv
 - **Validate algorithm & claims strictly**: explicitly require the expected signing algorithm and
     validate `exp` and other claims defensively.
 
-### KeyDB / Redis security
+### Valkey / Redis security
 
-- **Bind + firewall**: keep KeyDB bound to localhost only (or private network) and block public
+- **Bind + firewall**: keep Valkey bound to localhost only (or private network) and block public
     access at the OS/firewall level.
-- **Require authentication**: enable KeyDB auth (ACLs / password) even on private networks.
+- **Require authentication**: enable Valkey auth (ACLs / password) even on private networks.
 - **Least privilege**: if using ACLs, restrict the API/game server to only the commands and key
     patterns they need.
 - **Data retention**: consider TTLs for ephemeral keys (tickets already use TTL) and clarify what
@@ -717,4 +717,4 @@ When this API is exposed outside a single host, these are the high-impact improv
 
 ## Feature Improvements
 - Account management: password reset, email verification, account deletion.
-- When a character is deleted - we still need to remove or tombstone the character's gameplay state in KeyDB and reclaim any linked in-world state; until that flow exists, we can at least mark the character as deleted in the database and hide it from the character list.
+- When a character is deleted - we still need to remove or tombstone the character's gameplay state in Valkey and reclaim any linked in-world state; until that flow exists, we can at least mark the character as deleted in the database and hide it from the character list.

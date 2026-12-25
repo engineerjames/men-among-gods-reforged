@@ -1,15 +1,18 @@
-//! Background watcher that polls KeyDB for admin-issued item patches and
-//! applies them to the in-memory item table between ticks.
+//! Background watcher that polls Valkey for admin-issued character patches
+//! and applies them to the in-memory character table between ticks.
 //!
-//! The API writes each patch as a bincode [`ItemPatch`] entry pushed to
-//! [`core::item_store::ITEM_PATCH_QUEUE_KEY`] (via `RPUSH`). A `POST` to
-//! the reload endpoint flushes the queue by writing
-//! [`core::item_store::ITEM_PATCH_REQUEST_KEY`]. This watcher polls both
-//! keys and forwards [`ItemPatchEvent`]s to the tick thread, which merges
-//! only the static fields into `GameState.items`, preserving the dynamic
-//! fields (position, damage state, current age/damage, sprite override).
+//! The API writes each patch as a bincode [`CharacterPatch`] entry pushed
+//! to [`core::character_store::CHARACTER_PATCH_QUEUE_KEY`] (via `RPUSH`).
+//! A `POST` to the reload endpoint flushes the queue by writing
+//! [`core::character_store::CHARACTER_PATCH_REQUEST_KEY`]. This watcher
+//! polls both keys and forwards [`CharacterPatchEvent`]s to the tick
+//! thread, which merges only the static fields into `GameState.characters`,
+//! preserving the dynamic runtime fields (position, combat AI, current
+//! resources, inventory, networking).
 
-use core::item_store::{self, ITEM_PATCH_QUEUE_KEY, ITEM_PATCH_REQUEST_KEY, ItemPatch};
+use core::character_store::{
+    self, CHARACTER_PATCH_QUEUE_KEY, CHARACTER_PATCH_REQUEST_KEY, CharacterPatch,
+};
 use redis::Commands;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{
@@ -21,7 +24,7 @@ use std::time::Duration;
 
 /// Environment variable that disables the watcher entirely when set to
 /// `"true"`/`"1"` (case-insensitive).
-pub const DISABLE_ENV: &str = "MAG_ADMIN_ITEM_PATCH_DISABLED";
+pub const DISABLE_ENV: &str = "MAG_ADMIN_CHAR_PATCH_DISABLED";
 
 /// Polling interval for the patch queue and request key.
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
@@ -41,9 +44,9 @@ const STATUS_TTL_SECS: u64 = 300;
 /// Event emitted by the watcher to the tick loop.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(clippy::large_enum_variant)]
-pub enum ItemPatchEvent {
-    /// Apply a single patch to the in-memory item table.
-    Apply(ItemPatch),
+pub enum CharacterPatchEvent {
+    /// Apply a single patch to the in-memory character table.
+    Apply(CharacterPatch),
     /// A reload request was drained. After processing any `Apply` events
     /// that precede this marker in the queue, the tick loop must write the
     /// `applied` status entry for `request_id`.
@@ -54,13 +57,13 @@ pub enum ItemPatchEvent {
 }
 
 /// Handle for the watcher thread.
-pub struct ItemPatchWatcher {
-    rx: Receiver<ItemPatchEvent>,
+pub struct CharacterPatchWatcher {
+    rx: Receiver<CharacterPatchEvent>,
     shutdown: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
 }
 
-impl ItemPatchWatcher {
+impl CharacterPatchWatcher {
     /// Spawn the watcher thread.
     ///
     /// # Returns
@@ -73,7 +76,10 @@ impl ItemPatchWatcher {
             .map(|v| matches!(v.to_lowercase().as_str(), "1" | "true" | "yes"))
             .unwrap_or(false)
         {
-            log::info!("Item patch watcher disabled via {} env var", DISABLE_ENV);
+            log::info!(
+                "Character patch watcher disabled via {} env var",
+                DISABLE_ENV
+            );
             return None;
         }
 
@@ -82,11 +88,11 @@ impl ItemPatchWatcher {
         let shutdown_thread = Arc::clone(&shutdown);
 
         let handle = thread::Builder::new()
-            .name("item-patch-watcher".into())
+            .name("char-patch-watcher".into())
             .spawn(move || watcher_loop(tx, shutdown_thread))
             .ok()?;
 
-        log::info!("Item patch watcher started");
+        log::info!("Character patch watcher started");
         Some(Self {
             rx,
             shutdown,
@@ -100,7 +106,7 @@ impl ItemPatchWatcher {
     ///
     /// * `Some(event)` when an event is ready.
     /// * `None` when the queue is empty (or the watcher has shut down).
-    pub fn try_recv(&self) -> Option<ItemPatchEvent> {
+    pub fn try_recv(&self) -> Option<CharacterPatchEvent> {
         match self.rx.try_recv() {
             Ok(m) => Some(m),
             Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => None,
@@ -116,7 +122,7 @@ impl ItemPatchWatcher {
     }
 }
 
-impl Drop for ItemPatchWatcher {
+impl Drop for CharacterPatchWatcher {
     fn drop(&mut self) {
         if self.handle.is_some() {
             self.shutdown();
@@ -124,7 +130,7 @@ impl Drop for ItemPatchWatcher {
     }
 }
 
-fn watcher_loop(tx: Sender<ItemPatchEvent>, shutdown: Arc<AtomicBool>) {
+fn watcher_loop(tx: Sender<CharacterPatchEvent>, shutdown: Arc<AtomicBool>) {
     let mut con: Option<redis::Connection> = None;
 
     while !shutdown.load(Ordering::SeqCst) {
@@ -137,7 +143,7 @@ fn watcher_loop(tx: Sender<ItemPatchEvent>, shutdown: Arc<AtomicBool>) {
             match super::connection::connect() {
                 Ok(c) => con = Some(c),
                 Err(e) => {
-                    log::warn!("item patch watcher: keydb connect failed: {}", e);
+                    log::warn!("character patch watcher: valkey connect failed: {}", e);
                     continue;
                 }
             }
@@ -146,21 +152,21 @@ fn watcher_loop(tx: Sender<ItemPatchEvent>, shutdown: Arc<AtomicBool>) {
         let conn = con.as_mut().expect("connection just initialised");
 
         let reload_request_id = match redis::cmd("GETDEL")
-            .arg(ITEM_PATCH_REQUEST_KEY)
+            .arg(CHARACTER_PATCH_REQUEST_KEY)
             .query::<Option<String>>(conn)
         {
             Ok(v) => v.and_then(|raw| extract_string_field(&raw, "request_id")),
             Err(e) => {
-                log::warn!("item patch watcher: GETDEL failed: {}", e);
+                log::warn!("character patch watcher: GETDEL failed: {}", e);
                 con = None;
                 continue;
             }
         };
 
         if let Some(ref request_id) = reload_request_id {
-            let status_key = item_store::item_patch_status_key(request_id);
+            let status_key = character_store::character_patch_status_key(request_id);
             if let Err(e) = conn.set_ex::<_, _, ()>(&status_key, STATUS_PENDING, STATUS_TTL_SECS) {
-                log::warn!("item patch watcher: status SET failed: {}", e);
+                log::warn!("character patch watcher: status SET failed: {}", e);
             }
         }
 
@@ -170,7 +176,7 @@ fn watcher_loop(tx: Sender<ItemPatchEvent>, shutdown: Arc<AtomicBool>) {
             let batch = match drain_batch(conn) {
                 Ok(b) => b,
                 Err(e) => {
-                    log::warn!("item patch watcher: drain failed: {}", e);
+                    log::warn!("character patch watcher: drain failed: {}", e);
                     con = None;
                     break;
                 }
@@ -179,8 +185,8 @@ fn watcher_loop(tx: Sender<ItemPatchEvent>, shutdown: Arc<AtomicBool>) {
                 break;
             }
             for patch in batch {
-                if tx.send(ItemPatchEvent::Apply(patch)).is_err() {
-                    log::info!("item patch watcher: receiver dropped, exiting");
+                if tx.send(CharacterPatchEvent::Apply(patch)).is_err() {
+                    log::info!("character patch watcher: receiver dropped, exiting");
                     return;
                 }
             }
@@ -191,37 +197,37 @@ fn watcher_loop(tx: Sender<ItemPatchEvent>, shutdown: Arc<AtomicBool>) {
 
         if let Some(request_id) = reload_request_id
             && tx
-                .send(ItemPatchEvent::ReloadCompleted { request_id })
+                .send(CharacterPatchEvent::ReloadCompleted { request_id })
                 .is_err()
         {
-            log::info!("item patch watcher: receiver dropped, exiting");
+            log::info!("character patch watcher: receiver dropped, exiting");
             return;
         }
     }
 }
 
-/// Drain up to [`DRAIN_BATCH`] patches from the KeyDB queue in one round-trip.
+/// Drain up to [`DRAIN_BATCH`] patches from the Valkey queue in one round-trip.
 ///
 /// # Arguments
 ///
-/// * `conn` - Live KeyDB connection.
+/// * `conn` - Live Valkey connection.
 ///
 /// # Returns
 ///
 /// * `Ok(batch)` — possibly empty when the queue is drained.
-/// * `Err(message)` on KeyDB failure; caller forces reconnect.
-fn drain_batch(conn: &mut redis::Connection) -> Result<Vec<ItemPatch>, String> {
+/// * `Err(message)` on Valkey failure; caller forces reconnect.
+fn drain_batch(conn: &mut redis::Connection) -> Result<Vec<CharacterPatch>, String> {
     let raw: Vec<Vec<u8>> = redis::cmd("LPOP")
-        .arg(ITEM_PATCH_QUEUE_KEY)
+        .arg(CHARACTER_PATCH_QUEUE_KEY)
         .arg(DRAIN_BATCH)
         .query(conn)
-        .map_err(|e| format!("LPOP {}: {}", ITEM_PATCH_QUEUE_KEY, e))?;
+        .map_err(|e| format!("LPOP {}: {}", CHARACTER_PATCH_QUEUE_KEY, e))?;
 
     let mut out = Vec::with_capacity(raw.len());
     for bytes in raw {
-        match ItemPatch::from_bytes(&bytes) {
+        match CharacterPatch::from_bytes(&bytes) {
             Ok(p) => out.push(p),
-            Err(e) => log::warn!("item patch watcher: dropping undecodable patch: {}", e),
+            Err(e) => log::warn!("character patch watcher: dropping undecodable patch: {}", e),
         }
     }
     Ok(out)
@@ -231,7 +237,7 @@ fn drain_batch(conn: &mut redis::Connection) -> Result<Vec<ItemPatch>, String> {
 ///
 /// # Arguments
 ///
-/// * `raw`   - Payload string read from KeyDB.
+/// * `raw`   - Payload string read from Valkey.
 /// * `field` - Field name to search for.
 ///
 /// # Returns
@@ -255,15 +261,15 @@ fn extract_string_field(raw: &str, field: &str) -> Option<String> {
 ///
 /// # Arguments
 ///
-/// * `con`        - Open KeyDB connection.
+/// * `con`        - Open Valkey connection.
 /// * `request_id` - Identifier the API handed back to the caller.
 ///
 /// # Returns
 ///
 /// * `Ok(())` on success.
-/// * `Err(String)` on KeyDB failure.
+/// * `Err(String)` on Valkey failure.
 pub fn write_applied_status(con: &mut redis::Connection, request_id: &str) -> Result<(), String> {
-    let key = item_store::item_patch_status_key(request_id);
+    let key = character_store::character_patch_status_key(request_id);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())

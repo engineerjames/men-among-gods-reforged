@@ -1,9 +1,9 @@
-//! Per-IP rate limiting and login lockout backed by KeyDB.
+//! Per-IP rate limiting and login lockout backed by Valkey.
 //!
 //! Replaces the previous in-process `axum-governor` / `lazy-limit` setup with
-//! a shared KeyDB-backed implementation that:
+//! a shared Valkey-backed implementation that:
 //!
-//! * is correct under horizontal scale-out (counters live in KeyDB, not the
+//! * is correct under horizontal scale-out (counters live in Valkey, not the
 //!   process);
 //! * keys on the real client IP from `ConnectInfo<SocketAddr>` (already
 //!   populated upstream of all public routes by `real::RealIpLayer`);
@@ -54,18 +54,18 @@ const LOGIN_FAILURE_WINDOW_SECS: u64 = 900;
 /// Duration (seconds) of the lockout that fires once the threshold is hit.
 const LOGIN_LOCKOUT_SECS: u64 = 600;
 
-/// Returns the KeyDB key tracking total requests per IP for the current
+/// Returns the Valkey key tracking total requests per IP for the current
 /// 1-second bucket.
 fn public_rate_key(ip: IpAddr) -> String {
     format!("rate:public:{ip}")
 }
 
-/// Returns the KeyDB key tracking consecutive failed login attempts per IP.
+/// Returns the Valkey key tracking consecutive failed login attempts per IP.
 fn login_failure_key(ip: IpAddr) -> String {
     format!("login_attempts:{ip}")
 }
 
-/// Returns the KeyDB key marking an active login lockout per IP.
+/// Returns the Valkey key marking an active login lockout per IP.
 fn login_lockout_key(ip: IpAddr) -> String {
     format!("login_lockout:{ip}")
 }
@@ -81,14 +81,14 @@ fn rate_limited_response(retry_after_secs: u64) -> Response {
 
 /// Axum middleware enforcing a per-IP throughput cap on public routes.
 ///
-/// Fails open: if KeyDB is unreachable the request is allowed through. This
+/// Fails open: if Valkey is unreachable the request is allowed through. This
 /// matches the priority of keeping the public API available even when the
 /// counter backend is degraded; raw correctness of the limit is recovered as
-/// soon as KeyDB comes back.
+/// soon as Valkey comes back.
 ///
 /// # Arguments
 ///
-/// * `state` - Shared API state (provides the KeyDB connection).
+/// * `state` - Shared API state (provides the Valkey connection).
 /// * `connect_info` - Peer socket info (real IP is populated upstream).
 /// * `request` - Incoming HTTP request.
 /// * `next` - Downstream service.
@@ -144,7 +144,7 @@ pub(crate) enum LoginGateOutcome {
 ///
 /// # Arguments
 ///
-/// * `con` - KeyDB connection.
+/// * `con` - Valkey connection.
 /// * `ip` - Client IP.
 ///
 /// # Returns
@@ -157,7 +157,7 @@ pub(crate) async fn check_login_lockout(
 ) -> LoginGateOutcome {
     let key = login_lockout_key(ip);
 
-    // EXISTS + TTL pair. On any KeyDB error we fail open (treated as allow) so
+    // EXISTS + TTL pair. On any Valkey error we fail open (treated as allow) so
     // a degraded counter does not lock everyone out of the world.
     let exists: redis::RedisResult<bool> = con.exists(&key).await;
     match exists {
@@ -181,7 +181,7 @@ pub(crate) async fn check_login_lockout(
 ///
 /// # Arguments
 ///
-/// * `con` - KeyDB connection.
+/// * `con` - Valkey connection.
 /// * `ip` - Client IP that just submitted a bad credential.
 pub(crate) async fn record_login_failure(con: &mut redis::aio::ConnectionManager, ip: IpAddr) {
     let counter_key = login_failure_key(ip);
@@ -223,7 +223,7 @@ pub(crate) async fn record_login_failure(con: &mut redis::aio::ConnectionManager
 ///
 /// # Arguments
 ///
-/// * `con` - KeyDB connection.
+/// * `con` - Valkey connection.
 /// * `ip` - Client IP that just succeeded.
 pub(crate) async fn clear_login_failures(con: &mut redis::aio::ConnectionManager, ip: IpAddr) {
     let key = login_failure_key(ip);

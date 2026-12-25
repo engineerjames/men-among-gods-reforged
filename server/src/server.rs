@@ -21,11 +21,11 @@ use crate::tls::{self, GameStream};
 use crate::{driver, player, populate};
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
-use server::keydb::background_saver::{self, BackgroundSaver, SaveCompletion, SaveJob};
-use server::keydb::tick_worker::{
+use server::valkey::background_saver::{self, BackgroundSaver, SaveCompletion, SaveJob};
+use server::valkey::tick_worker::{
     ActionStatusRequest, AdminReloadRequest, AdminReloadResult, AdminStatusKind, BanWriteAction,
-    BanWriteResult, LoginFailure, LoginFailureKind, LoginRequest, LoginResolution, TickKeyDbEvent,
-    TickKeyDbWorker,
+    BanWriteResult, LoginFailure, LoginFailureKind, LoginRequest, LoginResolution, TickValkeyEvent,
+    TickValkeyWorker,
 };
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 
@@ -133,7 +133,7 @@ pub struct ServerPlayer {
     /// Active weather kind sent to this player (0 = none).
     ///
     /// Numeric value matches [`core::weather::WeatherKind`]; not persisted
-    /// to KeyDB — transient per-session state.
+    /// to Valkey — transient per-session state.
     pub weather_kind: u8,
     /// Active weather intensity (0..=255) currently sent to this player.
     pub weather_intensity: u8,
@@ -316,39 +316,39 @@ pub struct Server {
     /// Measurement interval in ticks for performance statistics.
     measurement_interval: u32,
 
-    /// Background saver handle (only present when using KeyDB backend).
+    /// Background saver handle (only present when using Valkey backend).
     background_saver: Option<BackgroundSaver>,
 
     /// Background watcher that surfaces admin-issued template reload
     /// requests to the tick loop.
-    template_reload_watcher: Option<server::keydb::template_reload::TemplateReloadWatcher>,
+    template_reload_watcher: Option<server::valkey::template_reload::TemplateReloadWatcher>,
 
     /// Background watcher that surfaces admin-issued text reload requests to
     /// the tick loop.
-    text_reload_watcher: Option<server::keydb::text_reload::TextReloadWatcher>,
+    text_reload_watcher: Option<server::valkey::text_reload::TextReloadWatcher>,
 
     /// Background watcher that surfaces admin-issued map-tile patches to
     /// the tick loop.
-    map_patch_watcher: Option<server::keydb::map_patch::MapPatchWatcher>,
+    map_patch_watcher: Option<server::valkey::map_patch::MapPatchWatcher>,
 
     /// Background watcher that surfaces admin-issued item patches to the
     /// tick loop.
-    item_patch_watcher: Option<server::keydb::item_patch::ItemPatchWatcher>,
+    item_patch_watcher: Option<server::valkey::item_patch::ItemPatchWatcher>,
 
     /// Background watcher that surfaces admin-issued character patches to
     /// the tick loop.
-    character_patch_watcher: Option<server::keydb::character_patch::CharacterPatchWatcher>,
+    character_patch_watcher: Option<server::valkey::character_patch::CharacterPatchWatcher>,
 
     /// Background watcher that surfaces admin-issued world actions to the
     /// tick loop.
-    world_action_watcher: Option<server::keydb::world_action::WorldActionWatcher>,
+    world_action_watcher: Option<server::valkey::world_action::WorldActionWatcher>,
 
     /// Background watcher that surfaces live ban enforcement actions to the
     /// tick loop.
-    ban_action_watcher: Option<server::keydb::ban_action::BanActionWatcher>,
+    ban_action_watcher: Option<server::valkey::ban_action::BanActionWatcher>,
 
     /// Counter that drives the rotating save schedule (increments each tick
-    /// when using KeyDB backend).
+    /// when using Valkey backend).
     save_tick_counter: u32,
 
     /// Ticks since the last public live-status publish.
@@ -360,11 +360,11 @@ pub struct Server {
     /// Ticks since the last capacity sample was taken.
     capacity_tick_counter: u32,
 
-    /// Background worker for KeyDB requests initiated by the tick loop.
-    tick_keydb_worker: Option<TickKeyDbWorker>,
+    /// Background worker for Valkey requests initiated by the tick loop.
+    tick_valkey_worker: Option<TickValkeyWorker>,
 
-    /// Monotonically increasing identifier for tick-loop KeyDB requests.
-    next_keydb_request_id: u64,
+    /// Monotonically increasing identifier for tick-loop Valkey requests.
+    next_valkey_request_id: u64,
 
     /// Completion channel for asynchronous world-action snapshots.
     world_action_save_tx: Option<Sender<SaveCompletion>>,
@@ -409,8 +409,8 @@ impl Server {
             live_status_tick_counter: 0,
             capacity_monitor: None,
             capacity_tick_counter: 0,
-            tick_keydb_worker: None,
-            next_keydb_request_id: 0,
+            tick_valkey_worker: None,
+            next_valkey_request_id: 0,
             world_action_save_tx: None,
             world_action_save_rx: None,
             pending_world_action_saves: HashMap::new(),
@@ -494,10 +494,10 @@ impl Server {
 
         // Start the worker before startup logout so metadata cleanup also stays
         // off the server thread.
-        log::info!("Starting tick-loop KeyDB worker thread...");
-        let tick_keydb_worker = TickKeyDbWorker::spawn();
-        gs.set_tick_keydb_client(tick_keydb_worker.client());
-        self.tick_keydb_worker = Some(tick_keydb_worker);
+        log::info!("Starting tick-loop Valkey worker thread...");
+        let tick_valkey_worker = TickValkeyWorker::spawn();
+        gs.set_tick_valkey_client(tick_valkey_worker.client());
+        self.tick_valkey_worker = Some(tick_valkey_worker);
 
         // Log out all active characters left over from the previous run. A clean
         // shutdown logs everyone out before its final save, so any player still
@@ -570,8 +570,8 @@ impl Server {
             }
         }
 
-        // Always spawn the background KeyDB saver.
-        log::info!("Starting background KeyDB saver thread...");
+        // Always spawn the background Valkey saver.
+        log::info!("Starting background Valkey saver thread...");
         self.background_saver = Some(background_saver::spawn());
 
         let (world_action_save_tx, world_action_save_rx) = mpsc::channel();
@@ -580,26 +580,26 @@ impl Server {
 
         // Spawn the admin template-reload watcher (no-op when disabled).
         self.template_reload_watcher =
-            server::keydb::template_reload::TemplateReloadWatcher::spawn();
+            server::valkey::template_reload::TemplateReloadWatcher::spawn();
 
         // Spawn the admin text-reload watcher (no-op when disabled).
-        self.text_reload_watcher = server::keydb::text_reload::TextReloadWatcher::spawn();
+        self.text_reload_watcher = server::valkey::text_reload::TextReloadWatcher::spawn();
 
         // Spawn the admin map-patch watcher (no-op when disabled).
-        self.map_patch_watcher = server::keydb::map_patch::MapPatchWatcher::spawn();
+        self.map_patch_watcher = server::valkey::map_patch::MapPatchWatcher::spawn();
 
         // Spawn the admin item-patch watcher (no-op when disabled).
-        self.item_patch_watcher = server::keydb::item_patch::ItemPatchWatcher::spawn();
+        self.item_patch_watcher = server::valkey::item_patch::ItemPatchWatcher::spawn();
 
         // Spawn the admin character-patch watcher (no-op when disabled).
         self.character_patch_watcher =
-            server::keydb::character_patch::CharacterPatchWatcher::spawn();
+            server::valkey::character_patch::CharacterPatchWatcher::spawn();
 
         // Spawn the admin world-action watcher (no-op when disabled).
-        self.world_action_watcher = server::keydb::world_action::WorldActionWatcher::spawn();
+        self.world_action_watcher = server::valkey::world_action::WorldActionWatcher::spawn();
 
         // Spawn the live ban-action watcher (no-op when disabled).
-        self.ban_action_watcher = server::keydb::ban_action::BanActionWatcher::spawn();
+        self.ban_action_watcher = server::valkey::ban_action::BanActionWatcher::spawn();
 
         self.capacity_monitor = crate::capacity_monitor::CapacityMonitor::spawn();
         // Sample on the first tick so startup fill levels are logged right away.
@@ -738,7 +738,7 @@ impl Server {
         core::measure!(gs.tick_element_switch_states(ticker));
         crate::dialogue::tick(gs);
 
-        // Background save scheduling (KeyDB only)
+        // Background save scheduling (Valkey only)
         core::measure!(self.maybe_enqueue_background_save(gs));
         self.maybe_publish_live_status(gs);
         self.maybe_sample_capacity(gs);
@@ -806,8 +806,8 @@ impl Server {
         });
 
         // Resolve worker results before advancing login state so a completed
-        // login can be applied during this tick without another KeyDB call.
-        self.drain_tick_keydb_events(gs);
+        // login can be applied during this tick without another Valkey call.
+        self.drain_tick_valkey_events(gs);
 
         // Do login stuff for players not in normal state
         core::measure!("player.tick_login_state", {
@@ -985,14 +985,14 @@ impl Server {
         core::measure!(self.global_tick(gs));
     }
 
-    /// Drain completed KeyDB worker events without waiting for the worker.
+    /// Drain completed Valkey worker events without waiting for the worker.
     ///
     /// Login results are accepted only when the player slot still represents
     /// the request's session. This prevents a late result from affecting a
     /// connection that reused the same slot.
-    fn drain_tick_keydb_events(&mut self, gs: &mut GameState) {
+    fn drain_tick_valkey_events(&mut self, gs: &mut GameState) {
         let mut events = Vec::new();
-        if let Some(worker) = self.tick_keydb_worker.as_ref() {
+        if let Some(worker) = self.tick_valkey_worker.as_ref() {
             while let Some(event) = worker.try_recv() {
                 events.push(event);
             }
@@ -1000,7 +1000,7 @@ impl Server {
 
         for event in events {
             match event {
-                TickKeyDbEvent::LoginResolved { request, result } => {
+                TickValkeyEvent::LoginResolved { request, result } => {
                     let Some(player) = gs.players.get_mut(request.player_id) else {
                         log::warn!(
                             "Discarding login result {} for invalid player slot {}",
@@ -1030,15 +1030,15 @@ impl Server {
                         Err(failure) => player.login_failure = Some(failure),
                     }
                 }
-                TickKeyDbEvent::WriteCompleted { operation, result } => {
+                TickValkeyEvent::WriteCompleted { operation, result } => {
                     if let Err(error) = result {
-                        log::warn!("Asynchronous KeyDB {} failed: {}", operation, error);
+                        log::warn!("Asynchronous Valkey {} failed: {}", operation, error);
                     }
                 }
-                TickKeyDbEvent::BanWriteCompleted { request, result } => {
+                TickValkeyEvent::BanWriteCompleted { request, result } => {
                     self.apply_ban_write_result(gs, request, result);
                 }
-                TickKeyDbEvent::AdminCompleted {
+                TickValkeyEvent::AdminCompleted {
                     operation,
                     request_id,
                     result,
@@ -1046,7 +1046,7 @@ impl Server {
                     if operation == "admin status" {
                         if let Err(error) = result {
                             log::warn!(
-                                "KeyDB admin status write for {} failed: {}",
+                                "Valkey admin status write for {} failed: {}",
                                 request_id,
                                 error
                             );
@@ -1094,10 +1094,10 @@ impl Server {
                         }
                     }
                 }
-                TickKeyDbEvent::ActionStatusCompleted { request_id, result } => {
+                TickValkeyEvent::ActionStatusCompleted { request_id, result } => {
                     if let Err(error) = result {
                         log::warn!(
-                            "KeyDB admin action status write for {} failed: {}",
+                            "Valkey admin action status write for {} failed: {}",
                             request_id,
                             error
                         );
@@ -1108,8 +1108,8 @@ impl Server {
     }
 
     fn queue_admin_status(&self, kind: AdminStatusKind, request_id: String) {
-        let Some(worker) = self.tick_keydb_worker.as_ref() else {
-            log::warn!("Cannot queue admin status {request_id}: KeyDB worker unavailable");
+        let Some(worker) = self.tick_valkey_worker.as_ref() else {
+            log::warn!("Cannot queue admin status {request_id}: Valkey worker unavailable");
             return;
         };
         if worker
@@ -1123,7 +1123,7 @@ impl Server {
     fn apply_ban_write_result(
         &mut self,
         gs: &mut GameState,
-        request: server::keydb::tick_worker::BanWriteRequest,
+        request: server::valkey::tick_worker::BanWriteRequest,
         result: Result<BanWriteResult, String>,
     ) {
         let issuer = request.issuer_character;
@@ -1180,7 +1180,7 @@ impl Server {
         }
     }
 
-    /// Submit one pending login to the KeyDB worker or expire it locally.
+    /// Submit one pending login to the Valkey worker or expire it locally.
     fn process_pending_login(&mut self, gs: &mut GameState, player_id: usize) {
         let ticker = gs.globals.ticker as u32;
         let player = &mut gs.players[player_id];
@@ -1201,10 +1201,10 @@ impl Server {
             return;
         }
 
-        let Some(worker) = self.tick_keydb_worker.as_ref() else {
+        let Some(worker) = self.tick_valkey_worker.as_ref() else {
             player.login_failure = Some(LoginFailure {
-                kind: LoginFailureKind::KeyDb,
-                message: "tick-loop KeyDB worker is unavailable".to_owned(),
+                kind: LoginFailureKind::Valkey,
+                message: "tick-loop Valkey worker is unavailable".to_owned(),
             });
             return;
         };
@@ -1217,9 +1217,9 @@ impl Server {
             return;
         }
 
-        self.next_keydb_request_id = self.next_keydb_request_id.wrapping_add(1);
+        self.next_valkey_request_id = self.next_valkey_request_id.wrapping_add(1);
         let request = LoginRequest {
-            request_id: self.next_keydb_request_id,
+            request_id: self.next_valkey_request_id,
             player_id,
             session_generation: player.login_session_generation,
             ticket: player.login_ticket,
@@ -1232,15 +1232,15 @@ impl Server {
             player.login_request_id = None;
             player.login_deadline_tick = 0;
             player.login_failure = Some(LoginFailure {
-                kind: LoginFailureKind::KeyDb,
+                kind: LoginFailureKind::Valkey,
                 message: format!("failed to queue login request {}", request.request_id),
             });
         }
     }
 
-    /// Queue post-login API metadata writes without waiting for KeyDB.
+    /// Queue post-login API metadata writes without waiting for Valkey.
     fn queue_login_persistence(&self, gs: &mut GameState) {
-        let Some(worker) = self.tick_keydb_worker.as_ref() else {
+        let Some(worker) = self.tick_valkey_worker.as_ref() else {
             return;
         };
 
@@ -1676,7 +1676,7 @@ impl Server {
     }
 
     // -----------------------------------------------------------------------
-    //  Background saver scheduling (KeyDB backend only)
+    //  Background saver scheduling (Valkey backend only)
     // -----------------------------------------------------------------------
 
     /// Check whether it is time to enqueue a background save job, and if so,
@@ -1782,7 +1782,7 @@ impl Server {
     /// Enqueue every save cycle's data in one batch.
     ///
     /// Intended for clean shutdown: guarantees that all in-memory
-    /// state (characters, items, effects, globals, map) reaches KeyDB
+    /// state (characters, items, effects, globals, map) reaches Valkey
     /// regardless of where the rotating periodic saver was in its cycle.
     /// Without this, data types touched late in a rotation can be lost
     /// when the process exits before the next rotation reaches them
@@ -1807,7 +1807,7 @@ impl Server {
 
     /// Drain pending admin reload requests and apply them to `gs`.
     ///
-    /// Each drained request causes the watcher's KeyDB connection to be
+    /// Each drained request causes the watcher's Valkey connection to be
     /// reopened here on the tick thread (the watcher only signals; the swap
     /// runs synchronously on the tick thread to keep `GameState` access
     /// single-threaded). After applying, an `applied:{ts}` status entry is
@@ -1821,9 +1821,9 @@ impl Server {
             return;
         };
         while let Some(req) = watcher.try_recv() {
-            let Some(worker) = self.tick_keydb_worker.as_ref() else {
+            let Some(worker) = self.tick_valkey_worker.as_ref() else {
                 log::warn!(
-                    "Dropping template reload {}: KeyDB worker unavailable",
+                    "Dropping template reload {}: Valkey worker unavailable",
                     req.request_id
                 );
                 continue;
@@ -1839,7 +1839,7 @@ impl Server {
 
     /// Drain pending admin text reload requests and apply them to `gs`.
     ///
-    /// Each drained request reloads externally managed text data from KeyDB on
+    /// Each drained request reloads externally managed text data from Valkey on
     /// the tick thread, preserving single-threaded access to `GameState`.
     ///
     /// # Arguments
@@ -1850,9 +1850,9 @@ impl Server {
             return;
         };
         while let Some(req) = watcher.try_recv() {
-            let Some(worker) = self.tick_keydb_worker.as_ref() else {
+            let Some(worker) = self.tick_valkey_worker.as_ref() else {
                 log::warn!(
-                    "Dropping text reload {}: KeyDB worker unavailable",
+                    "Dropping text reload {}: Valkey worker unavailable",
                     req.request_id
                 );
                 continue;
@@ -1870,10 +1870,10 @@ impl Server {
     ///
     /// Called once per tick from the main loop (outside `tick`) so the swap
     /// runs on the tick thread, keeping `GameState` single-threaded. Each
-    /// [`server::keydb::map_patch::MapPatchEvent::Apply`] overwrites only the static
+    /// [`server::valkey::map_patch::MapPatchEvent::Apply`] overwrites only the static
     /// fields of the target tile, preserving the dynamic fields (`ch`,
     /// `to_ch`, `it`, `light`, `dlight`). On
-    /// [`server::keydb::map_patch::MapPatchEvent::ReloadCompleted`] we write the
+    /// [`server::valkey::map_patch::MapPatchEvent::ReloadCompleted`] we write the
     /// `applied` status entry so the API can confirm completion.
     ///
     /// # Arguments
@@ -1889,12 +1889,12 @@ impl Server {
 
         while let Some(event) = watcher.try_recv() {
             match event {
-                server::keydb::map_patch::MapPatchEvent::Apply(patch) => {
+                server::valkey::map_patch::MapPatchEvent::Apply(patch) => {
                     if Self::apply_map_patch(gs, &patch) {
                         any_applied = true;
                     }
                 }
-                server::keydb::map_patch::MapPatchEvent::ReloadCompleted { request_id } => {
+                server::valkey::map_patch::MapPatchEvent::ReloadCompleted { request_id } => {
                     completed_requests.push(request_id);
                 }
             }
@@ -1950,11 +1950,11 @@ impl Server {
     /// Drain any pending admin item patches and apply them to `gs.items`.
     ///
     /// Called once per tick from the main loop. Each
-    /// [`server::keydb::item_patch::ItemPatchEvent::Apply`] overwrites only the
+    /// [`server::valkey::item_patch::ItemPatchEvent::Apply`] overwrites only the
     /// static authoring fields of the target item, preserving dynamic
     /// runtime fields (position, damage state, current age/damage,
     /// runtime sprite override). On
-    /// [`server::keydb::item_patch::ItemPatchEvent::ReloadCompleted`] we write
+    /// [`server::valkey::item_patch::ItemPatchEvent::ReloadCompleted`] we write
     /// the `applied` status entry so the API can confirm completion.
     ///
     /// # Arguments
@@ -1970,12 +1970,12 @@ impl Server {
 
         while let Some(event) = watcher.try_recv() {
             match event {
-                server::keydb::item_patch::ItemPatchEvent::Apply(patch) => {
+                server::valkey::item_patch::ItemPatchEvent::Apply(patch) => {
                     if Self::apply_item_patch(gs, &patch) {
                         any_applied = true;
                     }
                 }
-                server::keydb::item_patch::ItemPatchEvent::ReloadCompleted { request_id } => {
+                server::valkey::item_patch::ItemPatchEvent::ReloadCompleted { request_id } => {
                     completed_requests.push(request_id);
                 }
             }
@@ -2019,7 +2019,7 @@ impl Server {
     /// `gs.characters`.
     ///
     /// Called once per tick from the main loop. Each
-    /// [`server::keydb::character_patch::CharacterPatchEvent::Apply`] overwrites
+    /// [`server::valkey::character_patch::CharacterPatchEvent::Apply`] overwrites
     /// only the static authoring fields of the target character,
     /// preserving dynamic runtime fields (position, combat AI, current
     /// resources, inventory, networking).
@@ -2037,12 +2037,12 @@ impl Server {
 
         while let Some(event) = watcher.try_recv() {
             match event {
-                server::keydb::character_patch::CharacterPatchEvent::Apply(patch) => {
+                server::valkey::character_patch::CharacterPatchEvent::Apply(patch) => {
                     if Self::apply_character_patch(gs, &patch) {
                         any_applied = true;
                     }
                 }
-                server::keydb::character_patch::CharacterPatchEvent::ReloadCompleted {
+                server::valkey::character_patch::CharacterPatchEvent::ReloadCompleted {
                     request_id,
                 } => {
                     completed_requests.push(request_id);
@@ -2089,7 +2089,7 @@ impl Server {
 
     /// Drain pending admin world actions and execute them on the tick thread.
     ///
-    /// Actions are queued by the admin API in KeyDB. The watcher only moves
+    /// Actions are queued by the admin API in Valkey. The watcher only moves
     /// requests onto an in-process channel; this method performs every
     /// mutation while `GameState` is owned by the main server loop.
     ///
@@ -2227,7 +2227,7 @@ impl Server {
             ActionStatusRequest::BanRunning(request)
             | ActionStatusRequest::BanApplied { request, .. } => request.request_id.clone(),
         };
-        let Some(worker) = self.tick_keydb_worker.as_ref() else {
+        let Some(worker) = self.tick_valkey_worker.as_ref() else {
             log::warn!("Cannot queue admin action status {request_id}: worker unavailable");
             return;
         };
@@ -2310,8 +2310,8 @@ impl Server {
     ///
     /// Call this during server shutdown, after the game loop has exited.
     pub fn shutdown_background_saver(&mut self) {
-        if let Some(mut worker) = self.tick_keydb_worker.take() {
-            log::info!("Stopping tick-loop KeyDB worker...");
+        if let Some(mut worker) = self.tick_valkey_worker.take() {
+            log::info!("Stopping tick-loop Valkey worker...");
             worker.shutdown();
         }
         if let Some(mut watcher) = self.template_reload_watcher.take() {
@@ -2801,7 +2801,7 @@ impl Drop for Server {
     /// `self.background_saver`), so this call is a no-op there.  In abnormal
     /// exit / panic scenarios the saver may still hold queued jobs; calling
     /// `shutdown_background_saver()` here ensures those writes complete and
-    /// that the KeyDB connection is cleanly closed during teardown.
+    /// that the Valkey connection is cleanly closed during teardown.
     fn drop(&mut self) {
         self.shutdown_background_saver();
     }

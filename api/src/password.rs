@@ -3,7 +3,7 @@
 //! Background: clients pre-hash the user's password with Argon2 using a
 //! deterministic salt derived from the username and submit the resulting PHC
 //! string to `/login` and `/accounts`. Treating that pre-hashed value as the
-//! credential of record is dangerous — if the KeyDB store leaks, the stored
+//! credential of record is dangerous — if the Valkey store leaks, the stored
 //! PHC strings can be replayed directly against `/login` without any cracking
 //! work.
 //!
@@ -48,7 +48,7 @@ pub(crate) fn hash_for_storage(client_phc: &str) -> Result<String, String> {
 ///
 /// # Arguments
 ///
-/// * `stored` - The PHC string currently stored in KeyDB.
+/// * `stored` - The PHC string currently stored in Valkey.
 /// * `client_phc` - The PHC string submitted by the client.
 ///
 /// # Returns

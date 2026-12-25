@@ -11,8 +11,8 @@ use core::{
     types::{Character, Map},
 };
 
-use server::keydb::ban as keydb_ban;
-use server::keydb::tick_worker::{BanWriteAction, BanWriteRequest};
+use server::valkey::ban as valkey_ban;
+use server::valkey::tick_worker::{BanWriteAction, BanWriteRequest};
 
 use crate::{
     area, chlog, driver, effect::EffectManager, game_state::GameState, helpers, player, populate,
@@ -4489,7 +4489,7 @@ impl God {
             gs.do_character_log(
                 cn,
                 core::types::FontColor::Red,
-                "Unable to queue ban removal: KeyDB worker unavailable.\n",
+                "Unable to queue ban removal: Valkey worker unavailable.\n",
             );
         }
     }
@@ -4575,7 +4575,7 @@ impl God {
         reason: Option<String>,
     ) {
         let created_by = gs.characters[cn].get_name().to_owned();
-        let now = keydb_ban::now_secs();
+        let now = valkey_ban::now_secs();
         let record = BanRecord {
             id: format!("game-{}-{}-{}", now, target.scope(), target.value()),
             target: target.clone(),
@@ -4604,7 +4604,7 @@ impl God {
             gs.do_character_log(
                 cn,
                 core::types::FontColor::Red,
-                "Unable to queue ban: KeyDB worker unavailable.\n",
+                "Unable to queue ban: Valkey worker unavailable.\n",
             );
         }
     }

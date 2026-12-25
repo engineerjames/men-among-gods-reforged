@@ -25,7 +25,7 @@ use rand::rngs::OsRng;
 use redis::AsyncCommands;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// TTL applied to text-reload request payloads written to KeyDB.
+/// TTL applied to text-reload request payloads written to Valkey.
 const RELOAD_REQUEST_TTL_SECS: u64 = 30;
 
 /// Key used to serialize whole-list badwords mutations.
@@ -170,7 +170,7 @@ pub(crate) async fn request_text_reload(
         .await
     {
         warn!("admin request_text_reload SET failed: {}", err);
-        return internal_error("keydb_error", "Failed to enqueue text reload request");
+        return internal_error("valkey_error", "Failed to enqueue text reload request");
     }
 
     let _: Result<i64, _> = redis::cmd("PUBLISH")
@@ -208,7 +208,7 @@ pub(crate) async fn get_text_reload_status(
         Ok(value) => value,
         Err(err) => {
             warn!("admin get_text_reload_status GET {} failed: {}", key, err);
-            return internal_error("keydb_error", "Failed to read status");
+            return internal_error("valkey_error", "Failed to read status");
         }
     };
 
@@ -314,7 +314,7 @@ async fn apply_badwords_mutation(
         if let Err(err) = con.set::<_, _, ()>(BADWORDS_KEY, bytes).await {
             warn!("admin badwords SET {} failed: {}", BADWORDS_KEY, err);
             return Err(Box::new(internal_error(
-                "keydb_error",
+                "valkey_error",
                 "Failed to write badwords",
             )));
         }
@@ -326,7 +326,7 @@ async fn apply_badwords_mutation(
                     BADWORDS_VERSION_KEY, err
                 );
                 return Err(Box::new(internal_error(
-                    "keydb_error",
+                    "valkey_error",
                     "Failed to bump version",
                 )));
             }
@@ -356,7 +356,7 @@ async fn load_badwords(con: &mut redis::aio::ConnectionManager) -> ResponseResul
         Err(err) => {
             warn!("admin badwords GET {} failed: {}", BADWORDS_KEY, err);
             return Err(Box::new(internal_error(
-                "keydb_error",
+                "valkey_error",
                 "Failed to read badwords",
             )));
         }
@@ -368,7 +368,7 @@ async fn load_badwords(con: &mut redis::aio::ConnectionManager) -> ResponseResul
                 StatusCode::NOT_FOUND,
                 Json(ErrorResponse::new(
                     "not_seeded",
-                    "Missing game:badwords; seed the world snapshot into KeyDB first",
+                    "Missing game:badwords; seed the world snapshot into Valkey first",
                 )),
             )
                 .into_response(),
@@ -387,7 +387,7 @@ async fn load_badwords_version(con: &mut redis::aio::ConnectionManager) -> Respo
                 BADWORDS_VERSION_KEY, err
             );
             Err(Box::new(internal_error(
-                "keydb_error",
+                "valkey_error",
                 "Failed to read badwords version",
             )))
         }
@@ -411,7 +411,7 @@ async fn acquire_badwords_lock(
         Err(err) => {
             warn!("admin badwords lock SET failed: {}", err);
             return Err(Box::new(internal_error(
-                "keydb_error",
+                "valkey_error",
                 "Failed to acquire badwords lock",
             )));
         }

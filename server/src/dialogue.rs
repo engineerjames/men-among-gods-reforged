@@ -384,7 +384,7 @@ pub(crate) fn validate() -> Result<(), String> {
 
 /// Check that every template the dialogue and quest catalog rely on exists in the loaded world.
 ///
-/// The YAML and catalog are embedded, but templates come from KeyDB or a snapshot, so a
+/// The YAML and catalog are embedded, but templates come from Valkey or a snapshot, so a
 /// custom world can lack a speaker or item that would otherwise silently break a quest.
 ///
 /// # Arguments
@@ -939,7 +939,7 @@ mod tests {
     #[test]
     fn seed_world_has_every_template_quests_need() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/world_seed.wsnap");
-        let seed = server::keydb::snapshot::WorldSnapshot::from_file(&path).unwrap();
+        let seed = server::valkey::snapshot::WorldSnapshot::from_file(&path).unwrap();
         validate_world(&seed.character_templates, &seed.item_templates).unwrap();
 
         let mut items = seed.item_templates.clone();

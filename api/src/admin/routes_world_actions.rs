@@ -57,7 +57,7 @@ pub(crate) async fn request_world_action(
             "admin request_world_action SET {} failed: {}",
             status_key, error
         );
-        return internal_error("keydb_error", "Failed to write action status");
+        return internal_error("valkey_error", "Failed to write action status");
     }
 
     let queued: Result<i64, _> = redis::cmd("RPUSH")
@@ -70,7 +70,7 @@ pub(crate) async fn request_world_action(
             "admin request_world_action RPUSH {} failed: {}",
             WORLD_ACTION_QUEUE_KEY, error
         );
-        return internal_error("keydb_error", "Failed to enqueue world action");
+        return internal_error("valkey_error", "Failed to enqueue world action");
     }
 
     let _: Result<i64, _> = redis::cmd("PUBLISH")
@@ -124,7 +124,7 @@ pub(crate) async fn get_world_action_status(
                 "admin get_world_action_status GET {} failed: {}",
                 key, error
             );
-            return internal_error("keydb_error", "Failed to read status");
+            return internal_error("valkey_error", "Failed to read status");
         }
     };
 

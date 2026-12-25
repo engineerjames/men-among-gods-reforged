@@ -2,7 +2,7 @@
 # inventory_sort_and_trash.sh — end-to-end UI test for the inventory Sort
 # button and shift+click trash can.
 #
-# Runs inventory_sort_and_trash.uiscript via perf_client.sh (KeyDB + API in
+# Runs inventory_sort_and_trash.uiscript via perf_client.sh (Valkey + API in
 # docker, native server, isolated client) and asserts the server confirmed the
 # destroyed item. Screenshots land in perf-runs/inventory-<timestamp>/client-*/screens/.
 #

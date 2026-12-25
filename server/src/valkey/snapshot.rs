@@ -2,7 +2,7 @@
 //!
 //! A [`WorldSnapshot`] captures all serialisable game state into a single
 //! binary file (conventionally `*.wsnap`) using `bincode`'s standard
-//! configuration — the same codec used for KeyDB blobs.
+//! configuration — the same codec used for Valkey blobs.
 //!
 //! ## File layout
 //!
@@ -530,7 +530,7 @@ mod tests {
         let _ = std::fs::remove_file(&tmp);
     }
 
-    /// Snapshot schema version constant guard — mirrors keydb_store's schema test.
+    /// Snapshot schema version constant guard — mirrors valkey_store's schema test.
     #[test]
     fn snapshot_schema_version_is_three() {
         assert_eq!(SNAPSHOT_SCHEMA_VERSION, 3);

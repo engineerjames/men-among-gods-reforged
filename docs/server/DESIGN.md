@@ -343,15 +343,15 @@ sequenceDiagram
 
 ## Persistence
 
-All game world data is persisted exclusively via **KeyDB**. The legacy `.dat`
+All game world data is persisted exclusively via **Valkey**. The legacy `.dat`
 file backend has been removed.
 
 ### Startup flow
 
-1. **Loads** all game data from KeyDB on startup via pipelined `GET` commands.
+1. **Loads** all game data from Valkey on startup via pipelined `GET` commands.
 2. Operates on in-memory data — the game loop is unchanged during execution.
-3. **Background saver thread** periodically clones slices of data from the main thread and writes them to KeyDB on a rotating schedule (~12 minute full rotation, ~2 minutes between individual saves).
-4. **On shutdown**, performs a synchronous save of mutable runtime data to KeyDB before exiting. Character and item templates are excluded from this live-server save path.
+3. **Background saver thread** periodically clones slices of data from the main thread and writes them to Valkey on a rotating schedule (~12 minute full rotation, ~2 minutes between individual saves).
+4. **On shutdown**, performs a synchronous save of mutable runtime data to Valkey before exiting. Character and item templates are excluded from this live-server save path.
 
 ### Key Schema
 
@@ -389,7 +389,7 @@ Admin world actions (`populate_missing`, `wipe_runtime`, `rebuild_lights`,
 `sync_player_skills`, `reset_char`, `reset_item`, `reset_all`) are enqueued by
 the API and executed by the running server on the tick thread. Before mutation
 the server flushes pending background-save jobs; after a successful action it
-persists runtime state to KeyDB and writes the final status. Legacy `.dat`
+persists runtime state to Valkey and writes the final status. Legacy `.dat`
 load/save actions are not live admin operations; full imports and exports stay
 with `world-snapshot`.
 
@@ -413,32 +413,32 @@ Clean shutdown paths perform a synchronous mutable-runtime save. Hard crashes ca
 The `world-snapshot` binary manages portable `.wsnap` snapshot files:
 
 ```sh
-# Export the live KeyDB state to a snapshot file
+# Export the live Valkey state to a snapshot file
 cargo run -p server --bin world-snapshot -- export --output server/assets/world_seed.wsnap
 
-# Import a snapshot into KeyDB (idempotent first-run seeding)
+# Import a snapshot into Valkey (idempotent first-run seeding)
 cargo run -p server --bin world-snapshot -- import --input server/assets/world_seed.wsnap --skip-if-seeded
 
-# Verify a snapshot file without touching KeyDB
+# Verify a snapshot file without touching Valkey
 cargo run -p server --bin world-snapshot -- verify --input server/assets/world_seed.wsnap
 ```
 
-Use `--force` with `import` to overwrite existing game data in KeyDB.
+Use `--force` with `import` to overwrite existing game data in Valkey.
 
 ### Docker Compose Bootstrap
 
 The compose stack runs an idempotent seed step before the game server starts:
 
-1. `keydb` starts and becomes healthy.
+1. `valkey` starts and becomes healthy.
 2. `server-seed` runs `world-snapshot import --skip-if-seeded /app/world_seed.wsnap`.
-	- First run: imports the bundled snapshot into KeyDB.
+	- First run: imports the bundled snapshot into Valkey.
 	- Later runs: detects existing `game:meta:version` and exits successfully.
 3. `server` starts after `server-seed` completes successfully.
 
-This ensures KeyDB is initialized exactly once per persistent KeyDB volume while
+This ensures Valkey is initialized exactly once per persistent Valkey volume while
 keeping `docker compose up` deterministic.
 
-### Recommended KeyDB Configuration
+### Recommended Valkey Configuration
 
 ```conf
 appendonly yes

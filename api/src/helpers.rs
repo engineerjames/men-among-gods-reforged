@@ -169,7 +169,7 @@ pub(crate) fn normalize_character_name(name: &str) -> Result<String, String> {
 ///
 /// # Arguments
 /// * `name` - Canonical character name from [`normalize_character_name`].
-/// * `bad_names` - Banned name patterns loaded from KeyDB.
+/// * `bad_names` - Banned name patterns loaded from Valkey.
 ///
 /// # Returns
 /// * `Ok(())` when no pattern matches.

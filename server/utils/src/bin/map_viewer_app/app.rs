@@ -18,7 +18,7 @@ use eframe::egui;
 use egui::{Rect, Vec2};
 use mag_core::types::{Item, Map};
 use palette::{PaletteEntry, SpriteLayer};
-use server::keydb::snapshot::WorldSnapshot;
+use server::valkey::snapshot::WorldSnapshot;
 use server_utils::admin_client::AdminClient;
 use server_utils::{DataSource, load_world_snapshot, save_world_snapshot};
 use std::collections::{BTreeSet, VecDeque};
@@ -113,7 +113,7 @@ pub(crate) struct MapViewerApp {
     palette_rect: Option<Rect>,
     line_anchor: Option<(usize, usize)>,
 
-    /// Active data backend (live KeyDB or snapshot file).
+    /// Active data backend (live Valkey or snapshot file).
     data_source: DataSource,
 
     /// Tiles with unsaved edits (LiveApi mode). Keyed by `(x, y)`.

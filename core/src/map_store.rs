@@ -1,4 +1,4 @@
-//! Shared KeyDB key schema and helpers for live map-tile editing.
+//! Shared Valkey key schema and helpers for live map-tile editing.
 //!
 //! Mirrors [`crate::template_store`] for the `Map` slice. The `api` crate
 //! exposes admin endpoints that read/write individual tiles and enqueue
@@ -13,13 +13,13 @@ use bincode::{Decode, Encode};
 //  Key schema
 // ---------------------------------------------------------------------------
 
-/// KeyDB key prefix for individual map tiles: `game:map:{x}:{y}`.
+/// Valkey key prefix for individual map tiles: `game:map:{x}:{y}`.
 pub const MAP_KEY_PREFIX: &str = "game:map:";
 
-/// KeyDB list key holding queued [`MapPatch`] entries (RPUSH/LPOP).
+/// Valkey list key holding queued [`MapPatch`] entries (RPUSH/LPOP).
 pub const MAP_PATCH_QUEUE_KEY: &str = "game:map:patch_queue";
 
-/// KeyDB key the API writes a JSON reload payload into to flush the queue.
+/// Valkey key the API writes a JSON reload payload into to flush the queue.
 ///
 /// Carries `{ request_id, requested_at }`. The server's map-patch watcher
 /// drains it via `GETDEL`, applies all queued patches synchronously on the
@@ -29,10 +29,10 @@ pub const MAP_PATCH_REQUEST_KEY: &str = "game:map:patch_request";
 /// Pub/sub channel name reserved for future automatic patch signalling.
 pub const MAP_PATCH_PUBSUB_CHANNEL: &str = "game:map:patch";
 
-/// KeyDB counter incremented after every map-tile write through the admin API.
+/// Valkey counter incremented after every map-tile write through the admin API.
 pub const MAP_VERSION_KEY: &str = "game:meta:map:version";
 
-/// Build the KeyDB key for a single map tile.
+/// Build the Valkey key for a single map tile.
 ///
 /// # Arguments
 ///
@@ -46,7 +46,7 @@ pub fn map_key(x: usize, y: usize) -> String {
     format!("{}{}:{}", MAP_KEY_PREFIX, x, y)
 }
 
-/// Build the KeyDB key for a map-patch reload-status response.
+/// Build the Valkey key for a map-patch reload-status response.
 ///
 /// # Arguments
 ///

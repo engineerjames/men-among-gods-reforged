@@ -13,7 +13,7 @@ use std::env;
 use std::path::PathBuf;
 use std::process;
 
-use server::keydb::snapshot::WorldSnapshot;
+use server::valkey::snapshot::WorldSnapshot;
 
 fn flag_value(args: &[String], name: &str) -> Option<String> {
     let mut iter = args.iter();

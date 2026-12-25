@@ -8,7 +8,7 @@ use core::{
     types::{CharacterSummary, Sex},
 };
 
-use server::keydb::tick_worker::LoginFailureKind;
+use server::valkey::tick_worker::LoginFailureKind;
 
 #[cfg(test)]
 use core::types::api::GameLoginTicketMetadata;
@@ -35,7 +35,7 @@ pub fn plr_login(gs: &mut GameState, nr: usize) {
         LoginFailureKind::TicketMissing | LoginFailureKind::CharacterMissing => {
             LogoutReason::PasswordIncorrect
         }
-        LoginFailureKind::KeyDb => LogoutReason::Failure,
+        LoginFailureKind::Valkey => LogoutReason::Failure,
     };
     log::warn!("API login denied: {}", failure.message);
     plr_logout(gs, 0, nr, reason);
@@ -351,7 +351,7 @@ where
             Err(LogoutReason::PasswordIncorrect)
         }
         Err(err) => {
-            log::error!("KeyDB ticket consume failed: {}", err);
+            log::error!("Valkey ticket consume failed: {}", err);
             Err(LogoutReason::Failure)
         }
     }
@@ -378,7 +378,7 @@ where
             return Err(LogoutReason::PasswordIncorrect);
         }
         Err(err) => {
-            log::error!("KeyDB character load failed: {}", err);
+            log::error!("Valkey character load failed: {}", err);
             return Err(LogoutReason::Failure);
         }
     };
@@ -425,7 +425,7 @@ where
 /// # Returns
 ///
 /// * `Ok((cn, needs_server_id_persist))` with the slot index and whether the
-///   `server_id`/owner link must be (re)written to KeyDB after login.
+///   `server_id`/owner link must be (re)written to Valkey after login.
 /// * `Err(LogoutReason)` when the slot cannot be resolved or created.
 fn apply_api_login_character_record(
     gs: &mut GameState,

@@ -13,41 +13,47 @@ services:
     working_dir: /workspace
     restart: "no"
 
-  keydb:
-    image: eqalpha/keydb:latest@sha256:6537505c42355ca1f571276bddf83f5b750f760f07b2a185a676481791e388ac # v6.3.4
+  valkey:
+    image: valkey/valkey:9.2.2@sha256:4f4df4329a2987d49cc51196136f523cbba2f8bd331cca23a7d85ca058e2d28d
     command:
-      - keydb-server
+      - valkey-server
       - --port
       - "5556"
       - --requirepass
-      - ${KEYDB_PASSWORD:?KEYDB_PASSWORD is required}
+      - ${VALKEY_PASSWORD:?VALKEY_PASSWORD is required}
+      # Accounts, characters, bans and login tickets are only stored here, so
+      # log every write and fsync once per second (at most ~1s of loss on a
+      # crash). RDB snapshots are kept as an additional backup artifact.
       - --appendonly
-      - "no"
+      - "yes"
+      - --appendfsync
+      - everysec
       - --save
       - "900"
       - "1"
-      - "--server-threads"
+      - --io-threads
       - "4"
     restart: unless-stopped
     volumes:
-      - keydb-data:/data
+      - valkey-data:/data
     ports:
-      # Expose KeyDB to localhost only so local dev tools (map viewer,
+      # Expose Valkey to localhost only so local dev tools (map viewer,
       # template viewer, world-snapshot, etc.) can reach it without
       # publishing the port on all host interfaces.
       - "127.0.0.1:5556:5556"
     healthcheck:
-      # `ping` returns PONG even while KeyDB is loading its RDB/AOF snapshot,
+      # `ping` returns PONG even while Valkey is loading its RDB/AOF snapshot,
       # causing dependent services to get BusyLoading errors.  Check
       # `INFO persistence` instead: `loading:0` is only set once the dataset
       # is fully in memory and normal commands are accepted.
-      test: ["CMD-SHELL", "keydb-cli -p 5556 -a \"$${KEYDB_PASSWORD}\" INFO persistence | grep -q 'loading:0'"]
+      # `REDISCLI_AUTH` keeps the password off the command line.
+      test: ["CMD-SHELL", "valkey-cli -p 5556 INFO persistence | grep -q 'loading:0'"]
       interval: 5s
       timeout: 5s
       retries: 20
       start_period: 10s
     environment:
-      KEYDB_PASSWORD: ${KEYDB_PASSWORD:?KEYDB_PASSWORD is required}
+      REDISCLI_AUTH: ${VALKEY_PASSWORD:?VALKEY_PASSWORD is required}
 
   server-seed:
     build:
@@ -56,10 +62,10 @@ services:
       args:
         CARGO_FEATURES: ${SERVER_CARGO_FEATURES:-}
     depends_on:
-      keydb:
+      valkey:
         condition: service_healthy
     environment:
-      MAG_KEYDB_URL: redis://:${KEYDB_PASSWORD:?KEYDB_PASSWORD is required}@keydb:5556/
+      MAG_VALKEY_URL: redis://:${VALKEY_PASSWORD:?VALKEY_PASSWORD is required}@valkey:5556/
     command:
       - /bin/sh
       - -lc
@@ -73,13 +79,13 @@ services:
     depends_on:
       certgen:
         condition: service_completed_successfully
-      keydb:
+      valkey:
         condition: service_healthy
     environment:
       API_JWT_SECRET: ${API_JWT_SECRET:?API_JWT_SECRET is required}
       API_BIND_ADDR: 0.0.0.0
       API_PORT: 5554
-      MAG_KEYDB_URL: redis://:${KEYDB_PASSWORD:?KEYDB_PASSWORD is required}@keydb:5556/
+      MAG_VALKEY_URL: redis://:${VALKEY_PASSWORD:?VALKEY_PASSWORD is required}@valkey:5556/
       API_TLS_CERT: /certs/server.crt
       API_TLS_KEY: /certs/server.key
       SMTP_HOST: ${SMTP_HOST:-}
@@ -104,13 +110,13 @@ services:
     depends_on:
       certgen:
         condition: service_completed_successfully
-      keydb:
+      valkey:
         condition: service_healthy
       server-seed:
         condition: service_completed_successfully
     environment:
-      MAG_STORAGE_BACKEND: keydb
-      MAG_KEYDB_URL: redis://:${KEYDB_PASSWORD:?KEYDB_PASSWORD is required}@keydb:5556/
+      MAG_STORAGE_BACKEND: valkey
+      MAG_VALKEY_URL: redis://:${VALKEY_PASSWORD:?VALKEY_PASSWORD is required}@valkey:5556/
       SERVER_TLS_CERT: /certs/server.crt
       SERVER_TLS_KEY: /certs/server.key
       MAG_ADMIN_API_TOKEN: ${MAG_ADMIN_API_TOKEN:-}
@@ -135,15 +141,15 @@ services:
       dockerfile: server/utils/Dockerfile
     profiles: [tools]
     depends_on:
-      keydb:
+      valkey:
         condition: service_healthy
     environment:
-      MAG_KEYDB_URL: redis://:${KEYDB_PASSWORD:?KEYDB_PASSWORD is required}@keydb:5556/
+      MAG_VALKEY_URL: redis://:${VALKEY_PASSWORD:?VALKEY_PASSWORD is required}@valkey:5556/
     command: sleep infinity
     volumes:
       - ./client/assets/gfx:/assets/gfx:ro
       - ./server/assets:/snapshots:ro
 
 volumes:
-  keydb-data:
+  valkey-data:
   tls-certs:
