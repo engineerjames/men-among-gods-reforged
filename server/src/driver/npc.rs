@@ -1400,6 +1400,7 @@ pub fn get_spellcost(cn: &Character, spell: usize) -> i32 {
         skills::SK_BLAST => cn.skill[skills::SK_BLAST][5] / 5,
         skills::SK_IDENT => 50,
         skills::SK_CURSE => 35,
+        // TODO: Brian left this at 35 to reduce casting opportunity for enemy NPCs, cost used will still be 15 12/23/26
         skills::SK_BLESS => 35,
         skills::SK_ENHANCE => 15,
         skills::SK_PROTECT => 15,

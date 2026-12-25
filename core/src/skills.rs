@@ -496,7 +496,7 @@ pub static SKILLTAB: [SkillTab; MAX_SKILLS] = [
         20,
         SkillCategory::Magic,
         "Curse",
-        "Spell: Decrease attributes of target (Cost: 35 Mana).",
+        "Spell: Decrease attributes of target (Cost: 15 Mana).",
         0,
         2,
         1,
