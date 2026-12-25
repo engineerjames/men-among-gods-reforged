@@ -168,6 +168,11 @@ struct Cli {
     #[arg(long, value_parser = clap::value_parser!(i8).range(0..24))]
     set_min_rank: Option<i8>,
 
+    /// Edit: set the maximum stack size on the item templates picked by `--ids`
+    /// (`0`/`1` = not stackable). Templates that can change after creation are skipped.
+    #[arg(long, value_parser = clap::value_parser!(i32).range(0..=mag_core::constants::MAX_ITEM_STACK as i64))]
+    set_max_stack: Option<i32>,
+
     /// Save edits to disk; without it edits are only reported (dry run).
     #[arg(long)]
     write: bool,
@@ -565,10 +570,13 @@ fn run(cli: &Cli, snapshot: &mut WorldSnapshot) -> Option<usize> {
     }
     let item_editing = cli.set_wv.is_some()
         || cli.set_min_rank.is_some()
+        || cli.set_max_stack.is_some()
         || cli.copy_active_attribs
         || !cli.copy_attrib.is_empty();
     if item_editing && (cli.chars || cli.ids.is_empty()) {
-        eprintln!("item edits (--set-wv, --set-min-rank, --copy-*) need --ids and not --chars");
+        eprintln!(
+            "item edits (--set-wv, --set-min-rank, --set-max-stack, --copy-*) need --ids and not --chars"
+        );
         std::process::exit(2);
     }
     let attrib_copies: Vec<(usize, usize)> = cli
@@ -887,6 +895,9 @@ fn run(cli: &Cli, snapshot: &mut WorldSnapshot) -> Option<usize> {
             item.min_rank = r;
             changed = true;
         }
+        if let Some(max) = cli.set_max_stack {
+            changed |= apply_max_stack(item, max);
+        }
         let before = item.attrib;
         if apply_attrib_edits(item, cli.copy_active_attribs, &attrib_copies) {
             println!("      edit: attrib {before:?} -> {:?}", item.attrib);
@@ -895,6 +906,33 @@ fn run(cli: &Cli, snapshot: &mut WorldSnapshot) -> Option<usize> {
         edited += usize::from(changed);
     }
     item_editing.then_some(edited)
+}
+
+/// Set an item template's maximum stack size, refusing templates that cannot stack.
+///
+/// # Arguments
+///
+/// * `item` - Item template to edit.
+/// * `max`  - New maximum stack size (`0`/`1` = not stackable).
+///
+/// # Returns
+///
+/// * `true` when the template changed.
+fn apply_max_stack(item: &mut mag_core::types::Item, max: i32) -> bool {
+    use mag_core::constants::ITEM_STACK_MAX_IDX;
+    let old = item.future3[ITEM_STACK_MAX_IDX];
+    let new = if max <= 1 { 0 } else { max };
+    if old == new {
+        return false;
+    }
+    item.future3[ITEM_STACK_MAX_IDX] = new;
+    if new > 1 && item.stack_limit() <= 1 {
+        item.future3[ITEM_STACK_MAX_IDX] = old;
+        println!("      skip: max stack {new} (template can change after creation)");
+        return false;
+    }
+    println!("      edit: max stack {old} -> {new}");
+    true
 }
 
 /// Report the edit count and, with `--write`, save the snapshot.
@@ -976,6 +1014,24 @@ mod tests {
         assert_eq!(item.attrib[2], [6, 6, 0]);
         assert!(!apply_attrib_edits(&mut item, true, &[(1, 2)]));
         assert_eq!(parse_attrib("int"), Some(2));
+    }
+
+    #[test]
+    fn max_stack_only_on_unchanging_templates() {
+        use mag_core::constants::ITEM_STACK_MAX_IDX;
+        let mut potion = mag_core::types::Item::default();
+        assert!(apply_max_stack(&mut potion, 20));
+        assert_eq!(potion.future3[ITEM_STACK_MAX_IDX], 20);
+        assert!(!apply_max_stack(&mut potion, 20));
+        assert!(apply_max_stack(&mut potion, 1));
+        assert_eq!(potion.future3[ITEM_STACK_MAX_IDX], 0);
+
+        let mut sword = mag_core::types::Item {
+            placement: 1,
+            ..Default::default()
+        };
+        assert!(!apply_max_stack(&mut sword, 20));
+        assert_eq!(sword.future3[ITEM_STACK_MAX_IDX], 0);
     }
 
     #[test]
