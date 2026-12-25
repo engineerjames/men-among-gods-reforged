@@ -614,7 +614,9 @@ pub fn save_map_range(
 /// * `Ok(cy)` with the chunk row of the first band.
 /// * `Err` when either bound is not a multiple of [`MAP_CHUNK_BAND_TILES`].
 fn first_chunk_band(start_linear: usize, len: usize) -> Result<usize, String> {
-    if start_linear % MAP_CHUNK_BAND_TILES != 0 || len % MAP_CHUNK_BAND_TILES != 0 {
+    if !start_linear.is_multiple_of(MAP_CHUNK_BAND_TILES)
+        || !len.is_multiple_of(MAP_CHUNK_BAND_TILES)
+    {
         return Err(format!(
             "Map save range (start {start_linear}, len {len}) is not aligned to {MAP_CHUNK_BAND_TILES}-tile chunk bands"
         ));

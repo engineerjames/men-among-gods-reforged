@@ -357,7 +357,7 @@ file backend has been removed.
 
 | Key pattern | Data type | Count |
 |---|---|---|
-| `game:map:{x}:{y}` | bincode `Map` | 1,048,576 |
+| `game:map_chunk:{cx}:{cy}` | bincode `Vec<Map>`: one 64×64 chunk (4,096 tiles, chunk-local row-major) | 256 |
 | `game:item:{idx}` | bincode `Item` | 98,304 |
 | `game:titem:{idx}` | bincode `Item` | 4,548 |
 | `game:char:{idx}` | bincode `Character` | 8,192 |
@@ -438,24 +438,26 @@ The compose stack runs an idempotent seed step before the game server starts:
 This ensures Valkey is initialized exactly once per persistent Valkey volume while
 keeping `docker compose up` deterministic.
 
-### Recommended Valkey Configuration
+### Valkey Configuration
+
+The compose `valkey` service (`valkey/valkey:9.x`, pinned by digest) runs with:
 
 ```conf
 appendonly yes
 appendfsync everysec
 save 900 1
-maxmemory 512mb
-server-threads 2
+io-threads 4
 ```
 
-In compose, the baseline durability options are set explicitly:
+Account, character, ban and login-ticket records exist only in Valkey, so the
+append-only file is enabled to bound data loss on a crash to about one second;
+RDB snapshots are kept as an extra backup artifact. The API releases its admin
+mutation locks with `DELIFEQ`, so Valkey 9.0 or newer is required.
 
-```conf
-appendonly yes
-appendfsync everysec
-save 900 1
-```
-
+The world map is stored as 256 chunk keys rather than one key per tile, which
+keeps the dataset to roughly 120k keys and makes full-map loads and saves a
+handful of pipelined round-trips. The `.wsnap` snapshot format is independent
+of this key layout.
 
 ## Weather (`SV_WEATHER`, opcode 76)
 

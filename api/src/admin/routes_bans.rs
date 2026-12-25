@@ -585,12 +585,8 @@ async fn acquire_ban_lock(
 }
 
 async fn release_ban_lock(con: &mut redis::aio::ConnectionManager, token: &str) {
-    let _: Result<i64, _> = redis::cmd("EVAL")
-        .arg(
-            "if redis.call('GET', KEYS[1]) == ARGV[1] then \
-             return redis.call('DEL', KEYS[1]) else return 0 end",
-        )
-        .arg(1)
+    // DELIFEQ (Valkey 9+) only releases the lock if we still own it.
+    let _: Result<i64, _> = redis::cmd("DELIFEQ")
         .arg(BAN_MUTATION_LOCK_KEY)
         .arg(token)
         .query_async(con)

@@ -34,7 +34,8 @@ pub const MAP_CHUNKS_Y: usize = SERVER_MAPY as usize / MAP_CHUNK_SIZE;
 pub const MAP_CHUNK_BAND_TILES: usize = MAP_CHUNK_SIZE * SERVER_MAPX as usize;
 
 const _: () = assert!(
-    SERVER_MAPX as usize % MAP_CHUNK_SIZE == 0 && SERVER_MAPY as usize % MAP_CHUNK_SIZE == 0,
+    (SERVER_MAPX as usize).is_multiple_of(MAP_CHUNK_SIZE)
+        && (SERVER_MAPY as usize).is_multiple_of(MAP_CHUNK_SIZE),
     "world dimensions must be multiples of MAP_CHUNK_SIZE"
 );
 

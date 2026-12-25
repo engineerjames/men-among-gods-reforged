@@ -16,7 +16,8 @@
 - Character ownership/management is enforced in API routes; game world state persistence is via `server/src/valkey/store.rs`.
 
 ## Required runtime assumptions
-- Server always uses Valkey for persistence. No `MAG_STORAGE_BACKEND` env var is needed.
+- Server always uses Valkey (9.0+, `docker-compose.yml` service `valkey`) for persistence. No `MAG_STORAGE_BACKEND` env var is needed.
+- The world map is stored as 64×64 chunk keys `game:map_chunk:{cx}:{cy}`; use the `core::map_store` chunk helpers (`chunk_location`, `gather_chunk`/`scatter_chunk`, `encode_map_chunk`/`decode_map_chunk`) rather than per-tile keys.
 - Valkey mode: game data must be seeded first via `cargo run -p server --bin world-snapshot -- import --input server/assets/world_seed.wsnap`. The background saver runs one save job every ~2 minutes, rotating through six data slices, so each data type is written once per ~12 minute rotation (`server/src/valkey/background_saver.rs`).
 - Key env vars:
   - `MAG_VALKEY_URL` (used by both API and server)

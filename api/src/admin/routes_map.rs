@@ -66,7 +66,10 @@ pub(crate) async fn get_map_bulk(State(state): State<ApiState>) -> Response {
             match map_store::decode_map_chunk(&bytes) {
                 Ok(chunk) => map_store::scatter_chunk(band, cx, &chunk),
                 Err(e) => {
-                    warn!("admin get_map_bulk decode failed for chunk {}:{}: {}", cx, cy, e);
+                    warn!(
+                        "admin get_map_bulk decode failed for chunk {}:{}: {}",
+                        cx, cy, e
+                    );
                     return internal_error("decode_error", "Failed to decode map chunk");
                 }
             }

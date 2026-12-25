@@ -421,12 +421,8 @@ async fn acquire_badwords_lock(
 }
 
 async fn release_badwords_lock(con: &mut redis::aio::ConnectionManager, token: &str) {
-    let _: Result<i64, _> = redis::cmd("EVAL")
-        .arg(
-            "if redis.call('GET', KEYS[1]) == ARGV[1] then \
-             return redis.call('DEL', KEYS[1]) else return 0 end",
-        )
-        .arg(1)
+    // DELIFEQ (Valkey 9+) only releases the lock if we still own it.
+    let _: Result<i64, _> = redis::cmd("DELIFEQ")
         .arg(BADWORDS_LOCK_KEY)
         .arg(token)
         .query_async(con)

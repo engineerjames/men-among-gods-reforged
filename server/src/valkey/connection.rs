@@ -137,13 +137,8 @@ pub fn consume_login_ticket(ticket: u64) -> Result<Option<GameLoginTicketMetadat
     let mut con = connect()?;
     let key = format!("game_login_ticket:{}", ticket);
 
-    // Use Lua to atomically get and delete the ticket.
-    let script =
-        "local v = redis.call('GET', KEYS[1]); if v then redis.call('DEL', KEYS[1]); end; return v";
-
-    let value: Option<Vec<u8>> = redis::cmd("EVAL")
-        .arg(script)
-        .arg(1)
+    // GETDEL reads and deletes atomically, so a ticket can only be used once.
+    let value: Option<Vec<u8>> = redis::cmd("GETDEL")
         .arg(&key)
         .query(&mut con)
         .map_err(|err| format!("Failed to consume login ticket: {err}"))?;

@@ -340,7 +340,7 @@ flowchart LR
 
 - The compose stack uses `MAG_VALKEY_URL` for both API and game server.
 - Valkey auth is enabled via `--requirepass` and injected from `VALKEY_PASSWORD`.
-- Valkey is not published to host ports by default, reducing external exposure.
+- Valkey is only published on `127.0.0.1:5556` (for host-native dev tools), never on public interfaces.
 - API bind/port are controlled by `API_BIND_ADDR` and `API_PORT`.
 
 ## Communication flow - Account Creation
