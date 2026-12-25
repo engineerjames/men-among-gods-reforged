@@ -9,7 +9,7 @@ use sdl2::pixels::Color;
 use sdl2::render::BlendMode;
 
 use mag_core::constants::{
-    INV_DESTROY_CITEM, INV_SORT, MONEY_CURSOR_SPRITES, PL_ARMS, PL_BELT, PL_BODY, PL_CLOAK,
+    INV_DESTROY_CITEM, INV_SORT, INV_SPLIT, MONEY_CURSOR_SPRITES, PL_ARMS, PL_BELT, PL_BODY, PL_CLOAK,
     PL_FEET, PL_HEAD, PL_LEGS, PL_NECK, PL_RING, PL_SHIELD, PL_TWOHAND, PL_WEAPON, WN_ARMS,
     WN_BELT, WN_BODY, WN_CLOAK, WN_FEET, WN_HEAD, WN_LEGS, WN_LHAND, WN_LRING, WN_NECK, WN_RHAND,
     WN_RRING,
@@ -130,6 +130,8 @@ pub struct InventoryPanelData {
     pub items: [i32; 40],
     /// Inventory item placement flags.
     pub items_p: [i32; 40],
+    /// Stack size per inventory slot (`0`/`1` = single item).
+    pub item_counts: [u16; 40],
     /// Equipped item sprite IDs (indices 0-11 used, 20 reserved).
     pub worn: [i32; 20],
     /// Equipped item placement flags.
@@ -894,6 +896,18 @@ impl Widget for InventoryPanel {
                                 c: selected_char,
                             });
                         }
+                        MouseButton::Left if modifiers.ctrl && data.citem == 0 => {
+                            // Ctrl splits one off a stack; Ctrl+Shift splits half.
+                            let count = u32::from(data.item_counts[idx]);
+                            if count >= 2 {
+                                let amount = if modifiers.shift { count / 2 } else { 1 };
+                                self.actions.push(WidgetAction::InvAction {
+                                    a: INV_SPLIT,
+                                    b: idx as u32,
+                                    selected_char: amount,
+                                });
+                            }
+                        }
                         MouseButton::Left => {
                             let a = if modifiers.shift { 0u32 } else { 6u32 };
                             self.actions.push(WidgetAction::InvAction {
@@ -1011,6 +1025,9 @@ impl Widget for InventoryPanel {
             let y = inv_y + row * CELL;
             let hovered = hovered_inv == Some(idx);
             Self::draw_item(ctx, sprite, x, y, hovered)?;
+            if sprite > 0 {
+                font_cache::draw_stack_count(ctx.canvas, ctx.gfx, data.item_counts[idx], x, y, CELL)?;
+            }
         }
 
         // --- Inventory scrollbar ---
@@ -1187,6 +1204,7 @@ mod tests {
         InventoryPanelData {
             items: [0; 40],
             items_p: [0; 40],
+            item_counts: [0; 40],
             worn: [0; 20],
             worn_p: [0; 20],
             citem: 0,

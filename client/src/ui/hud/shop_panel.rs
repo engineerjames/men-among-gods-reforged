@@ -93,6 +93,8 @@ pub struct ShopPanelData {
     pub items: [u16; SHOP_SLOTS],
     /// Sell prices for each slot (0 = not for sale).
     pub prices: [u32; SHOP_SLOTS],
+    /// Stack size for each slot (`0`/`1` = single item).
+    pub counts: [u16; SHOP_SLOTS],
     /// The price the server would charge for the player's currently carried
     /// item (buy price). 0 when no item is carried or the item cannot be sold.
     pub pl_price: u32,
@@ -255,6 +257,7 @@ impl ShopPanel {
                 self.data = Some(ShopPanelData {
                     items: [0; SHOP_SLOTS],
                     prices: [0; SHOP_SLOTS],
+                    counts: [0; SHOP_SLOTS],
                     pl_price: 0,
                     shop_nr: 0,
                     citem: 0,
@@ -630,7 +633,8 @@ impl Widget for ShopPanel {
 
         // Draw occupied slots packed into the leading cells.
         for i in 0..self.filled {
-            let item = data.items[self.order[i]];
+            let slot = self.order[i];
+            let item = data.items[slot];
 
             let col = (i % GRID_COLS) as i32;
             let row = (i / GRID_COLS) as i32;
@@ -660,6 +664,8 @@ impl Widget for ShopPanel {
                 texture.set_blend_mode(BlendMode::Blend);
                 result?;
             }
+
+            font_cache::draw_stack_count(ctx.canvas, ctx.gfx, data.counts[slot], x - 2, y - 1, CELL)?;
         }
 
         // Controller selection highlight (gold box).
@@ -747,6 +753,7 @@ mod tests {
         let mut data = ShopPanelData {
             items: [0; SHOP_SLOTS],
             prices: [0; SHOP_SLOTS],
+            counts: [0; SHOP_SLOTS],
             pl_price: 0,
             shop_nr: 42,
             citem: 0,

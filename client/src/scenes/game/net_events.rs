@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::time::Instant;
 
 use mag_core::client_commands::ClientCommand;
-use mag_core::constants::{IS_GRAVE, TILEX, TILEY};
+use mag_core::constants::{INV_SPLIT, IS_GRAVE, TILEX, TILEY};
 use mag_core::server_commands::{ServerCommand, ServerCommandData};
 use mag_core::skills;
 
@@ -598,7 +598,8 @@ impl GameScene {
                             .as_ref()
                             .map(|ps| {
                                 let self_cn = GameScene::own_ch_nr(ps);
-                                if selected_char != 0 && selected_char == self_cn {
+                                // INV_SPLIT carries an amount, not a character.
+                                if a != INV_SPLIT && selected_char != 0 && selected_char == self_cn {
                                     0
                                 } else {
                                     selected_char

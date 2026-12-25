@@ -1877,15 +1877,15 @@ impl GameScene {
         }
         let tex = gfx.get_texture(citem as usize);
         let q = tex.query();
-        canvas.copy(
-            tex,
-            None,
-            Some(sdl2::rect::Rect::new(
-                self.mouse_x - 8,
-                self.mouse_y - 8,
-                q.width,
-                q.height,
-            )),
+        let (x, y) = (self.mouse_x - 8, self.mouse_y - 8);
+        canvas.copy(tex, None, Some(sdl2::rect::Rect::new(x, y, q.width, q.height)))?;
+        crate::font_cache::draw_stack_count(
+            canvas,
+            gfx,
+            ps.character_info().citem_count,
+            x,
+            y,
+            q.width as i32,
         )
     }
 
@@ -3031,6 +3031,7 @@ impl Scene for GameScene {
                 self.inventory_panel.update_data(InventoryPanelData {
                     items: ci.item,
                     items_p: ci.item_p,
+                    item_counts: ci.item_count,
                     worn: ci.worn,
                     worn_p: ci.worn_p,
                     citem: ci.citem,
@@ -3139,13 +3140,16 @@ impl Scene for GameScene {
                 let shop = ps.shop_target();
                 let mut items = [0u16; 62];
                 let mut prices = [0u32; 62];
+                let mut counts = [0u16; 62];
                 for i in 0..62 {
                     items[i] = shop.item(i);
                     prices[i] = shop.price(i);
+                    counts[i] = shop.count(i);
                 }
                 self.shop_panel.update_data(ShopPanelData {
                     items,
                     prices,
+                    counts,
                     pl_price: shop.pl_price(),
                     shop_nr: shop.nr(),
                     citem: ps.character_info().citem,

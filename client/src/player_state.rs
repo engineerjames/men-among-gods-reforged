@@ -1282,6 +1282,7 @@ mod tests {
         panel.update_data(ShopPanelData {
             items: [0; 62],
             prices: [0; 62],
+            counts: [0; 62],
             pl_price: 0,
             shop_nr: ps.shop_target().nr(),
             citem: 0,
@@ -1293,6 +1294,7 @@ mod tests {
         inventory.update_data(InventoryPanelData {
             items: [0; 40],
             items_p: [0; 40],
+            item_counts: [0; 40],
             worn: [0; 20],
             worn_p: [0; 20],
             citem: 0,

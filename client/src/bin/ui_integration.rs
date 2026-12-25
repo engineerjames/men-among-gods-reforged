@@ -289,6 +289,7 @@ fn main() -> Result<(), String> {
     inventory_panel.update_data(InventoryPanelData {
         items: [0; 40],
         items_p: [0; 40],
+        item_counts: [0; 40],
         worn: [0; 20],
         worn_p: [0; 20],
         citem: 0,
