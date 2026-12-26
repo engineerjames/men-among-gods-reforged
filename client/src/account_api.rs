@@ -64,6 +64,44 @@ pub fn check_server_status(base_url: &str) -> ServerLiveStatus {
     }
 }
 
+/// Fetches the message-of-the-day markup from the public `/world/motd` route.
+///
+/// Retries briefly on `429` like the other API helpers. The route works even
+/// while the game server is offline so the title screen can still show news.
+///
+/// # Arguments
+/// * `base_url` - API base URL.
+///
+/// # Returns
+/// * `Ok(markup)` with the raw MOTD markup (empty when none is set).
+/// * `Err(String)` when the request fails or the response cannot be parsed.
+pub fn fetch_motd(base_url: &str) -> Result<String, String> {
+    let url = format!("{}/world/motd", base_url.trim_end_matches('/'));
+    let client = cert_trust::build_reqwest_client_with_timeout(Duration::from_secs(5))?;
+    let mut last_status = None;
+    for attempt in 0..=2u32 {
+        let resp = client
+            .get(&url)
+            .send()
+            .map_err(|err| format!("MOTD request failed: {err}"))?;
+        let status = resp.status();
+        last_status = Some(status);
+        if status.is_success() {
+            let body: mag_core::motd::MotdPayload = resp
+                .json()
+                .map_err(|err| format!("Failed to parse MOTD response: {err}"))?;
+            return Ok(body.motd);
+        }
+        if status == StatusCode::TOO_MANY_REQUESTS && attempt < 2 {
+            std::thread::sleep(Duration::from_millis(150));
+            continue;
+        }
+        break;
+    }
+    let status = last_status.unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    Err(format!("MOTD fetch failed ({})", status.as_u16()))
+}
+
 /// Hashes a password into Argon2 PHC format using a deterministic salt.
 ///
 /// The result is what the API stores and checks, so it is a

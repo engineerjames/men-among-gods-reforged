@@ -4,7 +4,9 @@ use std::{
 };
 
 use crate::{
-    account_api, cert_trust, preferences,
+    account_api, cert_trust,
+    motd_feed::MotdFeed,
+    preferences,
     scenes::scene::{Scene, SceneType},
     state::AppState,
     ui::{
@@ -13,6 +15,7 @@ use crate::{
         forms::{
             cert_dialog::{CertDialog, CertDialogAction},
             login_form::{LoginForm, LoginFormAction},
+            motd_panel::MotdPanel,
         },
         keymodifiers::KeyModifiers,
         widget::{UiEvent, Widget},
@@ -47,6 +50,10 @@ pub struct LoginScene {
     controller_nav: ControllerNavState,
     /// On-screen keyboard for controller text input.
     keyboard: OnScreenKeyboard,
+    /// Background fetcher for the API's message of the day.
+    motd_feed: MotdFeed,
+    /// "Message of the Day" panel drawn right of the login form.
+    motd_panel: MotdPanel,
 }
 
 impl Default for LoginScene {
@@ -83,6 +90,8 @@ impl LoginScene {
             mouse_y: 0,
             controller_nav: ControllerNavState::new(),
             keyboard: OnScreenKeyboard::new(),
+            motd_feed: MotdFeed::new(),
+            motd_panel: MotdPanel::new(),
         };
         scene.refresh_saved_password();
         scene
@@ -208,11 +217,16 @@ impl Scene for LoginScene {
     }
 
     fn automation_targets(&self) -> Vec<(&'static str, crate::ui::widget::Bounds)> {
-        self.login_form.automation_targets()
+        let mut targets = self.login_form.automation_targets();
+        if self.motd_panel.is_visible() {
+            targets.push(("motd", *self.motd_panel.bounds()));
+        }
+        targets
     }
 
     fn on_enter(&mut self, app_state: &mut AppState<'_>) {
         self.refresh_saved_password();
+        self.motd_feed.refresh();
         if app_state.api.take_session_expired() {
             self.login_form.set_error(Some(
                 "Your session expired. Please sign in again.".to_owned(),
@@ -349,7 +363,9 @@ impl Scene for LoginScene {
             }
 
             // ── Normal (no dialog) ──────────────────────────────────────
-            self.login_form.handle_event(&ui_event);
+            if !self.motd_panel.handle_event(&ui_event) {
+                self.login_form.handle_event(&ui_event);
+            }
         }
 
         // Drain form actions unconditionally — controller nav events bypass
@@ -409,6 +425,10 @@ impl Scene for LoginScene {
         {
             app_state.api.base_url = url;
         }
+        self.motd_feed
+            .update(&app_state.api.base_url, account_api::fetch_motd);
+        self.motd_panel
+            .layout(*self.login_form.bounds(), self.motd_feed.markup());
 
         // Poll async login result.
         if self.is_submitting {
@@ -478,6 +498,7 @@ impl Scene for LoginScene {
 
         panning_background.render(&mut ctx)?;
         self.login_form.render(&mut ctx)?;
+        self.motd_panel.render(&mut ctx)?;
         self.keyboard.render(&mut ctx)?;
 
         if let Some(ref mut dialog) = self.cert_dialog {

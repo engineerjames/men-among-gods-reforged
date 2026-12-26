@@ -4,6 +4,7 @@ pub mod character_selection_form;
 pub mod delete_character_dialog;
 pub mod enter_reset_code_form;
 pub mod login_form;
+pub mod motd_panel;
 pub mod new_account_form;
 pub mod quit_confirm_dialog;
 pub mod request_reset_form;
