@@ -885,6 +885,16 @@ pub const POTION_TEMPLATE_IDS: &[usize] = &[
     IT_GOLEM_POTION,
 ];
 
+/// `Item::future3` slot counting how many potions have been drunk from a flask.
+///
+/// The count travels with the container through brewing (flask → potion →
+/// mixed potion) and back to the empty flask left behind after drinking.
+/// Slots `0` and `1` are reserved for item stacking (count / max stack).
+pub const ITEM_FLASK_USES_IDX: usize = 2;
+
+/// Number of potions that can be drunk from one flask before it breaks.
+pub const FLASK_MAX_USES: i32 = 3;
+
 /// Lab 6 potion variants (green/red/blue/brown) carried out of the labyrinth.
 pub const IT_LAB6_GREEN_POTION: usize = 635;
 pub const IT_LAB6_RED_POTION: usize = 637;

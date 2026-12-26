@@ -2,8 +2,8 @@ use crate::driver;
 use crate::game_state::GameState;
 use crate::god::God;
 use core::constants::{
-    CharacterFlags, IT_FLASK, IT_HEALING_POTION, IT_MANA_POTION, IT_PURPLE_FLOWER, IT_RED_FLOWER,
-    ItemFlags, POTION_TEMPLATE_IDS, USE_EMPTY,
+    CharacterFlags, FLASK_MAX_USES, IT_FLASK, IT_HEALING_POTION, IT_MANA_POTION, IT_PURPLE_FLOWER,
+    IT_RED_FLOWER, ITEM_FLASK_USES_IDX, ItemFlags, POTION_TEMPLATE_IDS, USE_EMPTY,
 };
 use core::string_operations::c_string_to_str;
 
@@ -63,7 +63,13 @@ pub(super) fn take_item_from_char(gs: &mut GameState, item_idx: usize, cn: usize
     gs.do_update_char(cn);
 }
 
-/// Replaces a consumed potion with an empty flask while preserving its slot.
+/// Empties a consumed potion back into its flask, or breaks a worn-out flask.
+///
+/// Each drink adds one use to the flask's wear counter
+/// (`future3[ITEM_FLASK_USES_IDX]`). Below [`FLASK_MAX_USES`] the potion is
+/// replaced in the same cursor or inventory slot by an empty flask carrying
+/// the new count, and the player is told how many uses remain; on the final
+/// use the flask breaks and is removed.
 ///
 /// # Arguments
 ///
@@ -73,10 +79,23 @@ pub(super) fn take_item_from_char(gs: &mut GameState, item_idx: usize, cn: usize
 ///
 /// # Returns
 ///
-/// * `true` when the item was a known potion and was replaced, otherwise `false`.
-fn replace_consumed_potion_with_flask(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
+/// * `true` when the item was a known potion and was handled, otherwise `false`.
+fn empty_consumed_potion(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     if !POTION_TEMPLATE_IDS.contains(&(gs.items[item_idx].temp as usize)) {
         return false;
+    }
+
+    let uses = gs.items[item_idx].future3[ITEM_FLASK_USES_IDX].max(0) + 1;
+    let remaining = FLASK_MAX_USES - uses;
+    if remaining <= 0 {
+        God::take_from_char(gs, item_idx, cn);
+        gs.items[item_idx].used = USE_EMPTY;
+        gs.do_character_log(
+            cn,
+            core::types::FontColor::Yellow,
+            "Your flask cracks and breaks after its final use.\n",
+        );
+        return true;
     }
 
     let mut flask = gs.item_templates[IT_FLASK];
@@ -85,7 +104,16 @@ fn replace_consumed_potion_with_flask(gs: &mut GameState, cn: usize, item_idx: u
     flask.x = 0;
     flask.y = 0;
     flask.flags |= ItemFlags::IF_UPDATE.bits();
+    flask.future3[ITEM_FLASK_USES_IDX] = uses;
     gs.items[item_idx] = flask;
+    gs.do_character_log(
+        cn,
+        core::types::FontColor::Yellow,
+        &format!(
+            "Your flask has {remaining} use{} remaining.\n",
+            if remaining == 1 { "" } else { "s" }
+        ),
+    );
     true
 }
 
@@ -433,8 +461,8 @@ pub fn use_driver(gs: &mut GameState, cn: usize, item_idx: usize, carried: bool)
     }
 
     // Potions leave their reusable container in the same cursor or inventory
-    // slot. Other use-destroy items are removed normally.
-    if !replace_consumed_potion_with_flask(gs, cn, item_idx) {
+    // slot until it wears out. Other use-destroy items are removed normally.
+    if !empty_consumed_potion(gs, cn, item_idx) {
         God::take_from_char(gs, item_idx, cn);
         gs.items[item_idx].used = USE_EMPTY;
     }
@@ -530,6 +558,37 @@ mod tests {
             assert_eq!(gs.characters[cn].citem, item_idx as u32);
             assert_eq!(gs.items[item_idx].temp as usize, IT_FLASK);
             assert_eq!(gs.items[item_idx].carried as usize, cn);
+        });
+    }
+
+    #[test]
+    fn flask_reports_remaining_uses_and_breaks_on_third_drink() {
+        with_test_gs(|gs| {
+            let (cn, nr) = add_test_player(gs);
+            crate::test_helpers::attach_test_socket(gs, nr);
+            let item_idx = 1;
+            gs.item_templates[IT_FLASK].used = USE_ACTIVE;
+            add_consumable(gs, cn, item_idx, IT_HEALING_POTION, false);
+
+            for (drink, expected) in [(1, "2 uses remaining"), (2, "1 use remaining")] {
+                gs.players[nr].tptr = 0;
+                use_driver(gs, cn, item_idx, true);
+                assert_eq!(gs.items[item_idx].temp as usize, IT_FLASK);
+                assert_eq!(gs.items[item_idx].future3[ITEM_FLASK_USES_IDX], drink);
+                assert!(crate::test_helpers::logged_text(gs, nr).contains(expected));
+
+                // Refill the same flask, keeping its wear.
+                let wear = gs.items[item_idx].future3[ITEM_FLASK_USES_IDX];
+                add_consumable(gs, cn, item_idx, IT_HEALING_POTION, false);
+                gs.items[item_idx].future3[ITEM_FLASK_USES_IDX] = wear;
+            }
+
+            gs.players[nr].tptr = 0;
+            use_driver(gs, cn, item_idx, true);
+
+            assert_eq!(gs.characters[cn].item[0], 0);
+            assert_eq!(gs.items[item_idx].used, USE_EMPTY);
+            assert!(crate::test_helpers::logged_text(gs, nr).contains("breaks"));
         });
     }
 
