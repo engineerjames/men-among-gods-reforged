@@ -330,7 +330,6 @@ pub fn teleport2(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
 ///
 /// * `gs` - Active game state used by this legacy driver hook.
 /// * `cn` - Character index executing this legacy driver hook.
-/// * `_item_idx` - Value passed through to the legacy `use_labyrinth` hook.
 ///
 /// # Returns
 ///
@@ -339,7 +338,7 @@ pub fn teleport2(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
 /// # Panics
 ///
 /// * Panics if any legacy id or index parameter used by `use_labyrinth` is outside the corresponding game-state collection.
-pub fn use_labyrinth(gs: &mut GameState, cn: usize, _item_idx: usize) -> bool {
+pub fn use_labyrinth(gs: &mut GameState, cn: usize) -> bool {
     let citem = gs.characters[cn].citem as usize;
     if citem != 0 && is_nolab_item(gs, citem) {
         let item_ref = c_string_to_str(&gs.items[citem].reference).to_owned();

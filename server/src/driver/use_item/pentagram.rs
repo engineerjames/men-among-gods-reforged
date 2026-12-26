@@ -550,9 +550,7 @@ pub fn use_pentagram(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
 
         if needs_spawn {
             let new_enemy = spawn_penta_enemy(gs, item_idx);
-            {
-                gs.items[item_idx].data[m] = new_enemy as u32;
-            };
+            gs.items[item_idx].data[m] = new_enemy as u32;
         }
     }
 

@@ -383,7 +383,7 @@ fn use_unstacked(gs: &mut GameState, cn: usize, item_idx: usize, carried: bool) 
             12 => use_scroll4(gs, cn, item_idx),
             13 => use_scroll5(gs, cn, item_idx),
             14 => use_chain(gs, cn, item_idx),
-            15 => use_labyrinth(gs, cn, item_idx),
+            15 => use_labyrinth(gs, cn),
             16 => use_ladder(gs, cn, item_idx),
             17 => rat_eye(gs, cn, item_idx),
             18 => skua_protect(gs, cn, item_idx),
