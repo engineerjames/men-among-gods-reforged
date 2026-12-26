@@ -123,6 +123,8 @@ fn queued_packets(gs: &GameState, nr: usize) -> Vec<&[u8]> {
 
 /// Collect the chat-log text queued for a player since the last tick flush.
 ///
+/// Delivers pending outbox lines first so they appear in the tick buffer.
+///
 /// # Arguments
 ///
 /// * `gs` - Active test game state.
@@ -131,7 +133,8 @@ fn queued_packets(gs: &GameState, nr: usize) -> Vec<&[u8]> {
 /// # Returns
 ///
 /// * Concatenated text of all queued `Log*` packets.
-pub(crate) fn logged_text(gs: &GameState, nr: usize) -> String {
+pub(crate) fn logged_text(gs: &mut GameState, nr: usize) -> String {
+    gs.flush_outbox();
     let mut bytes = Vec::new();
     for packet in queued_packets(gs, nr) {
         let log_start = ServerCommandType::Log0 as u8;
@@ -158,6 +161,34 @@ pub(crate) fn played_sounds(gs: &GameState, nr: usize) -> Vec<i32> {
         .filter(|packet| packet[0] == ServerCommandType::PlaySound as u8 && packet.len() >= 5)
         .map(|packet| i32::from_le_bytes(packet[1..5].try_into().expect("four bytes")))
         .collect()
+}
+
+/// Discard everything sent to a player so far, including outbox lines that
+/// have not been delivered to the tick buffer yet.
+///
+/// # Arguments
+///
+/// * `gs` - Active test game state.
+/// * `nr` - Player slot whose outgoing buffer is cleared.
+pub(crate) fn clear_sent(gs: &mut GameState, nr: usize) {
+    gs.flush_outbox();
+    gs.players[nr].tptr = 0;
+}
+
+/// Number of tick-buffer bytes sent to a player, after delivering pending
+/// outbox lines.
+///
+/// # Arguments
+///
+/// * `gs` - Active test game state.
+/// * `nr` - Player slot whose outgoing buffer is inspected.
+///
+/// # Returns
+///
+/// * The player's `tptr` once the outbox has been flushed.
+pub(crate) fn sent_len(gs: &mut GameState, nr: usize) -> usize {
+    gs.flush_outbox();
+    gs.players[nr].tptr
 }
 
 /// Overwrite a player's incoming packet buffer for a direct handler call.

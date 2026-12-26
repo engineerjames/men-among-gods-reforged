@@ -263,7 +263,8 @@ mod tests {
     use core::server_commands::{ServerCommand, ServerCommandData, ServerCommandType};
 
     /// Decode a player's queued tick buffer into (chat text, popups).
-    fn sent(gs: &GameState, nr: usize) -> (String, Vec<(AnnouncementKind, u32, String)>) {
+    fn sent(gs: &mut GameState, nr: usize) -> (String, Vec<(AnnouncementKind, u32, String)>) {
+        gs.flush_outbox();
         let buf = &gs.players[nr].tbuf[..gs.players[nr].tptr];
         let (mut chat, mut popups, mut off, mut last) = (Vec::new(), Vec::new(), 0, -1);
         while off < buf.len() {
@@ -283,7 +284,7 @@ mod tests {
     }
 
     fn clear(gs: &mut GameState, nr: usize) {
-        gs.players[nr].tptr = 0;
+        crate::test_helpers::clear_sent(gs, nr);
     }
 
     #[test]

@@ -2120,7 +2120,7 @@ mod tests {
     }
 
     fn reset_packets(gs: &mut GameState, nr: usize) {
-        gs.players[nr].tptr = 0;
+        crate::test_helpers::clear_sent(gs, nr);
         gs.players[nr].tbuf.fill(0);
     }
 
@@ -2353,14 +2353,14 @@ mod tests {
             packet[3..5].copy_from_slice(&(10u16).to_le_bytes());
             write_inbuf(gs, nr, &packet);
             plr_cmd_look_item(gs, nr);
-            assert!(gs.players[nr].tptr > 0);
+            assert!(crate::test_helpers::sent_len(gs, nr) > 0);
 
             reset_packets(gs, nr);
-            let old_tptr = gs.players[nr].tptr;
+            let old_tptr = crate::test_helpers::sent_len(gs, nr);
             packet[1..3].copy_from_slice(&(core::constants::SERVER_MAPX as u16).to_le_bytes());
             write_inbuf(gs, nr, &packet);
             plr_cmd_look_item(gs, nr);
-            assert_eq!(gs.players[nr].tptr, old_tptr);
+            assert_eq!(crate::test_helpers::sent_len(gs, nr), old_tptr);
             assert_eq!(gs.characters[cn].x, 10);
         });
     }
@@ -2604,7 +2604,7 @@ mod tests {
 
             write_inbuf(gs, nr, &build_u16_packet(3));
             plr_cmd_inv_look(gs, nr);
-            assert!(gs.players[nr].tptr > 0);
+            assert!(crate::test_helpers::sent_len(gs, nr) > 0);
 
             gs.characters[cn].flags |= CharacterFlags::BuildMode.bits();
             gs.characters[cn].item[5] = 10;
@@ -2612,7 +2612,7 @@ mod tests {
             write_inbuf(gs, nr, &build_u16_packet(5));
             plr_cmd_inv_look(gs, nr);
             assert_eq!(gs.characters[cn].citem, 0);
-            assert!(gs.players[nr].tptr > 0);
+            assert!(crate::test_helpers::sent_len(gs, nr) > 0);
         });
     }
 
@@ -2856,7 +2856,7 @@ mod tests {
             packet[5..9].copy_from_slice(&1u32.to_le_bytes());
             write_inbuf(gs, nr, &packet);
             plr_cmd_inv(gs, nr);
-            assert!(gs.players[nr].tptr > 0);
+            assert!(crate::test_helpers::sent_len(gs, nr) > 0);
 
             reset_packets(gs, nr);
             gs.characters[cn].item[2] = 11;
@@ -2864,7 +2864,7 @@ mod tests {
             packet[5..9].copy_from_slice(&2u32.to_le_bytes());
             write_inbuf(gs, nr, &packet);
             plr_cmd_inv(gs, nr);
-            assert!(gs.players[nr].tptr > 0);
+            assert!(crate::test_helpers::sent_len(gs, nr) > 0);
         });
     }
 
@@ -3240,7 +3240,7 @@ mod tests {
             gs.characters[cn].dir = core::constants::DX_RIGHT;
 
             plr_attack(gs, cn, false);
-            assert!(gs.players[nr].tptr > 0);
+            assert!(crate::test_helpers::sent_len(gs, nr) > 0);
 
             reset_packets(gs, nr);
             let target = 2;
@@ -3273,15 +3273,15 @@ mod tests {
                 gs.characters[cn].cerrno,
                 core::constants::ERR_SUCCESS as u16
             );
-            assert!(gs.players[nr].tptr > 0);
+            assert!(crate::test_helpers::sent_len(gs, nr) > 0);
 
             reset_packets(gs, nr);
             plr_bow(gs, cn);
-            assert!(gs.players[nr].tptr > 0);
+            assert!(crate::test_helpers::sent_len(gs, nr) > 0);
 
             reset_packets(gs, nr);
             plr_wave(gs, cn);
-            assert!(gs.players[nr].tptr > 0);
+            assert!(crate::test_helpers::sent_len(gs, nr) > 0);
         });
     }
 
@@ -3356,7 +3356,7 @@ mod tests {
             reset_packets(gs, nr);
             gs.characters[cn].skill_target2 = skills::SK_LIGHT as u16;
             plr_skill(gs, cn);
-            assert!(gs.players[nr].tptr > 0);
+            assert!(crate::test_helpers::sent_len(gs, nr) > 0);
         });
     }
 

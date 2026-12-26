@@ -87,6 +87,7 @@ fn plr_login_with_resolution(gs: &mut GameState, nr: usize) {
             }
         };
 
+    gs.flush_outbox();
     gs.players[nr].usnr = cn;
     gs.players[nr].login_ticket = 0;
     gs.players[nr].login_needs_server_id = needs_server_id_persist;
@@ -891,6 +892,7 @@ pub fn plr_api_login(gs: &mut GameState, nr: usize) {
     gs.players[nr].login_failure = None;
     gs.players[nr].login_persistence_queued = true;
     gs.players[nr].login_needs_server_id = false;
+    gs.flush_outbox();
     gs.players[nr].usnr = 0;
     gs.players[nr].api_account_id = 0;
     gs.players[nr].api_character_id = 0;

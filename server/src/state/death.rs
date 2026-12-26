@@ -589,6 +589,7 @@ impl GameState {
 
         if let Some((player_nr, c2)) = usurp_info {
             if Character::is_sane_character(c2) {
+                self.flush_outbox();
                 self.characters[c2].player = player_nr as i32;
                 self.players[player_nr].usnr = c2;
                 self.characters[c2].flags &= !CharacterFlags::ComputerControlledPlayer.bits();

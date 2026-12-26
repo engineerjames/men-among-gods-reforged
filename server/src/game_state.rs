@@ -100,6 +100,8 @@ pub struct GameState {
     // -- Network player slots --
     /// Per-connection player data (sockets, buffers, client-side caches).
     pub players: Vec<ServerPlayer>,
+    /// Chat-log lines queued by game logic, delivered by [`GameState::flush_outbox`].
+    pub outbox: crate::outbox::Outbox,
 
     // -- Counters (formerly Repository fields) --
     /// Tick at which the last population reset occurred.
@@ -220,6 +222,7 @@ impl GameState {
             players: (0..core::constants::MAXPLAYER)
                 .map(|_| ServerPlayer::new())
                 .collect(),
+            outbox: crate::outbox::Outbox::default(),
             last_population_reset_tick: 0,
             pending_creator_confirm: None,
             ice_cloak_clock: 0,

@@ -4,17 +4,16 @@ use std::cmp;
 use std::sync::OnceLock;
 
 use crate::game_state::GameState;
-use crate::server::ServerPlayer;
 use crate::talk::npc_hear;
 
 impl GameState {
     /// Port of `do_character_log(character_id, font, message)` from the original
     /// server sources.
     ///
-    /// Sends a log message to a character's associated player connection. If the
-    /// character has no player attached (and is not a special temp viewer), the
-    /// message is skipped. This wrapper validates the character->player mapping
-    /// before delegating to `do_log`.
+    /// Queues a log message for a character's associated player connection on
+    /// [`GameState::outbox`]. If the character has no player attached (and is
+    /// not a special temp viewer), the message is skipped. Delivery happens in
+    /// [`GameState::flush_outbox`].
     ///
     /// # Arguments
     /// * `character_id` - Character id to receive the message
@@ -26,57 +25,54 @@ impl GameState {
         font: core::types::FontColor,
         message: &str,
     ) {
-        let ch = &mut self.characters[character_id];
-        if ch.player == 0 && ch.temp != CT_LGUARD as u16 {
-            return;
-        }
-
-        // TODO: Think of a better way to handle newlines
-        let message_with_newline = if message.ends_with('\n') {
-            message.to_owned()
-        } else {
-            format!("{}\n", message)
-        };
-
-        self.do_log(character_id, font, &message_with_newline);
+        self.outbox
+            .character_log(character_id, &self.characters[character_id], font, message);
     }
 
     /// Port of `do_log(character_id, font, message)` from the original server.
     ///
-    /// Sends a log message directly to the player's network connection. Long
-    /// lines are split into 15-byte chunks and transmitted as `SV_LOG` packets.
-    /// Performs validation of the associated player and finds the matching
-    /// player index before sending.
+    /// Queues a log message for the character's player without the
+    /// `do_character_log` filtering; see [`crate::outbox::Outbox::log`].
     ///
     /// # Arguments
     /// * `cn` - Character whose player will receive the message
     /// * `font` - Color/font modifier for the message
     /// * `message` - Message text (may be longer than a single packet)
     fn do_log(&mut self, cn: usize, font: core::types::FontColor, message: &str) {
-        log::debug!(
-            "do_log: cn={}, font={:?}, message='{}'",
-            cn,
-            font,
-            message.strip_suffix('\n').unwrap_or("")
-        );
+        self.outbox.log(cn, &self.characters[cn], font, message);
+    }
+
+    /// Deliver every queued [`crate::outbox::Outbox`] line to its player's
+    /// tick buffer, oldest first.
+    ///
+    /// A line is dropped (and the stale `ch.player` link cleared) when its
+    /// player slot no longer belongs to the addressed character. Each line is
+    /// split into 15-byte chunks and transmitted as `SV_LOG` packets.
+    ///
+    /// Lines queued while flushing (for example by a disconnect triggered by a
+    /// tick-buffer overflow) are delivered by the same call.
+    pub(crate) fn flush_outbox(&mut self) {
+        while let Some(line) = self.outbox.pop_front() {
+            self.deliver_log(line);
+        }
+    }
+
+    /// Packetize one queued log line into its player's tick buffer.
+    ///
+    /// # Arguments
+    /// * `line` - Line resolved to a player slot when it was queued.
+    fn deliver_log(&mut self, line: crate::outbox::PendingLog) {
+        let crate::outbox::PendingLog { cn, nr, font, text } = line;
+
+        if self.players[nr].usnr != cn {
+            if self.characters[cn].player == nr as i32 {
+                self.characters[cn].player = 0;
+            }
+            return;
+        }
+
         let mut buffer: [u8; 16] = [0; 16];
-
-        let player_number = self.characters[cn].player as usize;
-
-        if !ServerPlayer::is_sane_player(player_number) {
-            log::error!(
-                "do_log: Character {} has invalid player number: {}",
-                cn,
-                player_number
-            );
-            return;
-        }
-
-        if self.players[player_number].usnr != cn {
-            self.characters[cn].player = 0;
-            return;
-        }
-        let bytes = message.as_bytes();
+        let bytes = text.as_bytes();
         let len = bytes.len();
         let mut pos = 0usize;
 
@@ -93,7 +89,7 @@ impl GameState {
                 *b = 0;
             }
 
-            crate::network_manager::xsend(self, player_number, &buffer, 16);
+            crate::network_manager::xsend_unflushed(self, nr, &buffer, 16);
 
             pos += take;
             if pos >= len {
@@ -576,5 +572,61 @@ impl GameState {
                 npc_hear(self, npc, cn, text);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::server_commands::ServerCommandType;
+    use core::types::FontColor;
+
+    use crate::game_state::GameState;
+    use crate::test_helpers::{
+        add_test_player, attach_test_socket, logged_text, played_sounds, with_test_gs,
+    };
+
+    #[test]
+    fn character_log_is_queued_until_flushed() {
+        with_test_gs(|gs| {
+            let (cn, nr) = add_test_player(gs);
+            attach_test_socket(gs, nr);
+
+            gs.do_character_log(cn, FontColor::Green, "hello");
+            assert_eq!(gs.players[nr].tptr, 0);
+            assert!(!gs.outbox.is_empty());
+
+            assert_eq!(logged_text(gs, nr), "hello\n");
+            assert!(gs.outbox.is_empty());
+        });
+    }
+
+    #[test]
+    fn queued_log_precedes_later_direct_packets() {
+        with_test_gs(|gs| {
+            let (cn, nr) = add_test_player(gs);
+            attach_test_socket(gs, nr);
+
+            gs.do_character_log(cn, FontColor::Green, "before");
+            GameState::char_play_sound(gs, cn, 7, 0, 0);
+
+            assert_eq!(gs.players[nr].tbuf[0], ServerCommandType::Log2 as u8);
+            assert_eq!(played_sounds(gs, nr), [7]);
+            assert_eq!(logged_text(gs, nr), "before\n");
+        });
+    }
+
+    #[test]
+    fn stale_slot_mapping_drops_line_and_clears_link() {
+        with_test_gs(|gs| {
+            let (cn, nr) = add_test_player(gs);
+            attach_test_socket(gs, nr);
+
+            gs.do_character_log(cn, FontColor::Red, "lost");
+            gs.players[nr].usnr = 0;
+            gs.flush_outbox();
+
+            assert_eq!(gs.players[nr].tptr, 0);
+            assert_eq!(gs.characters[cn].player, 0);
+        });
     }
 }

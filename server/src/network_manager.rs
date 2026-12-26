@@ -27,7 +27,8 @@ pub fn disconnect_after_tick_overflow(gs: &mut GameState, player_id: usize) {
 
 /// Send bytes to a player's tick buffer.
 ///
-/// Copies up to `length` bytes from `data` into the player's `tbuf`.
+/// Delivers any queued [`crate::outbox::Outbox`] lines first so chat output
+/// keeps its position relative to directly sent packets, then appends `data`.
 /// If the buffer overflows the player is disconnected.
 ///
 /// # Arguments
@@ -37,6 +38,24 @@ pub fn disconnect_after_tick_overflow(gs: &mut GameState, player_id: usize) {
 /// * `data` - Data buffer used by this function.
 /// * `length` - Value passed to `xsend`.
 pub fn xsend(gs: &mut GameState, player_id: usize, data: &[u8], length: usize) {
+    if !gs.outbox.is_empty() {
+        gs.flush_outbox();
+    }
+    xsend_unflushed(gs, player_id, data, length);
+}
+
+/// Append bytes to a player's tick buffer without flushing the outbox.
+///
+/// Only [`GameState::flush_outbox`] should call this directly; everything
+/// else goes through [`xsend`].
+///
+/// # Arguments
+///
+/// * `gs` - Active game state used by this function.
+/// * `player_id` - Player slot whose `tbuf` receives the bytes.
+/// * `data` - Data buffer used by this function.
+/// * `length` - Number of bytes of `data` to append.
+pub(crate) fn xsend_unflushed(gs: &mut GameState, player_id: usize, data: &[u8], length: usize) {
     let send_len = std::cmp::min(length, data.len());
 
     if player_id < 1 || player_id >= gs.players.len() {

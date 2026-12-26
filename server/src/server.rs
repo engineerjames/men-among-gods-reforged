@@ -2367,6 +2367,8 @@ impl Server {
     ///
     /// * `gs` - Mutable reference to the unified game state.
     fn compress_ticks(&mut self, gs: &mut GameState) {
+        gs.flush_outbox();
+
         let header_from_int = |v: i32| {
             let b = v.to_ne_bytes();
             [b[0], b[1]]
@@ -2632,6 +2634,9 @@ impl Server {
             return;
         };
 
+        // Lines still queued for the slot's previous connection must not
+        // reach the new one.
+        gs.flush_outbox();
         gs.players[n] = ServerPlayer::new();
         gs.players[n].sock = Some(stream);
         gs.players[n].addr = addr_u32;

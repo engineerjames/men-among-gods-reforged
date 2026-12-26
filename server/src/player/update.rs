@@ -731,6 +731,8 @@ pub fn with_player_ctx<R>(
     nr: usize,
     f: impl FnOnce(&mut PlayerUpdateCtx) -> R,
 ) -> R {
+    // The context writes `tbuf` directly, so queued chat must land first.
+    gs.flush_outbox();
     let cn = gs.players[nr].usnr;
 
     let (result, deferred) = {
@@ -863,6 +865,8 @@ fn claim_see_maps<'a>(jobs: &mut [PlayerUpdateJob<'a>], see_map: &'a mut [SeeMap
 ///
 /// * Summary of the pass.
 pub fn run_player_updates(gs: &mut GameState, pool: Option<&rayon::ThreadPool>) -> UpdateSummary {
+    // Workers write `tbuf` directly, so queued chat must land first.
+    gs.flush_outbox();
     let targets = collect_update_targets(gs);
 
     match pool {
@@ -1382,7 +1386,7 @@ mod tests {
                 assert_eq!(first.players_updated, PLAYERS);
                 assert_eq!(first.parallel, pool.is_some());
                 for nr in 1..=PLAYERS {
-                    gs.players[nr].tptr = 0;
+                    crate::test_helpers::clear_sent(gs, nr);
                 }
                 gs.globals.ticker += 1;
                 move_char(gs, 1, 1);

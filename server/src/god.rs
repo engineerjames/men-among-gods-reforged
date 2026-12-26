@@ -4041,6 +4041,7 @@ impl God {
         gs.characters[co].flags |= CharacterFlags::Usurp.bits();
         gs.characters[co].player = nr;
 
+        gs.flush_outbox();
         if let Some(player) = gs.players.get_mut(nr as usize) {
             player.usnr = co;
         }
@@ -4087,6 +4088,7 @@ impl God {
             let nr = gs.characters[cn].player;
             gs.characters[co].player = nr;
 
+            gs.flush_outbox();
             if let Some(player) = gs.players.get_mut(nr as usize) {
                 player.usnr = co;
             }

@@ -468,13 +468,13 @@ mod tests {
             assert!(log.contains("Not in my tavern, Bob!"), "{log}");
             assert!(!log.contains("Charge!"), "{log}");
 
-            gs.players[nr].tptr = 0;
+            crate::test_helpers::clear_sent(gs, nr);
             gs.characters[2].temp = 99;
             write_ascii_into_fixed(&mut gs.characters[2].text[1], "Charge, %s!");
             crate::driver::npc_saytext_n(gs, 2, 1, Some("Bob"));
             assert!(logged_text(gs, nr).contains("Charge, Bob!"));
 
-            gs.players[nr].tptr = 0;
+            crate::test_helpers::clear_sent(gs, nr);
             gs.characters[2].temp = 7; // shop guard; its cry names the target
             crate::driver::npc_saytext_n(gs, 2, 0, None);
             assert!(logged_text(gs, nr).is_empty());
@@ -516,7 +516,7 @@ mod tests {
             assert_eq!(played_sounds(gs, nr), [15]);
 
             // Seeing the player again during the same visit neither greets nor warns.
-            gs.players[nr].tptr = 0;
+            crate::test_helpers::clear_sent(gs, nr);
             crate::driver::npc_see(gs, 2, player);
             assert!(logged_text(gs, nr).is_empty());
             assert!(played_sounds(gs, nr).is_empty());

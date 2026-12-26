@@ -990,7 +990,7 @@ mod tests {
             assert!(first.contains("big as a man's fist"));
             assert!(first.contains("safety in an instant."));
             assert!(!first.contains("catacombs"));
-            gs.players[nr].tptr = 0;
+            crate::test_helpers::clear_sent(gs, nr);
             gs.globals.ticker += DEFAULT_DELAY_SECONDS as i32 * TICKS - 1;
             crate::driver::npc_see(gs, 2, player);
             crate::driver::npc_see(gs, 2, 3);
@@ -1025,12 +1025,12 @@ mod tests {
             (gs.characters[player].x, gs.characters[player].y) = (400 + HEARING_RADIUS - 1, 400);
 
             crate::talk::answer_greeting(gs, 2, player);
-            gs.players[nr].tptr = 0;
+            crate::test_helpers::clear_sent(gs, nr);
             gs.globals.ticker += DEFAULT_DELAY_SECONDS as i32 * TICKS;
             tick(gs);
             assert!(logged_text(gs, nr).contains("catacombs"));
 
-            gs.players[nr].tptr = 0;
+            crate::test_helpers::clear_sent(gs, nr);
             // Cross the talk-range edge without leaving the hearing square.
             let (inside, outside) = (400 + TALK_RANGE as i16, 400 + HEARING_RADIUS);
             for x in [inside, outside, inside] {
@@ -1062,7 +1062,7 @@ mod tests {
             crate::driver::npc_see(gs, 2, player);
             assert!(logged_text(gs, nr).contains("First Bank of Aston"));
 
-            gs.players[nr].tptr = 0;
+            crate::test_helpers::clear_sent(gs, nr);
             look(gs, 2, player);
             tick(gs);
             crate::driver::npc_see(gs, 2, player);
@@ -1138,7 +1138,7 @@ mod tests {
             assert_eq!(gs.characters[player].skill[skills::SK_RESIST][0], 0);
 
             // The hand-in queues non-log packets, so inspect only the delayed beat.
-            gs.players[nr].tptr = 0;
+            crate::test_helpers::clear_sent(gs, nr);
             gs.globals.ticker += DEFAULT_DELAY_SECONDS as i32 * TICKS;
             tick(gs);
             let log = logged_text(gs, nr);
@@ -1154,7 +1154,7 @@ mod tests {
         with_test_gs(|gs| {
             let (player, nr) = serena_and_player_with_sword(gs);
             assert!(crate::driver::npc_sight_turn_in(gs, 2, player, 20));
-            gs.players[nr].tptr = 0;
+            crate::test_helpers::clear_sent(gs, nr);
             gs.characters[player].x += HEARING_RADIUS + 1;
             tick(gs);
             let log = logged_text(gs, nr);
@@ -1176,7 +1176,7 @@ mod tests {
                 (skills::SK_STUN, "complete revitalization"),
                 (skills::SK_IMMUN, "grants immunity at a cost"),
             ] {
-                gs.players[nr].tptr = 0;
+                crate::test_helpers::clear_sent(gs, nr);
                 interact(
                     gs,
                     2,

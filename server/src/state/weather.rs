@@ -384,7 +384,7 @@ mod tests {
             gs.players[nr].weather_intensity = 200;
             gs.players[nr].weather_flags = WeatherFlags::Override.bits();
             gs.players[nr].weather_expire_tick = 10_000;
-            gs.players[nr].tptr = 0;
+            crate::test_helpers::clear_sent(gs, nr);
 
             // Force the throttle window for this player.
             let phase = (nr as u32) % WEATHER_TICK_PERIOD;
@@ -418,7 +418,7 @@ mod tests {
             // Force throttle window.
             let phase = (nr as u32) % WEATHER_TICK_PERIOD;
             gs.globals.ticker = phase as i32;
-            gs.players[nr].tptr = 0;
+            crate::test_helpers::clear_sent(gs, nr);
 
             weather_tick(gs, nr);
             assert_eq!(
@@ -442,7 +442,7 @@ mod tests {
 
             let phase = (nr as u32) % WEATHER_TICK_PERIOD;
             gs.globals.ticker = phase as i32;
-            gs.players[nr].tptr = 0;
+            crate::test_helpers::clear_sent(gs, nr);
 
             weather_tick(gs, nr);
             assert_eq!(gs.players[nr].weather_kind, WeatherKind::None as u8);
@@ -489,11 +489,11 @@ mod tests {
 
             let phase = (nr as u32) % WEATHER_TICK_PERIOD;
             gs.globals.ticker = phase as i32;
-            gs.players[nr].tptr = 0;
+            crate::test_helpers::clear_sent(gs, nr);
 
             weather_tick(gs, nr);
             let start_msg = core::weather::weather_start_message(WeatherKind::Fireflies).unwrap();
-            let tptr = gs.players[nr].tptr;
+            let tptr = crate::test_helpers::sent_len(gs, nr);
             let logged = reconstruct_logged_text(&gs.players[nr].tbuf, 10, tptr);
             assert!(
                 logged.contains(start_msg),
@@ -502,12 +502,12 @@ mod tests {
 
             // Now clear the area's active weather and re-run on the next throttle window.
             gs.area_weather[idx].active = None;
-            gs.players[nr].tptr = 0;
+            crate::test_helpers::clear_sent(gs, nr);
             gs.globals.ticker += WEATHER_TICK_PERIOD as i32;
 
             weather_tick(gs, nr);
             let stop_msg = core::weather::weather_stop_message(WeatherKind::Fireflies).unwrap();
-            let tptr = gs.players[nr].tptr;
+            let tptr = crate::test_helpers::sent_len(gs, nr);
             let logged = reconstruct_logged_text(&gs.players[nr].tbuf, 10, tptr);
             assert!(
                 logged.contains(stop_msg),
@@ -642,7 +642,7 @@ mod tests {
             // Pick a ticker >= expire and aligned to phase.
             let ticker = ((100u32 / WEATHER_TICK_PERIOD) + 1) * WEATHER_TICK_PERIOD + phase;
             gs.globals.ticker = ticker as i32;
-            gs.players[nr].tptr = 0;
+            crate::test_helpers::clear_sent(gs, nr);
 
             weather_tick(gs, nr);
 

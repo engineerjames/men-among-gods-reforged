@@ -16,6 +16,7 @@ mod lab9;
 mod live_status;
 mod network_manager;
 mod npc_speech;
+mod outbox;
 mod path_finding;
 mod player;
 mod player_logging;

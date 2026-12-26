@@ -1385,7 +1385,7 @@ mod tests {
     }
 
     fn reset_tbuf(gs: &mut GameState, nr: usize) {
-        gs.players[nr].tptr = 0;
+        crate::test_helpers::clear_sent(gs, nr);
         gs.players[nr].tbuf.fill(0);
     }
 
