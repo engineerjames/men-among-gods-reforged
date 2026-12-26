@@ -1,7 +1,7 @@
 use core::{
     constants::{CharacterFlags, SPEEDTAB, TICKS},
     logout_reasons::LogoutReason,
-    server_commands::ServerCommandType,
+    server_commands::{ITEM_COUNT_PACKET_LEN, ItemCountArea, ServerCommandType, encode_item_count},
 };
 
 use crate::{
@@ -771,6 +771,22 @@ fn plr_change_stats(ctx: &mut PlayerUpdateCtx) {
             ctx.xsend(&buf, 9);
             ctx.player.cpl.item[i] = in_idx as i32;
         }
+
+        // Singles report 0 so the client only ever hears about real stacks.
+        let count = match in_idx {
+            0 => 0,
+            _ => match items[in_idx].stack_count() {
+                1 => 0,
+                n => n.min(u32::from(u16::MAX)) as u16,
+            },
+        };
+        if count != ctx.player.cpl.item_count[i] {
+            ctx.xsend(
+                &encode_item_count(ItemCountArea::Inventory, i as u8, u32::from(count)),
+                ITEM_COUNT_PACKET_LEN,
+            );
+            ctx.player.cpl.item_count[i] = count;
+        }
     }
 
     // worn (20)
@@ -963,6 +979,22 @@ fn plr_change_stats(ctx: &mut PlayerUpdateCtx) {
 
         ctx.xsend(&buf, 5);
         ctx.player.cpl.citem = in_idx as i32;
+    }
+
+    let count = if in_idx != 0 && (in_idx & 0x80000000) == 0 {
+        match items[in_idx].stack_count() {
+            1 => 0,
+            n => n.min(u32::from(u16::MAX)) as u16,
+        }
+    } else {
+        0
+    };
+    if count != ctx.player.cpl.citem_count {
+        ctx.xsend(
+            &encode_item_count(ItemCountArea::Cursor, 0, u32::from(count)),
+            ITEM_COUNT_PACKET_LEN,
+        );
+        ctx.player.cpl.citem_count = count;
     }
 }
 
@@ -1648,6 +1680,49 @@ mod tests {
             change_stats(gs, nr);
             assert_eq!(gs.players[nr].tbuf[0], ServerCommandType::SetCharObj as u8);
             assert_eq!(gs.players[nr].tbuf[1], 39);
+        });
+    }
+
+    #[test]
+    fn plr_change_stats_sends_stack_counts_only_on_change() {
+        with_test_gs(|gs| {
+            let (cn, nr) = add_test_player(gs);
+            attach_test_socket(gs, nr);
+            gs.players[nr].cpl.name = gs.characters[cn].name;
+
+            gs.items[10].used = USE_ACTIVE;
+            gs.items[10].set_stack_count(5);
+            gs.characters[cn].item[3] = 10;
+            change_stats(gs, nr);
+            let tbuf = &gs.players[nr].tbuf;
+            assert_eq!(tbuf[0], ServerCommandType::SetCharItem as u8);
+            assert_eq!(
+                tbuf[9..14],
+                encode_item_count(ItemCountArea::Inventory, 3, 5)
+            );
+
+            reset_tbuf(gs, nr);
+            change_stats(gs, nr);
+            assert_eq!(gs.players[nr].tptr, 0);
+
+            gs.items[10].set_stack_count(1);
+            change_stats(gs, nr);
+            assert_eq!(
+                gs.players[nr].tbuf[..5],
+                encode_item_count(ItemCountArea::Inventory, 3, 0)
+            );
+
+            reset_tbuf(gs, nr);
+            gs.characters[cn].item[3] = 0;
+            gs.players[nr].cpl.item[3] = 0;
+            gs.items[10].set_stack_count(7);
+            gs.characters[cn].citem = 10;
+            change_stats(gs, nr);
+            assert_eq!(gs.players[nr].tbuf[0], ServerCommandType::SetCharObj as u8);
+            assert_eq!(
+                gs.players[nr].tbuf[5..10],
+                encode_item_count(ItemCountArea::Cursor, 0, 7)
+            );
         });
     }
 

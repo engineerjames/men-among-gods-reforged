@@ -13,6 +13,7 @@ pub(crate) mod economy;
 pub(crate) mod inventory;
 pub(crate) mod logging;
 pub(crate) mod player_actions;
+pub(crate) mod stacking;
 pub(crate) mod stats;
 pub(crate) mod visibility;
 pub(crate) mod weather;

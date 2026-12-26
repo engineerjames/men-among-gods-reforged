@@ -1,7 +1,7 @@
 # journal_reference_pages.uiscript — UI test for the Journal reference pages.
 #
 # Registers a fresh account, creates a character, enters the world, opens the
-# Journal (J), and screenshots the Weapons, Ability Stats, Commands, and Labyrinth pages,
+# Journal (J), and screenshots the Weapons, Ability Stats, Commands, Controls, and Labyrinth pages,
 # scrolling each to check the tables lay out and scroll correctly. Inspect the
 # screenshots: every category should fit in the left nav, the Weapons tables
 # should show a Weapon Skill column, and no table text should overflow.
@@ -95,11 +95,21 @@ end
 wait 0.5
 screenshot ${MAG_AUTO_RUN_DIR}/screens/08-commands-bottom.png
 
+# Controls.
+click @game.journal_controls
+wait 0.5
+screenshot ${MAG_AUTO_RUN_DIR}/screens/09-controls.png
+repeat 20
+  wheel -1 @game.journal_content
+end
+wait 0.5
+screenshot ${MAG_AUTO_RUN_DIR}/screens/10-controls-bottom.png
+
 # Labyrinth overview + a subcategory row.
 click @game.journal_labyrinth
 wait 0.5
-screenshot ${MAG_AUTO_RUN_DIR}/screens/09-labyrinth-overview.png
+screenshot ${MAG_AUTO_RUN_DIR}/screens/11-labyrinth-overview.png
 click @game.journal_labyrinth_the_gatekeeper
 wait 0.5
-screenshot ${MAG_AUTO_RUN_DIR}/screens/10-gatekeeper.png
+screenshot ${MAG_AUTO_RUN_DIR}/screens/12-gatekeeper.png
 quit

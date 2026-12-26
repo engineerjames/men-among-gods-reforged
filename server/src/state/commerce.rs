@@ -140,9 +140,12 @@ impl GameState {
                 return;
             }
 
-            // Calculate price with barter
+            // Calculate price with barter; a stack sells as a whole.
+            let count = self.items[item_idx].stack_count();
             let value = self.do_item_value(item_idx);
-            let price = self.barter(cn, value as i32, 0);
+            let price = self
+                .barter(cn, value as i32, 0)
+                .saturating_mul(count as i32);
 
             // Check if merchant can afford it
             let merchant_gold = self.characters[co].gold;
@@ -182,15 +185,15 @@ impl GameState {
                 price % 100
             );
 
+            let what = if count > 1 {
+                format!("{count} x {item_ref}")
+            } else {
+                format!("a {item_ref}")
+            };
             self.do_character_log(
                 cn,
                 FontColor::Yellow,
-                &format!(
-                    "You sold a {} for {}G {}S.\n",
-                    item_ref,
-                    price / 100,
-                    price % 100
-                ),
+                &format!("You sold {} for {}G {}S.\n", what, price / 100, price % 100),
             );
 
             // Update item template statistics
@@ -230,13 +233,22 @@ impl GameState {
                             0
                         };
 
-                        if !God::take_from_char(self, item_idx, co) {
-                            log::error!(
-                                "do_shop_char: god_take_from_char({}, {}) failed",
-                                item_idx,
-                                co
-                            );
-                        }
+                        // Merchants sell one item off a stack per click.
+                        let item_idx = if is_merchant && self.items[item_idx].stack_count() > 1 {
+                            let Some(single) = self.split_item_stack(item_idx, 1) else {
+                                return;
+                            };
+                            single
+                        } else {
+                            if !God::take_from_char(self, item_idx, co) {
+                                log::error!(
+                                    "do_shop_char: god_take_from_char({}, {}) failed",
+                                    item_idx,
+                                    co
+                                );
+                            }
+                            item_idx
+                        };
 
                         let gave_success = God::give_character_item(self, cn, item_idx);
 
@@ -543,7 +555,7 @@ impl GameState {
             cost += 20000;
         }
 
-        cost * DEPOT_RENT_PERCENT / 100
+        cost.saturating_mul(item.stack_count() as i32) * DEPOT_RENT_PERCENT / 100
     }
 
     /// Port of `do_add_depot(int cn, int in)` from `svr_do.cpp`
@@ -608,7 +620,9 @@ impl GameState {
                 for n in 0..62 {
                     let item_idx = self.characters[cn].depot[n];
                     if item_idx != 0 {
-                        let value = self.do_item_value(item_idx as usize);
+                        let value = self
+                            .do_item_value(item_idx as usize)
+                            .saturating_mul(self.items[item_idx as usize].stack_count());
                         if value < cheapest_value {
                             cheapest_value = value;
                             cheapest_slot = Some(n);
@@ -749,14 +763,38 @@ impl GameState {
                 return;
             }
 
-            // Calculate storage cost
+            let item_ref = c_string_to_str(&self.items[item_idx].reference).to_owned();
+
+            // Top up matching depot stacks first; only a remainder needs a new slot.
+            let mut merged = 0;
+            for n in 0..62 {
+                let into = self.characters[co].depot[n] as usize;
+                if into != 0 {
+                    merged += self.merge_item_stack(item_idx, into, 0);
+                }
+                if self.items[item_idx].used == core::constants::USE_EMPTY {
+                    break;
+                }
+            }
+            if merged > 0 {
+                self.characters[co].set_do_update_flags();
+            }
+            if self.items[item_idx].used == core::constants::USE_EMPTY {
+                self.characters[cn].citem = 0;
+                self.do_character_log(
+                    cn,
+                    FontColor::Yellow,
+                    &format!("You deposited {}.\n", item_ref),
+                );
+                chlog!(cn, "Deposited {} x {} into depot stacks", merged, item_ref);
+                return;
+            }
+
             let storage_cost = self.do_depot_cost(item_idx);
 
             // Try to add to depot
             if self.do_add_depot(co, item_idx) {
                 self.characters[cn].citem = 0;
-
-                let item_ref = c_string_to_str(&self.items[item_idx].reference).to_owned();
 
                 let item_name = self.items[item_idx].get_name().to_owned();
 

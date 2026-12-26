@@ -173,6 +173,22 @@ pub const INV_DESTROY_CITEM: u32 = 9;
 /// order (same result as `/sort` with no arguments).
 pub const INV_SORT: u32 = 10;
 
+/// `CmdInv` sub-action (`what`) that splits a stack in backpack slot `n`,
+/// putting `selected_char` items (clamped to `1..count`) on the empty cursor.
+pub const INV_SPLIT: u32 = 11;
+
+/// Index in [`crate::types::Item::future3`] holding a runtime item's stack
+/// size (`0` and `1` both mean a single item).
+pub const ITEM_STACK_COUNT_IDX: usize = 0;
+
+/// Index in [`crate::types::Item::future3`] holding an item template's maximum
+/// stack size (`0`/`1` = not stackable).
+pub const ITEM_STACK_MAX_IDX: usize = 1;
+
+/// Upper bound on any template's stack size (keeps counts inside the
+/// `u16` wire field and readable in a 35px inventory cell).
+pub const MAX_ITEM_STACK: u32 = 100;
+
 /// Sprite IDs the server sends for carried gold (`citem` with the
 /// `0x80000000` bit set), ordered from smallest to largest amount.
 pub const MONEY_CURSOR_SPRITES: [i32; 7] = [37, 38, 39, 40, 41, 120, 121];

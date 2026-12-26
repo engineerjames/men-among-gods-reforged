@@ -1,6 +1,10 @@
 //! Item structure
 
-use crate::{constants::ItemFlags, skills::MAX_SKILLS, string_operations::c_string_to_str};
+use crate::{
+    constants::{ITEM_STACK_COUNT_IDX, ITEM_STACK_MAX_IDX, ItemFlags, MAX_ITEM_STACK},
+    skills::MAX_SKILLS,
+    string_operations::c_string_to_str,
+};
 use bincode::{Decode, Encode};
 
 /// Item structure
@@ -216,7 +220,108 @@ impl Item {
     pub fn is_sane_item(item_id: usize) -> bool {
         (item_id > 0) && (item_id < crate::constants::MAXITEM)
     }
+
+    /// Number of items in this stack (an unstacked item counts as one).
+    ///
+    /// # Returns
+    ///
+    /// * The stack size, always at least `1`.
+    pub fn stack_count(&self) -> u32 {
+        self.future3[ITEM_STACK_COUNT_IDX].max(1) as u32
+    }
+
+    /// Set the number of items in this stack.
+    ///
+    /// A single item is stored as `0` so unstacked items keep the legacy
+    /// all-zero `future3` layout.
+    ///
+    /// # Arguments
+    ///
+    /// * `count` - New stack size; `0` and `1` both store a single item.
+    pub fn set_stack_count(&mut self, count: u32) {
+        self.future3[ITEM_STACK_COUNT_IDX] = if count <= 1 {
+            0
+        } else {
+            count.min(i32::MAX as u32) as i32
+        };
+    }
+
+    /// Maximum stack size for items created from this template.
+    ///
+    /// Only templates that never change after creation may stack: nothing
+    /// wearable, ageing, damageable, activatable, unique, magical-spell or
+    /// money-like, so every copy stays interchangeable. Any other template
+    /// reports `1` even when a larger maximum is configured.
+    ///
+    /// # Returns
+    ///
+    /// * The configured maximum (capped at [`MAX_ITEM_STACK`]), or `1` when
+    ///   the template does not stack.
+    pub fn stack_limit(&self) -> u32 {
+        let max = self.future3[ITEM_STACK_MAX_IDX];
+        let changes = self.placement != 0
+            || self.max_age != [0, 0]
+            || self.max_damage != 0
+            || self.active != 0
+            || ItemFlags::from_bits_truncate(self.flags).intersects(NON_STACKABLE_FLAGS);
+        if max <= 1 || changes {
+            1
+        } else {
+            (max as u32).min(MAX_ITEM_STACK)
+        }
+    }
+
+    /// Whether `other` is an identical copy that may share a stack with this item.
+    ///
+    /// Compares every field except the per-slot bookkeeping (position,
+    /// carrier, stack size, client update flag and trade timestamps), so a copy
+    /// that was changed in any way after creation never merges. The template's
+    /// [`Item::stack_limit`] must still be checked separately.
+    ///
+    /// # Arguments
+    ///
+    /// * `other` - Candidate item to merge with.
+    ///
+    /// # Returns
+    ///
+    /// * `true` when both items are in use, share a template and are otherwise identical.
+    pub fn stacks_with(&self, other: &Item) -> bool {
+        let normalized = |item: &Item| Item {
+            x: 0,
+            y: 0,
+            carried: 0,
+            t_bought: 0,
+            t_sold: 0,
+            flags: item.flags & !ItemFlags::IF_UPDATE.bits(),
+            future3: {
+                let mut future3 = item.future3;
+                future3[ITEM_STACK_COUNT_IDX] = 0;
+                future3
+            },
+            ..*item
+        };
+        self.used != 0
+            && other.used != 0
+            && self.temp == other.temp
+            && normalized(self) == normalized(other)
+    }
 }
+
+/// Item flags that rule a template out of stacking (see [`Item::stack_limit`]).
+const NON_STACKABLE_FLAGS: ItemFlags = ItemFlags::IF_MONEY
+    .union(ItemFlags::IF_SPELL)
+    .union(ItemFlags::IF_UNIQUE)
+    .union(ItemFlags::IF_USEACTIVATE)
+    .union(ItemFlags::IF_USEDEACTIVATE)
+    .union(ItemFlags::IF_REACTIVATE)
+    .union(ItemFlags::IF_PERMSPELL)
+    .union(ItemFlags::IF_ALWAYSEXP1)
+    .union(ItemFlags::IF_ALWAYSEXP2)
+    .union(ItemFlags::IF_LIGHTAGE)
+    .union(ItemFlags::IF_EXPIREPROC)
+    .union(ItemFlags::IF_SOULSTONE)
+    .union(ItemFlags::IF_STEPACTION)
+    .union(ItemFlags::IF_HIDDEN);
 
 #[cfg(test)]
 mod tests {
@@ -292,6 +397,77 @@ mod tests {
 
         item.flags = ItemFlags::IF_UNIQUE.bits();
         assert!(item.is_unique());
+    }
+
+    /// Builds an in-use stackable template with the given maximum.
+    fn stack_template(max: i32) -> Item {
+        let mut item = Item {
+            used: 1,
+            temp: 101,
+            flags: (ItemFlags::IF_TAKE | ItemFlags::IF_USE | ItemFlags::IF_USEDESTROY).bits(),
+            ..Item::default()
+        };
+        item.future3[ITEM_STACK_MAX_IDX] = max;
+        item
+    }
+
+    #[test]
+    fn stack_count_defaults_to_one_and_stores_single_as_zero() {
+        let mut item = stack_template(20);
+        assert_eq!(item.stack_count(), 1);
+        item.set_stack_count(7);
+        assert_eq!(item.stack_count(), 7);
+        item.set_stack_count(1);
+        assert_eq!(item.future3[ITEM_STACK_COUNT_IDX], 0);
+        item.set_stack_count(0);
+        assert_eq!(item.stack_count(), 1);
+    }
+
+    #[test]
+    fn stack_limit_requires_never_changing_template() {
+        assert_eq!(stack_template(20).stack_limit(), 20);
+        assert_eq!(stack_template(1).stack_limit(), 1);
+        assert_eq!(stack_template(0).stack_limit(), 1);
+        assert_eq!(stack_template(50_000).stack_limit(), MAX_ITEM_STACK);
+
+        let wearable = Item {
+            placement: crate::constants::PL_RING,
+            ..stack_template(20)
+        };
+        let ageing = Item {
+            max_age: [100, 0],
+            ..stack_template(20)
+        };
+        let damageable = Item {
+            max_damage: 5,
+            ..stack_template(20)
+        };
+        let mut unique = stack_template(20);
+        unique.flags |= ItemFlags::IF_UNIQUE.bits();
+        let mut activatable = stack_template(20);
+        activatable.flags |= ItemFlags::IF_USEACTIVATE.bits();
+        for item in [wearable, ageing, damageable, unique, activatable] {
+            assert_eq!(item.stack_limit(), 1);
+        }
+    }
+
+    #[test]
+    fn stacks_with_ignores_slot_bookkeeping_only() {
+        let a = stack_template(20);
+        let mut b = a;
+        b.carried = 9;
+        b.x = 3;
+        b.flags |= ItemFlags::IF_UPDATE.bits();
+        b.set_stack_count(5);
+        assert!(a.stacks_with(&b));
+
+        let mut changed = b;
+        changed.data[0] = 1;
+        assert!(!a.stacks_with(&changed));
+        let other_template = Item { temp: 102, ..b };
+        assert!(!a.stacks_with(&other_template));
+        let freed = Item { used: 0, ..b };
+        assert!(!a.stacks_with(&freed));
     }
 
     #[test]
