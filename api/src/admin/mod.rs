@@ -16,6 +16,7 @@ pub mod routes_characters;
 pub mod routes_globals;
 pub mod routes_items;
 pub mod routes_map;
+pub mod routes_motd;
 pub mod routes_templates;
 pub mod routes_world_actions;
 pub mod types;
@@ -161,6 +162,10 @@ pub fn build_admin_router(state: ApiState) -> Option<Router> {
             get(routes_badwords::get_badword_entry),
         )
         .route("/text/reload", post(routes_badwords::request_text_reload))
+        .route(
+            "/text/motd",
+            get(routes_motd::get_motd).put(routes_motd::put_motd),
+        )
         .route(
             "/text/reload/status",
             get(routes_badwords::get_text_reload_status),
