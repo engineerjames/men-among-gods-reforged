@@ -174,6 +174,22 @@ impl GameState {
 
         network_manager::xsend(self, player_id as usize, &buf, 16);
 
+        // Stack sizes must arrive before the final Look6, which commits the window.
+        let stacks: Vec<(usize, u32)> = (0..62)
+            .map(|m| (m, self.characters[co].depot[m] as usize))
+            .filter(|&(_, idx)| core::types::Item::is_sane_item(idx))
+            .map(|(m, idx)| (m, self.items[idx].stack_count()))
+            .filter(|&(_, count)| count > 1)
+            .collect();
+        for (m, count) in stacks {
+            let pkt = core::server_commands::encode_item_count(
+                core::server_commands::ItemCountArea::Look,
+                m as u8,
+                count,
+            );
+            network_manager::xsend(self, player_id as usize, &pkt, pkt.len());
+        }
+
         // Send SV_LOOK6 packets for all 62 depot slots in pairs
         for n in (0..62).step_by(2) {
             buf[0] = ServerCommandType::Look6 as u8;

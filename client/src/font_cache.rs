@@ -377,6 +377,47 @@ pub fn text_width(text: &str) -> u32 {
     (text.len() as u32) * BITMAP_GLYPH_ADVANCE
 }
 
+/// Draws an item stack size in the bottom-right corner of an item cell.
+///
+/// Single items (`count <= 1`) draw nothing.
+///
+/// # Arguments
+///
+/// * `canvas` - SDL2 canvas to draw onto.
+/// * `gfx_cache` - Graphics cache holding font textures.
+/// * `count` - Stack size from a `SetItemCount` packet.
+/// * `cell_x` - Left edge of the item cell.
+/// * `cell_y` - Top edge of the item cell.
+/// * `cell_size` - Width and height of the (square) item cell.
+///
+/// # Returns
+///
+/// * `Ok(())` on success, or the SDL error message.
+pub fn draw_stack_count(
+    canvas: &mut Canvas<Window>,
+    gfx_cache: &mut crate::gfx_cache::GraphicsCache<'_>,
+    count: u16,
+    cell_x: i32,
+    cell_y: i32,
+    cell_size: i32,
+) -> Result<(), String> {
+    if count <= 1 {
+        return Ok(());
+    }
+    let text = count.to_string();
+    let x = cell_x + cell_size - text_width(&text) as i32 - 1;
+    let y = cell_y + cell_size - BITMAP_GLYPH_H as i32 - 1;
+    draw_text(
+        canvas,
+        gfx_cache,
+        1,
+        &text,
+        x,
+        y,
+        TextStyle::PLAIN.with_drop_shadow(),
+    )
+}
+
 /// Draws word-wrapped text within the given pixel width, left-aligned.
 ///
 /// Splits `text` at word boundaries so that each rendered line fits within

@@ -120,7 +120,74 @@ pub enum ServerCommandType {
     /// + `message_len` UTF-8 bytes = **8 + message_len bytes**. Build with
     /// [`encode_announcement`].
     Announcement = 82,
+    /// Stack size of one item slot.
+    ///
+    /// Wire format: opcode (1) + area (1, see [`ItemCountArea`]) + slot index
+    /// (1) + count (u16 LE) = **5 bytes**. Build with [`encode_item_count`].
+    /// A count of `0` or `1` means a single, unstacked item.
+    SetItemCount = 83,
     SetMap = 128,
+}
+
+/// Byte length of a [`ServerCommandType::SetItemCount`] packet.
+pub const ITEM_COUNT_PACKET_LEN: usize = 5;
+
+/// Which slot array a [`ServerCommandType::SetItemCount`] packet refers to.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ItemCountArea {
+    /// Backpack slot `0..40`.
+    Inventory = 0,
+    /// The item held on the mouse cursor (index is always `0`).
+    Cursor = 1,
+    /// Slot `0..62` of the shop/depot/corpse window currently being looked at.
+    Look = 2,
+}
+
+impl ItemCountArea {
+    /// Decode a wire byte.
+    ///
+    /// # Arguments
+    ///
+    /// * `value` - Raw area byte from the packet.
+    ///
+    /// # Returns
+    ///
+    /// * The matching area, or `None` for unknown values.
+    pub fn from_u8(value: u8) -> Option<Self> {
+        match value {
+            0 => Some(Self::Inventory),
+            1 => Some(Self::Cursor),
+            2 => Some(Self::Look),
+            _ => None,
+        }
+    }
+}
+
+/// Encode a [`ServerCommandType::SetItemCount`] packet.
+///
+/// # Arguments
+///
+/// * `area` - Slot array the index refers to.
+/// * `index` - Slot index within `area`.
+/// * `count` - Stack size; saturates at `u16::MAX`.
+///
+/// # Returns
+///
+/// * The encoded packet bytes.
+pub fn encode_item_count(
+    area: ItemCountArea,
+    index: u8,
+    count: u32,
+) -> [u8; ITEM_COUNT_PACKET_LEN] {
+    let count = u16::try_from(count).unwrap_or(u16::MAX).to_le_bytes();
+    [
+        ServerCommandType::SetItemCount as u8,
+        area as u8,
+        index,
+        count[0],
+        count[1],
+    ]
 }
 
 /// Fixed header length of a [`ServerCommandType::Announcement`] packet.
@@ -306,6 +373,7 @@ impl ServerCommandType {
             ServerCommandType::SetCharWorn => 9,
             ServerCommandType::SetCharSpell => 13,
             ServerCommandType::SetCharObj => 5,
+            ServerCommandType::SetItemCount => ITEM_COUNT_PACKET_LEN,
             ServerCommandType::SetLight8 => {
                 if bytes.len() < 4 {
                     return Err("SV_SETLIGHT8 truncated (need 4 header bytes)".to_owned());
@@ -433,6 +501,7 @@ impl From<u8> for ServerCommandType {
             80 => ServerCommandType::SetAmbient8,
             81 => ServerCommandType::SetLightSources,
             82 => ServerCommandType::Announcement,
+            83 => ServerCommandType::SetItemCount,
             128 => ServerCommandType::SetMap,
             _ => {
                 log::error!("Unknown server command opcode: {value}");
@@ -704,6 +773,12 @@ pub enum ServerCommandData {
         kind: AnnouncementKind,
         seconds_remaining: u32,
         message: String,
+    },
+    /// Stack size of one slot; see [`ServerCommandType::SetItemCount`].
+    SetItemCount {
+        area: ItemCountArea,
+        index: u8,
+        count: u16,
     },
 }
 
@@ -1324,6 +1399,14 @@ fn from_bytes(bytes: &[u8]) -> Option<(ServerCommandType, ServerCommandData)> {
                 },
             ))
         }
+        83 => Some((
+            ServerCommandType::SetItemCount,
+            ServerCommandData::SetItemCount {
+                area: ItemCountArea::from_u8(*bytes.get(1)?)?,
+                index: *bytes.get(2)?,
+                count: read_u16(bytes, 3)?,
+            },
+        )),
         _ => None,
     }
 }
@@ -1457,6 +1540,27 @@ mod tests {
             }
             other => panic!("Expected SetLight8, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn item_count_encode_parse_roundtrip() {
+        let pkt = encode_item_count(ItemCountArea::Look, 61, 250);
+        let mut last = -1;
+        assert_eq!(
+            ServerCommandType::get_expected_length(&pkt, &mut last).unwrap(),
+            ITEM_COUNT_PACKET_LEN
+        );
+        match ServerCommand::from_bytes(&pkt).unwrap().structured_data {
+            ServerCommandData::SetItemCount { area, index, count } => {
+                assert_eq!((area, index, count), (ItemCountArea::Look, 61, 250));
+            }
+            other => panic!("Expected SetItemCount, got {other:?}"),
+        }
+        let huge = encode_item_count(ItemCountArea::Cursor, 0, 1_000_000);
+        assert_eq!(u16::from_le_bytes([huge[3], huge[4]]), u16::MAX);
+        let mut bad_area = pkt;
+        bad_area[1] = 9;
+        assert!(ServerCommand::from_bytes(&bad_area).is_none());
     }
 
     #[test]

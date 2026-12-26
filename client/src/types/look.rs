@@ -20,6 +20,7 @@ pub struct Look {
     extended: u8,
     item: [u16; 62],
     price: [u32; 62],
+    count: [u16; 62],
     pl_price: u32,
 }
 
@@ -42,6 +43,7 @@ impl Default for Look {
             extended: 0,
             item: [0; 62],
             price: [0; 62],
+            count: [0; 62],
             pl_price: 0,
         }
     }
@@ -175,6 +177,31 @@ impl Look {
     /// * Price at the requested shop slot, or `0` when `index` is out of bounds.
     pub fn price(&self, index: usize) -> u32 {
         self.price.get(index).copied().unwrap_or(0)
+    }
+
+    /// Returns the stack size at shop slot `index`.
+    ///
+    /// # Arguments
+    ///
+    /// * `index` - Shop slot index to read.
+    ///
+    /// # Returns
+    ///
+    /// * Stack size, or `0` for single items and out-of-bounds indices.
+    pub fn count(&self, index: usize) -> u16 {
+        self.count.get(index).copied().unwrap_or(0)
+    }
+
+    /// Sets the stack size of shop slot `index` when it is in range.
+    ///
+    /// # Arguments
+    ///
+    /// * `index` - Shop slot index to update.
+    /// * `count` - Stack size (`0`/`1` for a single item).
+    pub fn set_count(&mut self, index: usize, count: u16) {
+        if let Some(slot) = self.count.get_mut(index) {
+            *slot = count;
+        }
     }
 
     /// Returns the player-specific shop price.
@@ -423,6 +450,15 @@ mod tests {
         l.set_shop_entry(3, 100, 500);
         assert_eq!(l.item(3), 100);
         assert_eq!(l.price(3), 500);
+    }
+
+    #[test]
+    fn count_round_trip_and_out_of_bounds() {
+        let mut l = Look::default();
+        l.set_count(61, 12);
+        l.set_count(62, 5);
+        assert_eq!(l.count(61), 12);
+        assert_eq!(l.count(62), 0);
     }
 
     #[test]

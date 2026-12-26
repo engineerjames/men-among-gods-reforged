@@ -641,14 +641,11 @@ impl GameState {
             buf[5] = 1;
 
             // Show price for carried item if applicable
-            let citem = self.characters[cn].citem;
-            let price = if citem != 0 {
-                if is_merchant {
-                    let item_val = self.do_item_value(citem as usize) as i32;
-                    self.barter(cn, item_val, 0)
-                } else {
-                    0
-                }
+            let citem = self.characters[cn].citem as usize;
+            let price = if is_merchant && core::types::Item::is_sane_item(citem) {
+                let item_val = self.do_item_value(citem) as i32;
+                let count = self.items[citem].stack_count() as i32;
+                self.barter(cn, item_val, 0).saturating_mul(count)
             } else {
                 0
             };
@@ -730,6 +727,24 @@ impl GameState {
                 }
 
                 network_manager::xsend(self, player_id as usize, &buf, 16);
+            }
+
+            // Stack sizes must arrive before the final Look6, which commits the window.
+            let stacks = (0..40)
+                .map(|m| (m, self.characters[co].item[m]))
+                .chain(is_body.then_some((60, self.characters[co].citem)));
+            let stacks: Vec<(usize, u32)> = stacks
+                .filter(|&(_, idx)| core::types::Item::is_sane_item(idx as usize))
+                .map(|(m, idx)| (m, self.items[idx as usize].stack_count()))
+                .filter(|&(_, count)| count > 1)
+                .collect();
+            for (m, count) in stacks {
+                let pkt = core::server_commands::encode_item_count(
+                    core::server_commands::ItemCountArea::Look,
+                    m as u8,
+                    count,
+                );
+                network_manager::xsend(self, player_id as usize, &pkt, pkt.len());
             }
 
             // Send citem and gold (slots 60-61)

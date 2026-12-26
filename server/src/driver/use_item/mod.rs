@@ -89,7 +89,127 @@ fn replace_consumed_potion_with_flask(gs: &mut GameState, cn: usize, item_idx: u
     true
 }
 
+/// Carried slot that can hold an item stack.
+#[derive(Clone, Copy)]
+enum StackSlot {
+    /// The mouse cursor (`citem`).
+    Cursor,
+    /// Backpack slot `0..40`.
+    Backpack(usize),
+}
+
+impl StackSlot {
+    /// Find the carried slot holding `item_idx`.
+    ///
+    /// # Arguments
+    ///
+    /// * `gs` - Active game state.
+    /// * `cn` - Carrying character.
+    /// * `item_idx` - Item to locate.
+    ///
+    /// # Returns
+    ///
+    /// * The cursor or backpack slot holding the item, or `None`.
+    fn find(gs: &GameState, cn: usize, item_idx: usize) -> Option<Self> {
+        if gs.characters[cn].citem as usize == item_idx {
+            return Some(Self::Cursor);
+        }
+        (0..40)
+            .find(|&n| gs.characters[cn].item[n] as usize == item_idx)
+            .map(Self::Backpack)
+    }
+
+    /// Item id currently in this slot (gold on the cursor reads as `0`).
+    ///
+    /// # Arguments
+    ///
+    /// * `gs` - Active game state.
+    /// * `cn` - Carrying character.
+    ///
+    /// # Returns
+    ///
+    /// * The item id, or `0` when empty.
+    fn get(self, gs: &GameState, cn: usize) -> usize {
+        let raw = match self {
+            Self::Cursor => gs.characters[cn].citem,
+            Self::Backpack(n) => gs.characters[cn].item[n],
+        };
+        if raw & 0x8000_0000 != 0 {
+            0
+        } else {
+            raw as usize
+        }
+    }
+
+    /// Put `item_idx` into this slot.
+    ///
+    /// # Arguments
+    ///
+    /// * `gs` - Active game state.
+    /// * `cn` - Carrying character.
+    /// * `item_idx` - Item id to store (`0` empties the slot).
+    fn set(self, gs: &mut GameState, cn: usize, item_idx: usize) {
+        match self {
+            Self::Cursor => gs.characters[cn].citem = item_idx as u32,
+            Self::Backpack(n) => gs.characters[cn].item[n] = item_idx as u32,
+        }
+    }
+}
+
+/// Leaves a single item in `slot` when it holds a stack, setting the rest aside.
+///
+/// # Arguments
+///
+/// * `gs` - Active game state.
+/// * `cn` - Carrying character.
+/// * `slot` - Slot that may hold a stack.
+///
+/// # Returns
+///
+/// * `Some((rest, single))` when a stack was split, `None` when the slot holds
+///   no stack (or no item id is free).
+fn isolate_one_from_stack(
+    gs: &mut GameState,
+    cn: usize,
+    slot: StackSlot,
+) -> Option<(usize, usize)> {
+    let stack = slot.get(gs, cn);
+    if stack == 0 || gs.items[stack].stack_count() < 2 {
+        return None;
+    }
+    let single = gs.split_item_stack(stack, 1)?;
+    gs.items[single].carried = cn as u16;
+    slot.set(gs, cn, single);
+    Some((stack, single))
+}
+
+/// Puts a stack set aside by [`isolate_one_from_stack`] back into `slot`.
+///
+/// An unused single item folds back into the stack. Anything the use left
+/// in the slot (an empty flask, a mixed potion, ...) moves to the backpack,
+/// or onto the floor nearby when the backpack is full, so the stack keeps
+/// its slot.
+///
+/// # Arguments
+///
+/// * `gs` - Active game state.
+/// * `cn` - Carrying character.
+/// * `slot` - Slot the stack came from.
+/// * `(rest, single)` - Ids returned by [`isolate_one_from_stack`].
+fn restore_stack(gs: &mut GameState, cn: usize, slot: StackSlot, (rest, single): (usize, usize)) {
+    let now = slot.get(gs, cn);
+    slot.set(gs, cn, rest);
+    gs.characters[cn].set_do_update_flags();
+    if now != 0 && !(now == single && gs.merge_item_stack(single, rest, 0) > 0) {
+        gs.stash_loose_item(cn, now);
+    }
+}
+
 /// Handles the legacy `use_driver` item-use hook.
+///
+/// Using a carried stack (or using something while holding a stack on the
+/// cursor) acts on a single item: one copy is split off for the duration of
+/// the use and the rest of the stack is put back afterwards.
 ///
 /// # Arguments
 ///
@@ -102,6 +222,42 @@ fn replace_consumed_potion_with_flask(gs: &mut GameState, cn: usize, item_idx: u
 ///
 /// * Panics if any legacy id or index parameter used by `use_driver` is outside the corresponding game-state collection.
 pub fn use_driver(gs: &mut GameState, cn: usize, item_idx: usize, carried: bool) {
+    if cn == 0 || cn >= 10000 || item_idx == 0 {
+        use_unstacked(gs, cn, item_idx, carried);
+        return;
+    }
+    let used_slot = carried.then(|| StackSlot::find(gs, cn, item_idx)).flatten();
+    let used_split = used_slot.and_then(|slot| isolate_one_from_stack(gs, cn, slot));
+    let cursor_split = if matches!(used_slot, Some(StackSlot::Cursor)) {
+        None
+    } else {
+        isolate_one_from_stack(gs, cn, StackSlot::Cursor)
+    };
+    let target = used_split.map_or(item_idx, |(_, single)| single);
+
+    use_unstacked(gs, cn, target, carried);
+
+    if let Some(split) = cursor_split {
+        restore_stack(gs, cn, StackSlot::Cursor, split);
+    }
+    if let (Some(slot), Some(split)) = (used_slot, used_split) {
+        restore_stack(gs, cn, slot, split);
+    }
+}
+
+/// Runs one item use (the body of the legacy `use_driver` hook).
+///
+/// # Arguments
+///
+/// * `gs` - Active game state used by this legacy driver hook.
+/// * `cn` - Character index executing this legacy driver hook.
+/// * `item_idx` - Item being used.
+/// * `carried` - Whether the item is carried rather than on the map.
+///
+/// # Panics
+///
+/// * Panics if any legacy id or index parameter is outside the corresponding game-state collection.
+fn use_unstacked(gs: &mut GameState, cn: usize, item_idx: usize, carried: bool) {
     if item_idx == 0 || cn >= 10000 {
         return;
     }
