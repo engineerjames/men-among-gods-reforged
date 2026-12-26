@@ -54,6 +54,8 @@ expect_count "mana potion created"    "Created one Mana Potion." 1
 expect_count "look shows stack of 4"  "There are 4 in this stack (at most 10)." 1
 # Split half of 4 -> two stacks of 2 (looked at once after the split, once after using one).
 expect_count "look shows stacks of 2" "There are 2 in this stack (at most 10)." 2
+# Drinking one from a stack leaves the empty flask (template 100) in a free cell.
+expect_count "flask left over"        "Temp=100," 1
 
 grep -q "AUTOMATION_STEP done" "${CLIENT_LOG}" || { failed=$((failed + 1)); echo "FAIL: uiscript did not finish" >&2; }
 
