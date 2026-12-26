@@ -631,12 +631,12 @@ impl GameState {
                     if surround_eff + helpers::random_mod_i32(20) > self.get_fight_skill(co2) {
                         let base_sdam = odam - odam / 4;
                         // Blade Dance amplifier: if attacker has learned Blade
-                        // Dance, every surround strike hits for 6x damage.
+                        // Dance, every surround strike hits for 3x damage.
                         let sdam = if self.characters[attacker_index].skill[skills::SK_BLADE_DANCE]
                             [0]
                             != 0
                         {
-                            base_sdam * 6
+                            base_sdam * 3
                         } else {
                             base_sdam
                         };
@@ -1350,8 +1350,8 @@ impl GameState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_helpers::with_test_gs;
-    use core::constants::{CharacterFlags, USE_ACTIVE};
+    use crate::test_helpers::{add_test_player, with_test_gs};
+    use core::constants::{CharacterFlags, SERVER_MAPX, USE_ACTIVE};
     use core::talent_trees::mercenary;
     use core::talent_trees::{TalentRef, tree_for};
 
@@ -1374,6 +1374,48 @@ mod tests {
 
     fn spend_talent(gs: &mut GameState, cn: usize, slot: core::talent_trees::TalentRef) {
         gs.characters[cn].future1[slot.layer as usize] |= slot.mask;
+    }
+
+    #[test]
+    fn blade_dance_passive_triples_surround_damage_only_when_learned() {
+        with_test_gs(|gs| {
+            let (cn, _) = add_test_player(gs);
+            gs.characters[cn].flags |= CharacterFlags::Infrared.bits();
+            gs.characters[cn].weapon = 20;
+            gs.characters[cn].skill[skills::SK_WEAPON][5] = 100;
+            gs.characters[cn].skill[skills::SK_SURROUND][0] = 1;
+            gs.characters[cn].skill[skills::SK_SURROUND][5] = 100;
+
+            for (co, x, y) in [(2, 11, 10), (3, 10, 11)] {
+                seed_character(gs, co, 0, 0);
+                gs.characters[co].x = x;
+                gs.characters[co].y = y;
+                gs.characters[co].attack_cn = cn as u16;
+                gs.map[x as usize + y as usize * SERVER_MAPX as usize].ch = co as u32;
+            }
+
+            for (learned, multiplier) in [(0, 1), (1, 3)] {
+                gs.characters[cn].skill[skills::SK_BLADE_DANCE][0] = learned;
+                let mut hit = false;
+                for _ in 0..100 {
+                    gs.characters[2].a_hp = 1_000_000;
+                    gs.characters[3].a_hp = 1_000_000;
+                    gs.do_attack(cn, 2, true);
+                    let splash_damage = 1_000_000 - gs.characters[3].a_hp;
+                    if splash_damage > 0 {
+                        let primary_damage = (1_000_000 - gs.characters[2].a_hp) / 250;
+                        let base_damage = primary_damage - 20;
+                        assert_eq!(
+                            splash_damage,
+                            (base_damage - base_damage / 4) * multiplier * 250
+                        );
+                        hit = true;
+                        break;
+                    }
+                }
+                assert!(hit, "expected a successful Surround Hit");
+            }
+        });
     }
 
     #[test]
