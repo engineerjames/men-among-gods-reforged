@@ -15,6 +15,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -63,6 +64,19 @@ pub fn take_last_fingerprint_mismatch() -> Option<FingerprintMismatch> {
     mismatch_slot().lock().ok().and_then(|mut slot| slot.take())
 }
 
+/// Number of fingerprints trusted via [`trust_fingerprint`] this session.
+static TRUST_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// Returns a counter that increases each time the user trusts a new
+/// fingerprint, so background pollers can retry requests that failed TOFU.
+///
+/// # Returns
+///
+/// * The current trust generation.
+pub fn trust_generation() -> u64 {
+    TRUST_GENERATION.load(Ordering::Relaxed)
+}
+
 /// Persists a trusted fingerprint for `host` in `mag_known_hosts.json`.
 ///
 /// # Arguments
@@ -87,7 +101,9 @@ pub fn trust_fingerprint(host: &str, fingerprint: &str) -> Result<(), String> {
 
     let mut store = KnownHostsStore::load();
     store.hosts.insert(host.to_owned(), fingerprint);
-    store.save()
+    store.save()?;
+    TRUST_GENERATION.fetch_add(1, Ordering::Relaxed);
+    Ok(())
 }
 
 fn ensure_crypto_provider_installed() -> Result<(), String> {

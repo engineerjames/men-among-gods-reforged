@@ -52,6 +52,9 @@ pub struct LoginScene {
     keyboard: OnScreenKeyboard,
     /// Background fetcher for the API's message of the day.
     motd_feed: MotdFeed,
+    /// [`cert_trust::trust_generation`] seen last; a change means a new
+    /// certificate was trusted and a TOFU-failed MOTD fetch can be retried.
+    trust_generation: u64,
     /// "Message of the Day" panel drawn right of the login form.
     motd_panel: MotdPanel,
 }
@@ -91,6 +94,7 @@ impl LoginScene {
             controller_nav: ControllerNavState::new(),
             keyboard: OnScreenKeyboard::new(),
             motd_feed: MotdFeed::new(),
+            trust_generation: cert_trust::trust_generation(),
             motd_panel: MotdPanel::new(),
         };
         scene.refresh_saved_password();
@@ -424,6 +428,11 @@ impl Scene for LoginScene {
             && url != app_state.api.base_url
         {
             app_state.api.base_url = url;
+        }
+        let trust_generation = cert_trust::trust_generation();
+        if trust_generation != self.trust_generation {
+            self.trust_generation = trust_generation;
+            self.motd_feed.refresh();
         }
         self.motd_feed
             .update(&app_state.api.base_url, account_api::fetch_motd);
