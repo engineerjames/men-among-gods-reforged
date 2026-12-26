@@ -4,13 +4,16 @@
 //! bullets, rules, `**bold**`, `{color}…{/}`); see
 //! `server/utils/scripts/motd_example.txt`. The text is linted locally and
 //! then stored through the admin API (`PUT /admin/text/motd`), so clients
-//! pick it up on their next title-screen refresh.
+//! pick it up on their next title-screen refresh. With `--snapshot` the
+//! MOTD is read from / written into a `.wsnap` world snapshot instead (e.g.
+//! the seed `server/assets/world_seed.wsnap`), with no network access.
 //!
 //! ```text
 //! set-motd motd.txt            # lint, then upload
 //! set-motd --check motd.txt    # lint and preview only (no network)
 //! set-motd --show              # print the current MOTD markup
 //! set-motd --clear             # remove the MOTD (hides the panel)
+//! set-motd motd.txt --snapshot server/assets/world_seed.wsnap
 //! ```
 
 use std::io::Read;
@@ -19,6 +22,7 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use mag_core::motd::{self, MotdLineKind};
+use server::valkey::snapshot::WorldSnapshot;
 use server_utils::admin_client::AdminClient;
 
 /// Default API base URL used when neither `--api` nor `MAG_API_BASE_URL` is set.
@@ -64,6 +68,10 @@ struct Cli {
         hide_env_values = true
     )]
     admin_token: Option<String>,
+
+    /// Read/write the MOTD in this `.wsnap` world snapshot instead of the API.
+    #[arg(long, value_name = "WSNAP")]
+    snapshot: Option<PathBuf>,
 }
 
 /// Reads the MOTD source from a file or stdin and normalizes it for storage.
@@ -182,6 +190,44 @@ fn admin_client(cli: &Cli) -> Result<AdminClient, String> {
     AdminClient::new(&cli.api, token)
 }
 
+/// Reads the current MOTD from the snapshot (if `--snapshot`) or the API.
+///
+/// # Arguments
+///
+/// * `cli` - Parsed command-line arguments.
+///
+/// # Returns
+///
+/// * `Ok(markup)` (empty when unset), `Err(message)` on failure.
+fn fetch_motd(cli: &Cli) -> Result<String, String> {
+    match &cli.snapshot {
+        Some(path) => Ok(WorldSnapshot::from_file(path)?.motd),
+        None => admin_client(cli)?.fetch_motd(),
+    }
+}
+
+/// Stores `markup` into the snapshot file (if `--snapshot`) or via the API.
+///
+/// # Arguments
+///
+/// * `cli` - Parsed command-line arguments.
+/// * `markup` - Validated MOTD markup; empty clears it.
+///
+/// # Returns
+///
+/// * `Ok(stored)` with the markup as stored, `Err(message)` on failure.
+fn store_motd(cli: &Cli, markup: &str) -> Result<String, String> {
+    match &cli.snapshot {
+        Some(path) => {
+            let mut snapshot = WorldSnapshot::from_file(path)?;
+            snapshot.motd = markup.to_owned();
+            snapshot.to_file(path)?;
+            Ok(snapshot.motd)
+        }
+        None => admin_client(cli)?.put_motd(markup),
+    }
+}
+
 /// Runs the selected action.
 ///
 /// # Arguments
@@ -193,7 +239,7 @@ fn admin_client(cli: &Cli) -> Result<AdminClient, String> {
 /// * `Ok(())` on success, `Err(message)` on failure.
 fn run(cli: &Cli) -> Result<(), String> {
     if cli.show {
-        let markup = admin_client(cli)?.fetch_motd()?;
+        let markup = fetch_motd(cli)?;
         if markup.is_empty() {
             eprintln!("(no message of the day is set)");
         } else {
@@ -202,7 +248,7 @@ fn run(cli: &Cli) -> Result<(), String> {
         return Ok(());
     }
     if cli.clear {
-        admin_client(cli)?.put_motd("")?;
+        store_motd(cli, "")?;
         println!("Message of the day cleared.");
         return Ok(());
     }
@@ -221,11 +267,18 @@ fn run(cli: &Cli) -> Result<(), String> {
         );
         return Ok(());
     }
-    let stored = admin_client(cli)?.put_motd(&markup)?;
-    println!(
-        "Message of the day updated ({} bytes). Running clients show it within ~5 minutes.",
-        stored.len()
-    );
+    let stored = store_motd(cli, &markup)?;
+    match &cli.snapshot {
+        Some(path) => println!(
+            "Message of the day written to {} ({} bytes). Import the snapshot to apply it.",
+            path.display(),
+            stored.len()
+        ),
+        None => println!(
+            "Message of the day updated ({} bytes). Running clients show it within ~5 minutes.",
+            stored.len()
+        ),
+    }
     Ok(())
 }
 
@@ -281,5 +334,34 @@ mod tests {
         assert!(Cli::try_parse_from(["set-motd", "--clear"]).is_ok());
         assert!(Cli::try_parse_from(["set-motd", "f.txt", "--show"]).is_err());
         assert!(Cli::try_parse_from(["set-motd", "--check", "f.txt"]).is_ok());
+        assert!(Cli::try_parse_from(["set-motd", "f.txt", "--snapshot", "w.wsnap"]).is_ok());
+    }
+
+    #[test]
+    fn snapshot_mode_rewrites_only_the_motd() {
+        let path = std::env::temp_dir().join(format!("set_motd_{}.wsnap", std::process::id()));
+        let original = WorldSnapshot::new(
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            Default::default(),
+            vec!["badname".to_owned()],
+            vec![],
+            "old".to_owned(),
+        );
+        original.to_file(&path).unwrap();
+        let path_arg = path.to_str().unwrap();
+        let cli = Cli::try_parse_from(["set-motd", "f.txt", "--snapshot", path_arg]).unwrap();
+
+        assert_eq!(fetch_motd(&cli).unwrap(), "old");
+        store_motd(&cli, "# New").unwrap();
+        let loaded = WorldSnapshot::from_file(&path).unwrap();
+        assert_eq!(loaded.motd, "# New");
+        assert_eq!(loaded.bad_names, vec!["badname".to_owned()]);
+
+        let _ = std::fs::remove_file(&path);
     }
 }

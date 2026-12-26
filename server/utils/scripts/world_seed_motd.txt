@@ -1,0 +1,19 @@
+# Welcome to Men Among Gods!
+
+{grey}Reforged edition - thank you for playing!{/}
+
+---
+## What's New
+- **Item stacking**: stackable items now share one backpack slot. {grey}Ctrl+click{/} splits one off, {grey}Ctrl+Shift+click{/} splits in half.
+- **Journal** {grey}(J){/}: reference pages for areas, quests, commands, and a new {green}Controls{/} page.
+- **Depots** are now {green}free{/} to use, and depot interactions have been fixed.
+- **Mercenaries**: Gunpowder Flash talent now grants {cyan}Parry{/}, and Meditate can be raised higher.
+- **Curse** mana cost lowered from 35 to {green}15{/}.
+- Gargoyles and Lab 8 grolms no longer carry weapon bonuses.
+- Smoother, faster lighting and minimap fixes.
+
+## Community
+Found a bug or have an idea? Let us know - every report helps.
+
+---
+{gold}See you in Aston, and happy hunting!{/}

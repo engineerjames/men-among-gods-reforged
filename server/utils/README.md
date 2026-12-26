@@ -242,10 +242,15 @@ cargo run --package server-utils --bin set-motd -- server/utils/scripts/motd_exa
 # Print the current markup / remove the MOTD
 cargo run --package server-utils --bin set-motd -- --show
 cargo run --package server-utils --bin set-motd -- --clear
+
+# Write the seed MOTD into the world snapshot instead (no API needed)
+cargo run --package server-utils --bin set-motd -- server/utils/scripts/world_seed_motd.txt \
+  --snapshot server/assets/world_seed.wsnap
 ```
 
 **Optional args:**
 - `--api <url>` / `--admin-token <token>` (override the environment)
+- `--snapshot <file.wsnap>` (read/write the MOTD in a world snapshot; works with `--show`/`--clear` too; it is applied on the next `world-snapshot import`)
 - `--force` (upload even if the linter reports issues)
 - `-` as the file reads the markup from stdin
 
