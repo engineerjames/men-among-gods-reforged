@@ -43,21 +43,19 @@ pub fn spell_stun(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool 
     let mut power = spell_immunity(gs, power, i32::from(gs.characters[co].skill[SK_IMMUN][5]));
     power = spell_race_mod(gs, power, gs.characters[cn].kindred);
 
-    {
-        let mut name_bytes = [0u8; 40];
-        let name = b"Stun";
-        let len = name.len().min(40);
-        name_bytes[..len].copy_from_slice(&name[..len]);
-        gs.items[in_idx].name = name_bytes;
-        gs.items[in_idx].flags |= ItemFlags::IF_SPELL.bits();
-        gs.items[in_idx].sprite[1] = 91;
-        // `power` counts legacy (18 TPS) ticks; the extra second is already current ticks.
-        gs.items[in_idx].duration =
-            (core::constants::scale_legacy_ticks(power) + core::constants::TICKS) as u32;
-        gs.items[in_idx].active = gs.items[in_idx].duration;
-        gs.items[in_idx].temp = SK_STUN as u16;
-        gs.items[in_idx].power = power as u32;
-    }
+    let mut name_bytes = [0u8; 40];
+    let name = b"Stun";
+    let len = name.len().min(40);
+    name_bytes[..len].copy_from_slice(&name[..len]);
+    gs.items[in_idx].name = name_bytes;
+    gs.items[in_idx].flags |= ItemFlags::IF_SPELL.bits();
+    gs.items[in_idx].sprite[1] = 91;
+    // `power` counts legacy (18 TPS) ticks; the extra second is already current ticks.
+    gs.items[in_idx].duration =
+        (core::constants::scale_legacy_ticks(power) + core::constants::TICKS) as u32;
+    gs.items[in_idx].active = gs.items[in_idx].duration;
+    gs.items[in_idx].temp = SK_STUN as u16;
+    gs.items[in_idx].power = power as u32;
 
     // Attach before announcing: Seeing Red (or a stronger stun) can reject it.
     if add_spell(gs, co, in_idx) == 0 {

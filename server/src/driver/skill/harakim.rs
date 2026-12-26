@@ -112,19 +112,19 @@ fn show_element_switching_proc_icon(gs: &mut GameState, cn: usize) {
         return;
     }
     let in_idx = in_opt.unwrap();
-    {
-        let item = &mut gs.items[in_idx];
-        let mut name_bytes = [0u8; 40];
-        let name = b"Element Switching";
-        let nlen = name.len().min(40);
-        name_bytes[..nlen].copy_from_slice(&name[..nlen]);
-        item.name = name_bytes;
-        item.flags |= ItemFlags::IF_SPELL.bits();
-        item.duration = (TICKS * 10) as u32;
-        item.active = item.duration;
-        item.temp = SK_ELEMENT_SWITCHING as u16;
-        item.power = ELEMENT_SWITCH_DAMAGE_PERCENT as u32;
-    }
+
+    let item = &mut gs.items[in_idx];
+    let mut name_bytes = [0u8; 40];
+    let name = b"Element Switching";
+    let nlen = name.len().min(40);
+    name_bytes[..nlen].copy_from_slice(&name[..nlen]);
+    item.name = name_bytes;
+    item.flags |= ItemFlags::IF_SPELL.bits();
+    item.duration = (TICKS * 10) as u32;
+    item.active = item.duration;
+    item.temp = SK_ELEMENT_SWITCHING as u16;
+    item.power = ELEMENT_SWITCH_DAMAGE_PERCENT as u32;
+
     if add_spell(gs, cn, in_idx) == 0 {
         for slot in 0..20 {
             if gs.characters[cn].spell[slot] == 0 {
@@ -175,21 +175,21 @@ fn apply_lava_blast_dot(gs: &mut GameState, caster: usize, co: usize, power: i32
         return;
     }
     let in_idx = in_opt.unwrap();
-    {
-        let item = &mut gs.items[in_idx];
-        let mut name_bytes = [0u8; 40];
-        let name = b"Lava Burn";
-        let nlen = name.len().min(40);
-        name_bytes[..nlen].copy_from_slice(&name[..nlen]);
-        item.name = name_bytes;
-        item.flags |= ItemFlags::IF_SPELL.bits();
-        item.sprite[1] = 89;
-        item.duration = LAVA_BURN_TICKS as u32;
-        item.active = item.duration;
-        item.temp = SK_LAVA_BLAST as u16;
-        item.power = power.max(1) as u32;
-        item.data[0] = caster as u32;
-    }
+
+    let item = &mut gs.items[in_idx];
+    let mut name_bytes = [0u8; 40];
+    let name = b"Lava Burn";
+    let nlen = name.len().min(40);
+    name_bytes[..nlen].copy_from_slice(&name[..nlen]);
+    item.name = name_bytes;
+    item.flags |= ItemFlags::IF_SPELL.bits();
+    item.sprite[1] = 89;
+    item.duration = LAVA_BURN_TICKS as u32;
+    item.active = item.duration;
+    item.temp = SK_LAVA_BLAST as u16;
+    item.power = power.max(1) as u32;
+    item.data[0] = caster as u32;
+
     add_spell(gs, co, in_idx);
 }
 
@@ -423,22 +423,22 @@ fn attach_ice_stun_marker(gs: &mut GameState, caster: usize, co: usize, power: i
         return;
     }
     let in_idx = in_opt.unwrap();
-    {
-        let item = &mut gs.items[in_idx];
-        let mut name_bytes = [0u8; 40];
-        let name = b"Ice Stun";
-        let nlen = name.len().min(40);
-        name_bytes[..nlen].copy_from_slice(&name[..nlen]);
-        item.name = name_bytes;
-        item.flags |= ItemFlags::IF_SPELL.bits();
-        item.sprite[1] = 91;
-        // Matches `spell_stun`: legacy-tick power plus one real second.
-        item.duration = (core::constants::scale_legacy_ticks(power) + TICKS).max(TICKS) as u32;
-        item.active = item.duration;
-        item.temp = SK_ICE_STUN as u16;
-        item.power = power.max(1) as u32;
-        item.data[0] = caster as u32;
-    }
+
+    let item = &mut gs.items[in_idx];
+    let mut name_bytes = [0u8; 40];
+    let name = b"Ice Stun";
+    let nlen = name.len().min(40);
+    name_bytes[..nlen].copy_from_slice(&name[..nlen]);
+    item.name = name_bytes;
+    item.flags |= ItemFlags::IF_SPELL.bits();
+    item.sprite[1] = 91;
+    // Matches `spell_stun`: legacy-tick power plus one real second.
+    item.duration = (core::constants::scale_legacy_ticks(power) + TICKS).max(TICKS) as u32;
+    item.active = item.duration;
+    item.temp = SK_ICE_STUN as u16;
+    item.power = power.max(1) as u32;
+    item.data[0] = caster as u32;
+
     if add_spell(gs, co, in_idx) != 0 {
         gs.do_character_log(co, FontColor::Green, "Ice encases your body!\n");
         gs.do_character_log(

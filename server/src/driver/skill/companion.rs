@@ -274,26 +274,24 @@ pub fn skill_ghost(gs: &mut GameState, cn: usize) {
         candidate.unwrap_or_else(core::names::randomly_generate_name)
     };
 
-    {
-        let companion = &mut gs.characters[cc];
+    let companion = &mut gs.characters[cc];
 
-        let mut name_bytes = [0u8; 40];
-        let name_src = random_name.as_bytes();
-        let name_len = name_src.len().min(name_bytes.len());
-        name_bytes[..name_len].copy_from_slice(&name_src[..name_len]);
-        companion.name = name_bytes;
+    let mut name_bytes = [0u8; 40];
+    let name_src = random_name.as_bytes();
+    let name_len = name_src.len().min(name_bytes.len());
+    name_bytes[..name_len].copy_from_slice(&name_src[..name_len]);
+    companion.name = name_bytes;
 
-        let mut reference_bytes = [0u8; 40];
-        reference_bytes[..name_len].copy_from_slice(&name_src[..name_len]);
-        companion.reference = reference_bytes;
+    let mut reference_bytes = [0u8; 40];
+    reference_bytes[..name_len].copy_from_slice(&name_src[..name_len]);
+    companion.reference = reference_bytes;
 
-        let desc = companion.get_default_description();
-        let desc_src = desc.as_bytes();
-        let mut desc_bytes = [0u8; 200];
-        let desc_len = desc_src.len().min(desc_bytes.len());
-        desc_bytes[..desc_len].copy_from_slice(&desc_src[..desc_len]);
-        companion.description = desc_bytes;
-    }
+    let desc = companion.get_default_description();
+    let desc_src = desc.as_bytes();
+    let mut desc_bytes = [0u8; 200];
+    let desc_len = desc_src.len().min(desc_bytes.len());
+    desc_bytes[..desc_len].copy_from_slice(&desc_src[..desc_len]);
+    companion.description = desc_bytes;
 
     if co != 0 {
         if (gs.characters[co].flags & CharacterFlags::SpellIgnore.bits()) == 0 {
@@ -492,20 +490,6 @@ pub(crate) fn owned_live_companion_count(gs: &GameState, owner_id: usize) -> i32
     count
 }
 
-/// Returns whether `owner_id` still has a live Ghost Companion in either slot.
-///
-/// # Arguments
-///
-/// * `gs` - Game state.
-/// * `owner_id` - Character id to check for a live companion.
-///
-/// # Returns
-///
-/// * `true` if either companion slot points to a live, owned companion.
-fn owner_has_live_companion(gs: &GameState, owner_id: usize) -> bool {
-    owned_live_companion_count(gs, owner_id) > 0
-}
-
 /// Revenant Conduit's Ghost Companion boost, in percent, for a modified
 /// conduit skill of `power`.
 ///
@@ -564,7 +548,7 @@ pub(crate) fn spectral_pact_redirect_pct(power: i32) -> i32 {
 /// * `gs` - Game state.
 /// * `owner_id` - Character id that just lost a companion.
 pub(crate) fn clear_companion_dependent_buffs_if_none_left(gs: &mut GameState, owner_id: usize) {
-    if !Character::is_sane_character(owner_id) || owner_has_live_companion(gs, owner_id) {
+    if !Character::is_sane_character(owner_id) || owned_live_companion_count(gs, owner_id) > 0 {
         return;
     }
     if remove_active_spell_temp(gs, owner_id, SK_REVENANT_CONDUIT2 as u16) {
@@ -868,17 +852,17 @@ mod tests {
     fn owner_has_live_companion_ignores_bodies_and_foreign_companions() {
         with_test_gs(|gs| {
             let cn = owner(gs);
-            assert!(!owner_has_live_companion(gs, cn));
+            assert!(!(owned_live_companion_count(gs, cn) > 0));
 
             let cc = add_companion(gs, cn);
-            assert!(owner_has_live_companion(gs, cn));
+            assert!(owned_live_companion_count(gs, cn) > 0);
 
             gs.characters[cc].flags |= CharacterFlags::Body.bits();
-            assert!(!owner_has_live_companion(gs, cn));
+            assert!(!(owned_live_companion_count(gs, cn) > 0));
 
             gs.characters[cc].flags &= !CharacterFlags::Body.bits();
             gs.characters[cc].data[63] = 99;
-            assert!(!owner_has_live_companion(gs, cn));
+            assert!(!(owned_live_companion_count(gs, cn) > 0));
         });
     }
 

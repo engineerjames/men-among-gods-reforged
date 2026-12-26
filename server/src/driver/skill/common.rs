@@ -441,20 +441,20 @@ pub fn add_exhaust(gs: &mut GameState, cn: usize, exhaust_length: i32) {
         log::error!("god_create_item failed in add_exhaust");
         return;
     }
-    {
-        let item = &mut gs.items[in_.unwrap()];
-        let mut name_bytes = [0u8; 40];
-        let name = b"Spell Exhaustion";
-        let len = name.len().min(40);
-        name_bytes[..len].copy_from_slice(&name[..len]);
-        item.name = name_bytes;
-        item.flags |= ItemFlags::IF_SPELL.bits();
-        item.sprite[1] = 97;
-        item.duration = exhaust_length as u32;
-        item.active = exhaust_length as u32;
-        item.temp = SK_BLAST as u16;
-        item.power = 255;
-    }
+
+    let item = &mut gs.items[in_.unwrap()];
+    let mut name_bytes = [0u8; 40];
+    let name = b"Spell Exhaustion";
+    let len = name.len().min(40);
+    name_bytes[..len].copy_from_slice(&name[..len]);
+    item.name = name_bytes;
+    item.flags |= ItemFlags::IF_SPELL.bits();
+    item.sprite[1] = 97;
+    item.duration = exhaust_length as u32;
+    item.active = exhaust_length as u32;
+    item.temp = SK_BLAST as u16;
+    item.power = 255;
+
     add_spell(gs, cn, in_.unwrap());
 }
 
@@ -487,40 +487,40 @@ pub fn spell_from_item(gs: &mut GameState, cn: usize, in2: usize) {
     }
 
     let in_ = in_.unwrap();
-    {
-        gs.items[in_].name = gs.items[in2].name;
-        gs.items[in_].flags |= ItemFlags::IF_SPELL.bits();
-        gs.items[in_].armor[1] = gs.items[in2].armor[1];
-        gs.items[in_].weapon[1] = gs.items[in2].weapon[1];
-        gs.items[in_].hp[1] = gs.items[in2].hp[1];
-        gs.items[in_].end[1] = gs.items[in2].end[1];
-        gs.items[in_].mana[1] = gs.items[in2].mana[1];
-        gs.items[in_].sprite_override = gs.items[in2].sprite_override;
-        for n in 0..5 {
-            gs.items[in_].attrib[n][1] = gs.items[in2].attrib[n][1];
-        }
-        for n in 0..core::skills::MAX_SKILLS {
-            gs.items[in_].skill[n][1] = gs.items[in2].skill[n][1];
-        }
-        let data0 = gs.items[in2].data[0];
-        if data0 != 0 {
-            gs.items[in_].sprite[1] = data0 as i16;
-        } else {
-            gs.items[in_].sprite[1] = 93;
-        }
-        // Source items (eyes, potions, god weapons) aren't IF_SPELL, so the
-        // timer migration never touched them: their durations are 18 TPS ticks.
-        let duration = core::constants::scale_legacy_ticks_u32(gs.items[in2].duration);
-        gs.items[in_].duration = duration;
-        gs.items[in_].active = duration;
-        let data1 = gs.items[in2].data[1];
-        if data1 != 0 {
-            gs.items[in_].temp = data1 as u16;
-        } else {
-            gs.items[in_].temp = 101;
-        }
-        gs.items[in_].power = gs.items[in2].power;
+
+    gs.items[in_].name = gs.items[in2].name;
+    gs.items[in_].flags |= ItemFlags::IF_SPELL.bits();
+    gs.items[in_].armor[1] = gs.items[in2].armor[1];
+    gs.items[in_].weapon[1] = gs.items[in2].weapon[1];
+    gs.items[in_].hp[1] = gs.items[in2].hp[1];
+    gs.items[in_].end[1] = gs.items[in2].end[1];
+    gs.items[in_].mana[1] = gs.items[in2].mana[1];
+    gs.items[in_].sprite_override = gs.items[in2].sprite_override;
+    for n in 0..5 {
+        gs.items[in_].attrib[n][1] = gs.items[in2].attrib[n][1];
     }
+    for n in 0..core::skills::MAX_SKILLS {
+        gs.items[in_].skill[n][1] = gs.items[in2].skill[n][1];
+    }
+    let data0 = gs.items[in2].data[0];
+    if data0 != 0 {
+        gs.items[in_].sprite[1] = data0 as i16;
+    } else {
+        gs.items[in_].sprite[1] = 93;
+    }
+    // Source items (eyes, potions, god weapons) aren't IF_SPELL, so the
+    // timer migration never touched them: their durations are 18 TPS ticks.
+    let duration = core::constants::scale_legacy_ticks_u32(gs.items[in2].duration);
+    gs.items[in_].duration = duration;
+    gs.items[in_].active = duration;
+    let data1 = gs.items[in2].data[1];
+    if data1 != 0 {
+        gs.items[in_].temp = data1 as u16;
+    } else {
+        gs.items[in_].temp = 101;
+    }
+    gs.items[in_].power = gs.items[in2].power;
+
     if add_spell(gs, cn, in_) == 0 {
         let name = gs.items[in_].get_name().to_owned();
         gs.do_character_log(

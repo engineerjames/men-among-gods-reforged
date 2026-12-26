@@ -219,20 +219,18 @@ pub fn spell_protect(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bo
 
     let power = spell_race_mod(gs, power, gs.characters[cn].kindred);
 
-    {
-        let mut name_bytes = [0u8; 40];
-        let name = b"Protection";
-        let len = name.len().min(40);
-        name_bytes[..len].copy_from_slice(&name[..len]);
-        gs.items[in_].name = name_bytes;
-        gs.items[in_].flags |= ItemFlags::IF_SPELL.bits();
-        gs.items[in_].armor[1] = (power / 4 + 4) as i8;
-        gs.items[in_].sprite[1] = 86;
-        gs.items[in_].duration = (TICKS * 60 * 10) as u32;
-        gs.items[in_].active = (TICKS * 60 * 10) as u32;
-        gs.items[in_].temp = SK_PROTECT as u16;
-        gs.items[in_].power = power as u32;
-    }
+    let mut name_bytes = [0u8; 40];
+    let name = b"Protection";
+    let len = name.len().min(40);
+    name_bytes[..len].copy_from_slice(&name[..len]);
+    gs.items[in_].name = name_bytes;
+    gs.items[in_].flags |= ItemFlags::IF_SPELL.bits();
+    gs.items[in_].armor[1] = (power / 4 + 4) as i8;
+    gs.items[in_].sprite[1] = 86;
+    gs.items[in_].duration = (TICKS * 60 * 10) as u32;
+    gs.items[in_].active = (TICKS * 60 * 10) as u32;
+    gs.items[in_].temp = SK_PROTECT as u16;
+    gs.items[in_].power = power as u32;
 
     if cn != co {
         if add_spell(gs, co, in_) == 0 {
@@ -415,20 +413,18 @@ pub fn spell_enhance(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bo
 
     let power = spell_race_mod(gs, power, gs.characters[cn].kindred);
 
-    {
-        let mut name_bytes = [0u8; 40];
-        let name = b"Enhance Weapon";
-        let len = name.len().min(40);
-        name_bytes[..len].copy_from_slice(&name[..len]);
-        gs.items[in_].name = name_bytes;
-        gs.items[in_].flags |= ItemFlags::IF_SPELL.bits();
-        gs.items[in_].weapon[1] = (power / 4 + 4) as i8;
-        gs.items[in_].sprite[1] = 87;
-        gs.items[in_].duration = (TICKS * 60 * 10) as u32;
-        gs.items[in_].active = (TICKS * 60 * 10) as u32;
-        gs.items[in_].temp = SK_ENHANCE as u16;
-        gs.items[in_].power = power as u32;
-    }
+    let mut name_bytes = [0u8; 40];
+    let name = b"Enhance Weapon";
+    let len = name.len().min(40);
+    name_bytes[..len].copy_from_slice(&name[..len]);
+    gs.items[in_].name = name_bytes;
+    gs.items[in_].flags |= ItemFlags::IF_SPELL.bits();
+    gs.items[in_].weapon[1] = (power / 4 + 4) as i8;
+    gs.items[in_].sprite[1] = 87;
+    gs.items[in_].duration = (TICKS * 60 * 10) as u32;
+    gs.items[in_].active = (TICKS * 60 * 10) as u32;
+    gs.items[in_].temp = SK_ENHANCE as u16;
+    gs.items[in_].power = power as u32;
 
     if cn != co {
         if add_spell(gs, co, in_) == 0 {
@@ -622,22 +618,20 @@ pub fn spell_bless(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool
 
     let power = spell_race_mod(gs, power, gs.characters[cn].kindred);
 
-    {
-        let mut name_bytes = [0u8; 40];
-        let name = b"Bless";
-        let len = name.len().min(40);
-        name_bytes[..len].copy_from_slice(&name[..len]);
-        gs.items[in_].name = name_bytes;
-        gs.items[in_].flags |= ItemFlags::IF_SPELL.bits();
-        for n in 0..5 {
-            gs.items[in_].attrib[n][1] = (power / 5 + 3) as i16;
-        }
-        gs.items[in_].sprite[1] = 88; // TODO: assign unique spell-effect sprite ID once buff sprite assets are finalized
-        gs.items[in_].duration = (TICKS * 60 * 10) as u32;
-        gs.items[in_].active = (TICKS * 60 * 10) as u32;
-        gs.items[in_].temp = SK_BLESS as u16;
-        gs.items[in_].power = power as u32;
+    let mut name_bytes = [0u8; 40];
+    let name = b"Bless";
+    let len = name.len().min(40);
+    name_bytes[..len].copy_from_slice(&name[..len]);
+    gs.items[in_].name = name_bytes;
+    gs.items[in_].flags |= ItemFlags::IF_SPELL.bits();
+    for n in 0..5 {
+        gs.items[in_].attrib[n][1] = (power / 5 + 3) as i16;
     }
+    gs.items[in_].sprite[1] = 88; // TODO: assign unique spell-effect sprite ID once buff sprite assets are finalized
+    gs.items[in_].duration = (TICKS * 60 * 10) as u32;
+    gs.items[in_].active = (TICKS * 60 * 10) as u32;
+    gs.items[in_].temp = SK_BLESS as u16;
+    gs.items[in_].power = power as u32;
 
     if cn != co {
         if add_spell(gs, co, in_) == 0 {
@@ -825,22 +819,20 @@ pub fn skill_wimp(gs: &mut GameState, cn: usize) {
     }
     let in_idx = in_opt.unwrap();
 
-    {
-        let mut name_bytes = [0u8; 40];
-        let name = b"Guardian Angel";
-        let len = name.len().min(40);
-        name_bytes[..len].copy_from_slice(&name[..len]);
-        gs.items[in_idx].name = name_bytes;
-        gs.items[in_idx].flags |= ItemFlags::IF_SPELL.bits() | ItemFlags::IF_PERMSPELL.bits();
-        gs.items[in_idx].hp[0] = -1;
-        gs.items[in_idx].end[0] = -1;
-        gs.items[in_idx].mana[0] = -1;
-        gs.items[in_idx].sprite[1] = 94;
-        gs.items[in_idx].duration = (TICKS * 60 * 60 * 2) as u32;
-        gs.items[in_idx].active = (TICKS * 60 * 60 * 2) as u32;
-        gs.items[in_idx].temp = SK_WIMPY as u16;
-        gs.items[in_idx].power = u32::from(gs.characters[cn].skill[SK_WIMPY][5]);
-    }
+    let mut name_bytes = [0u8; 40];
+    let name = b"Guardian Angel";
+    let len = name.len().min(40);
+    name_bytes[..len].copy_from_slice(&name[..len]);
+    gs.items[in_idx].name = name_bytes;
+    gs.items[in_idx].flags |= ItemFlags::IF_SPELL.bits() | ItemFlags::IF_PERMSPELL.bits();
+    gs.items[in_idx].hp[0] = -1;
+    gs.items[in_idx].end[0] = -1;
+    gs.items[in_idx].mana[0] = -1;
+    gs.items[in_idx].sprite[1] = 94;
+    gs.items[in_idx].duration = (TICKS * 60 * 60 * 2) as u32;
+    gs.items[in_idx].active = (TICKS * 60 * 60 * 2) as u32;
+    gs.items[in_idx].temp = SK_WIMPY as u16;
+    gs.items[in_idx].power = u32::from(gs.characters[cn].skill[SK_WIMPY][5]);
 
     if add_spell(gs, cn, in_idx) == 0 {
         gs.do_character_log(
@@ -921,24 +913,22 @@ pub fn spell_mshield(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bo
     }
     let in_ = in_opt.unwrap();
 
-    {
-        let mut name_bytes = [0u8; 40];
-        let name = b"Magic Shield";
-        let len = name.len().min(40);
-        name_bytes[..len].copy_from_slice(&name[..len]);
-        gs.items[in_].name = name_bytes;
-        gs.items[in_].flags |= ItemFlags::IF_SPELL.bits();
-        gs.items[in_].sprite[1] = 95;
-        let dur = core::constants::scale_legacy_ticks(spell_race_mod(
-            gs,
-            power * 256,
-            gs.characters[cn].kindred,
-        ));
-        gs.items[in_].duration = dur as u32;
-        gs.items[in_].active = dur as u32;
-        (gs.items[in_].armor[1], gs.items[in_].power) = mshield_strength(dur as u32);
-        gs.items[in_].temp = SK_MSHIELD as u16;
-    }
+    let mut name_bytes = [0u8; 40];
+    let name = b"Magic Shield";
+    let len = name.len().min(40);
+    name_bytes[..len].copy_from_slice(&name[..len]);
+    gs.items[in_].name = name_bytes;
+    gs.items[in_].flags |= ItemFlags::IF_SPELL.bits();
+    gs.items[in_].sprite[1] = 95;
+    let dur = core::constants::scale_legacy_ticks(spell_race_mod(
+        gs,
+        power * 256,
+        gs.characters[cn].kindred,
+    ));
+    gs.items[in_].duration = dur as u32;
+    gs.items[in_].active = dur as u32;
+    (gs.items[in_].armor[1], gs.items[in_].power) = mshield_strength(dur as u32);
+    gs.items[in_].temp = SK_MSHIELD as u16;
 
     if cn != co {
         if add_spell(gs, co, in_) == 0 {

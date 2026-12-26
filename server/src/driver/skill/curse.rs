@@ -46,22 +46,20 @@ pub fn spell_curse(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool
     power = spell_immunity(gs, power, i32::from(gs.characters[co].skill[SK_IMMUN][5]));
     power = spell_race_mod(gs, power, gs.characters[cn].kindred);
 
-    {
-        let mut name_bytes = [0u8; 40];
-        let name = b"Curse";
-        let len = name.len().min(40);
-        name_bytes[..len].copy_from_slice(&name[..len]);
-        gs.items[in_idx].name = name_bytes;
-        gs.items[in_idx].flags |= ItemFlags::IF_SPELL.bits();
-        for n in 0..5 {
-            gs.items[in_idx].attrib[n][1] = -((power / 3) as i16);
-        }
-        gs.items[in_idx].sprite[1] = 89;
-        gs.items[in_idx].duration = (TICKS * 60 * 2) as u32;
-        gs.items[in_idx].active = (TICKS * 60 * 2) as u32;
-        gs.items[in_idx].temp = SK_CURSE as u16;
-        gs.items[in_idx].power = power as u32;
+    let mut name_bytes = [0u8; 40];
+    let name = b"Curse";
+    let len = name.len().min(40);
+    name_bytes[..len].copy_from_slice(&name[..len]);
+    gs.items[in_idx].name = name_bytes;
+    gs.items[in_idx].flags |= ItemFlags::IF_SPELL.bits();
+    for n in 0..5 {
+        gs.items[in_idx].attrib[n][1] = -((power / 3) as i16);
     }
+    gs.items[in_idx].sprite[1] = 89;
+    gs.items[in_idx].duration = (TICKS * 60 * 2) as u32;
+    gs.items[in_idx].active = (TICKS * 60 * 2) as u32;
+    gs.items[in_idx].temp = SK_CURSE as u16;
+    gs.items[in_idx].power = power as u32;
 
     if add_spell(gs, co, in_idx) == 0 {
         gs.do_character_log(
