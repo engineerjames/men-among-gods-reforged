@@ -47,4 +47,6 @@ path = "src/bin/template_search.rs"
 name = "template-sync"
 path = "src/bin/template_sync.rs"
 
-
+[[bin]]
+name = "set-motd"
+path = "src/bin/set_motd.rs"

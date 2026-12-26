@@ -1654,6 +1654,64 @@ impl AdminClient {
             .map_err(|e| format!("{} {url}: decode: {e}", method.as_str()))
     }
 
+    // ------------------------------------------------------------------
+    //  Text data: message of the day
+    // ------------------------------------------------------------------
+
+    /// Fetch the current message-of-the-day markup.
+    ///
+    /// # Returns
+    ///
+    /// * `Ok(markup)` with the stored MOTD (empty when unset).
+    /// * `Err(message)` on HTTP or JSON decode failure.
+    pub fn fetch_motd(&self) -> Result<String, String> {
+        let url = self.url("/admin/text/motd");
+        let resp = self
+            .client
+            .get(&url)
+            .header(AUTHORIZATION, format!("Bearer {}", self.token))
+            .send()
+            .map_err(|e| format!("GET {url}: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("GET {url}: HTTP {}", resp.status()));
+        }
+        resp.json::<mag_core::motd::MotdPayload>()
+            .map(|body| body.motd)
+            .map_err(|e| format!("GET {url}: decode: {e}"))
+    }
+
+    /// Replace the message-of-the-day markup.
+    ///
+    /// # Arguments
+    ///
+    /// * `markup` - New MOTD markup; an empty string clears it.
+    ///
+    /// # Returns
+    ///
+    /// * `Ok(markup)` with the stored MOTD as echoed by the API.
+    /// * `Err(message)` on HTTP failure (including the API's validation
+    ///   message) or JSON decode failure.
+    pub fn put_motd(&self, markup: &str) -> Result<String, String> {
+        let url = self.url("/admin/text/motd");
+        let resp = self
+            .client
+            .put(&url)
+            .header(AUTHORIZATION, format!("Bearer {}", self.token))
+            .json(&mag_core::motd::MotdPayload {
+                motd: markup.to_owned(),
+            })
+            .send()
+            .map_err(|e| format!("PUT {url}: {e}"))?;
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.text().unwrap_or_default();
+            return Err(format!("PUT {url}: HTTP {status}: {body}"));
+        }
+        resp.json::<mag_core::motd::MotdPayload>()
+            .map(|body| body.motd)
+            .map_err(|e| format!("PUT {url}: decode: {e}"))
+    }
+
     /// Request a running server refresh of text data.
     ///
     /// # Arguments

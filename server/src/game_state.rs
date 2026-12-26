@@ -94,8 +94,6 @@ pub struct GameState {
     pub bad_names: Vec<String>,
     /// Banned chat words loaded from `badwords.txt`.
     pub bad_words: Vec<String>,
-    /// Message of the day text.
-    pub message_of_the_day: String,
     /// Runtime ban list.
     pub ban_list: Vec<core::types::Ban>,
 
@@ -191,30 +189,6 @@ impl GameState {
     const QUEST_PROGRESS_MIGRATION_KEY: &'static str = "game:meta:quest_progress_future3_reset_v1";
     const QUEST_SUBITEM_MIGRATION_KEY: &'static str = "game:meta:quest_subitem_future3_reset_v1";
 
-    /// Normalize MOTD text for safe client display.
-    ///
-    /// Applies the historical maximum length constraint to avoid client
-    /// issues with oversized MOTD payloads.
-    ///
-    /// # Arguments
-    ///
-    /// * `message_of_the_day` - The raw MOTD string to normalize.
-    ///
-    /// # Returns
-    ///
-    /// * The MOTD string, truncated to 130 characters if necessary.
-    pub fn normalize_message_of_the_day(mut message_of_the_day: String) -> String {
-        let char_count = message_of_the_day.chars().count();
-        if char_count > 130 {
-            log::warn!(
-                "Message of the day is too long ({} characters). Truncating to 130 characters.",
-                char_count
-            );
-            message_of_the_day = message_of_the_day.chars().take(130).collect();
-        }
-        message_of_the_day
-    }
-
     /// Create a new `GameState` initialized with default values.
     ///
     /// Allocates and initializes all in-memory collections with sizes based on
@@ -242,7 +216,6 @@ impl GameState {
             see_map: vec![core::types::SeeMap::default(); core::constants::MAXCHARS],
             bad_names: Vec::new(),
             bad_words: Vec::new(),
-            message_of_the_day: String::new(),
             ban_list: Vec::new(),
             players: (0..core::constants::MAXPLAYER)
                 .map(|_| ServerPlayer::new())
@@ -313,28 +286,6 @@ impl GameState {
         Ok(gs)
     }
 
-    /// Fetch the latest MOTD from Valkey for login-time display.
-    ///
-    /// Re-reads `game:motd` on each call so that operators can update the
-    /// message without restarting the server.  Falls back to the
-    /// boot-cached value if the Valkey read fails.
-    ///
-    /// # Returns
-    ///
-    /// * The current message of the day string.
-    pub fn latest_message_of_the_day(&self) -> String {
-        match valkey::load_message_of_the_day() {
-            Ok(motd) => Self::normalize_message_of_the_day(motd),
-            Err(error) => {
-                log::warn!(
-                    "Falling back to cached MOTD after Valkey read failure: {}",
-                    error
-                );
-                self.message_of_the_day.clone()
-            }
-        }
-    }
-
     /// Load all data from Valkey.
     ///
     /// # Returns
@@ -372,7 +323,6 @@ impl GameState {
         self.globals = data.globals;
         self.bad_names = data.bad_names;
         self.bad_words = data.bad_words;
-        self.message_of_the_day = data.message_of_the_day;
 
         self.mark_talent_characters_for_stat_recompute();
 
@@ -857,34 +807,6 @@ impl Drop for GameState {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn normalize_motd_short_unchanged() {
-        let input = "Hello world!".to_owned();
-        let result = GameState::normalize_message_of_the_day(input.clone());
-        assert_eq!(result, input);
-    }
-
-    #[test]
-    fn normalize_motd_exactly_130_unchanged() {
-        let input: String = "A".repeat(130);
-        let result = GameState::normalize_message_of_the_day(input.clone());
-        assert_eq!(result, input);
-    }
-
-    #[test]
-    fn normalize_motd_truncates_at_131() {
-        let input: String = "B".repeat(200);
-        let result = GameState::normalize_message_of_the_day(input);
-        assert_eq!(result.chars().count(), 130);
-        assert!(result.chars().all(|c| c == 'B'));
-    }
-
-    #[test]
-    fn normalize_motd_empty() {
-        let result = GameState::normalize_message_of_the_day(String::new());
-        assert_eq!(result, "");
-    }
 
     #[test]
     fn normalize_legacy_runtime_item_timers_scales_spell_items_only() {

@@ -1,0 +1,52 @@
+# motd_title_screen.uiscript — title-screen "Message of the Day" panel.
+#
+# Captures the login screen before and after an operator sets the MOTD, and
+# scrolls the panel. Run it through the driver, which answers each
+# `AUTOMATION_STEP <name>` with the matching `set-motd` command:
+#
+#   ./scripts/automation/motd_title_screen.sh [--skip-build] [--down-stack]
+#
+# Screenshots land in perf-runs/motd-<timestamp>/client-*/screens/.
+# Variables (provided by perf_client.sh): MAG_AUTO_RUN_DIR.
+
+wait_scene login 60
+wait 2
+screenshot ${MAG_AUTO_RUN_DIR}/screens/01-login-no-motd.png
+
+# The driver uploads server/utils/scripts/motd_example.txt on this step.
+log AUTOMATION_STEP set_motd
+wait 6
+
+# Re-entering the login scene refetches the MOTD.
+click @login.new_account
+wait_scene new_account
+click @new_account.cancel
+wait_scene login
+wait 2
+screenshot ${MAG_AUTO_RUN_DIR}/screens/02-login-motd.png
+
+# The driver uploads a long MOTD; the panel must scroll.
+log AUTOMATION_STEP set_long_motd
+wait 6
+click @login.new_account
+wait_scene new_account
+click @new_account.cancel
+wait_scene login
+wait 2
+screenshot ${MAG_AUTO_RUN_DIR}/screens/03-login-long-motd.png
+wheel -3 @login.motd
+wait 0.5
+screenshot ${MAG_AUTO_RUN_DIR}/screens/04-login-long-motd-scrolled.png
+
+# The driver clears the MOTD; the panel must disappear.
+log AUTOMATION_STEP clear_motd
+wait 6
+click @login.new_account
+wait_scene new_account
+click @new_account.cancel
+wait_scene login
+wait 2
+screenshot ${MAG_AUTO_RUN_DIR}/screens/05-login-cleared.png
+
+log AUTOMATION_STEP done
+quit

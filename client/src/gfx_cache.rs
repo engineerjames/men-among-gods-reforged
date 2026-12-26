@@ -3,7 +3,7 @@ use std::{collections::HashMap, fs::File, io::Read, path::PathBuf};
 use sdl2::{
     image::{ImageRWops, LoadTexture},
     pixels::PixelFormatEnum,
-    render::{Texture, TextureCreator, TextureQuery},
+    render::{BlendMode, Texture, TextureCreator, TextureQuery},
     rwops::RWops,
     video::WindowContext,
 };
@@ -29,6 +29,8 @@ pub struct CachedRgbaImage {
 /// produced them, ensuring they cannot outlive the renderer.
 pub struct GraphicsCache<'tc> {
     sprite_cache: HashMap<usize, Texture<'tc>>,
+    /// Greyscale copies of sprites (see [`GraphicsCache::get_white_texture`]).
+    white_sprite_cache: HashMap<usize, Texture<'tc>>,
     avg_color_cache: HashMap<usize, (u8, u8, u8)>,
     rgba_image_cache: HashMap<usize, CachedRgbaImage>,
     creator: &'tc TextureCreator<WindowContext>,
@@ -96,6 +98,7 @@ impl<'tc> GraphicsCache<'tc> {
 
         GraphicsCache {
             sprite_cache: HashMap::new(),
+            white_sprite_cache: HashMap::new(),
             avg_color_cache: HashMap::new(),
             rgba_image_cache: HashMap::new(),
             creator,
@@ -226,6 +229,58 @@ impl<'tc> GraphicsCache<'tc> {
         }
 
         self.sprite_cache.get_mut(&id).unwrap()
+    }
+
+    /// Returns a greyscale ("white") copy of a sprite, building it on first use.
+    ///
+    /// Colour modulation multiplies the texture's own colours, so tinting a
+    /// coloured sprite (e.g. the yellow bitmap font) can never reach arbitrary
+    /// colours. The white copy replaces each pixel's RGB with its normalised
+    /// brightness (see [`whiten_rgba`]) so a tint renders as that exact colour
+    /// while shading and black outlines are preserved.
+    ///
+    /// # Arguments
+    /// * `id` - Numeric sprite ID.
+    ///
+    /// # Returns
+    /// * `&mut Texture<'tc>` — falls back to the original sprite if the white
+    ///   copy cannot be built. The caller must reset any modulation it sets.
+    pub fn get_white_texture(&mut self, id: usize) -> &mut Texture<'tc> {
+        if !self.white_sprite_cache.contains_key(&id) {
+            self.get_texture(id);
+            let Some(texture) = self.build_white_texture(id) else {
+                log::warn!("Failed to build white texture for sprite ID {id}; using original.");
+                return self.get_texture(id);
+            };
+            self.white_sprite_cache.insert(id, texture);
+        }
+
+        self.white_sprite_cache.get_mut(&id).unwrap()
+    }
+
+    /// Builds a static texture from the whitened RGBA pixels of a loaded sprite.
+    ///
+    /// # Arguments
+    /// * `id` - Numeric sprite ID whose RGBA pixels are already cached.
+    ///
+    /// # Returns
+    /// * `Some(Texture)` on success, `None` if the pixels are not cached or
+    ///   texture creation fails.
+    fn build_white_texture(&self, id: usize) -> Option<Texture<'tc>> {
+        let image = self.rgba_image_cache.get(&id)?;
+        let mut pixels = image.pixels.clone();
+        whiten_rgba(&mut pixels);
+        let mut texture = self
+            .creator
+            .create_texture_static(
+                PixelFormatEnum::RGBA32,
+                image.width as u32,
+                image.height as u32,
+            )
+            .ok()?;
+        texture.update(None, &pixels, image.width * 4).ok()?;
+        texture.set_blend_mode(BlendMode::BLEND);
+        Some(texture)
     }
 
     /// Loads a texture from a filesystem path (not from the ZIP archive).
@@ -426,5 +481,63 @@ impl<'tc> GraphicsCache<'tc> {
             height,
             pixels: contiguous,
         })
+    }
+}
+
+/// Converts an RGBA8 pixel buffer to greyscale "white" in place.
+///
+/// Each visible pixel's RGB becomes its brightest channel, rescaled so the
+/// brightest visible pixel in the image is pure white. Alpha is untouched, so
+/// shading and black outlines survive and colour modulation then yields the
+/// requested tint exactly on the brightest pixels.
+///
+/// # Arguments
+///
+/// * `pixels` - Tightly packed RGBA8 pixels (length a multiple of 4).
+pub fn whiten_rgba(pixels: &mut [u8]) {
+    let (chunks, _) = pixels.as_chunks_mut::<4>();
+    let peak = chunks
+        .iter()
+        .filter(|p| p[3] > 0)
+        .map(|p| p[0].max(p[1]).max(p[2]))
+        .max()
+        .unwrap_or(0);
+    if peak == 0 {
+        return;
+    }
+    for p in chunks.iter_mut().filter(|p| p[3] > 0) {
+        let v = (u16::from(p[0].max(p[1]).max(p[2])) * 255 / u16::from(peak)) as u8;
+        p[0] = v;
+        p[1] = v;
+        p[2] = v;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn whiten_rgba_normalises_brightness_and_keeps_outline() {
+        let mut px = vec![
+            255, 228, 106, 255, // brightest glyph pixel
+            208, 190, 106, 255, // darker shade
+            0, 0, 0, 255, // black outline
+            90, 90, 90, 0, // transparent: untouched
+        ];
+        whiten_rgba(&mut px);
+        assert_eq!(
+            px,
+            vec![
+                255, 255, 255, 255, 208, 208, 208, 255, 0, 0, 0, 255, 90, 90, 90, 0
+            ]
+        );
+    }
+
+    #[test]
+    fn whiten_rgba_all_transparent_is_noop() {
+        let mut px = vec![10, 20, 30, 0, 40, 50, 60, 0];
+        whiten_rgba(&mut px);
+        assert_eq!(px, vec![10, 20, 30, 0, 40, 50, 60, 0]);
     }
 }

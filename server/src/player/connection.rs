@@ -47,9 +47,6 @@ fn plr_login_with_resolution(gs: &mut GameState, nr: usize) {
     };
     let login_ticket_data = resolution.ticket;
     let character = resolution.character;
-    let mut message_of_the_day = resolution
-        .motd
-        .unwrap_or_else(|| gs.message_of_the_day.clone());
 
     gs.players[nr].version = login_ticket_data.client_version as i32;
     gs.players[nr].race = login_ticket_data.race;
@@ -302,9 +299,6 @@ fn plr_login_with_resolution(gs: &mut GameState, nr: usize) {
     let intro2 = "May your visit here be... interesting.\n";
     let intro3 = "\n";
     let intro4 = "Use #help (or /help) to get a listing of the text commands.\n";
-    if !message_of_the_day.is_empty() && !message_of_the_day.ends_with('\n') {
-        message_of_the_day.push('\n');
-    }
 
     gs.do_character_log(cn, core::types::FontColor::Yellow, intro1);
     gs.do_character_log(cn, core::types::FontColor::Yellow, intro3);
@@ -312,11 +306,6 @@ fn plr_login_with_resolution(gs: &mut GameState, nr: usize) {
     gs.do_character_log(cn, core::types::FontColor::Yellow, intro3);
     gs.do_character_log(cn, core::types::FontColor::Yellow, intro4);
     gs.do_character_log(cn, core::types::FontColor::Yellow, intro3);
-    if !message_of_the_day.trim().is_empty() {
-        gs.do_character_log(cn, core::types::FontColor::Yellow, "Message of the Day:\n");
-        gs.do_character_log(cn, core::types::FontColor::Yellow, &message_of_the_day);
-        gs.do_character_log(cn, core::types::FontColor::Yellow, intro3);
-    }
 
     crate::shutdown::notify_login(gs, nr, cn);
 

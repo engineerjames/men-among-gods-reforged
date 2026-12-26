@@ -9,13 +9,19 @@ use sdl2::{
 };
 
 use crate::{
-    account_api,
+    account_api, cert_trust,
     constants::{TARGET_HEIGHT_INT, TARGET_WIDTH_INT},
     font_cache::{self, BITMAP_GLYPH_H, TextStyle},
-    server_status::ServerStatus,
+    server_status::{ServerLiveStatus, ServerStatus},
     sfx_cache::MusicTrack,
     state::AppState,
-    ui::widget::Bounds,
+    ui::{
+        self, RenderContext,
+        controller_nav::ControllerNavState,
+        forms::cert_dialog::{CertDialog, CertDialogAction},
+        keymodifiers::KeyModifiers,
+        widget::{Bounds, Widget},
+    },
 };
 
 /// Duration of the fade-to-black before a new scene is swapped in.
@@ -186,6 +192,17 @@ pub struct SceneManager {
     pregame_settings: crate::scenes::pregame_settings::PregameSettings,
     /// Game server live status shown in the pre-game footer.
     server_status: ServerStatus,
+    /// Modal prompt shown when the server status check hits a changed
+    /// certificate fingerprint.
+    status_cert_dialog: Option<CertDialog>,
+    /// Fingerprint the user rejected from `status_cert_dialog`, so periodic
+    /// status checks don't re-prompt for the same certificate.
+    rejected_cert_fp: Option<String>,
+    /// Controller navigation for `status_cert_dialog`.
+    cert_dialog_nav: ControllerNavState,
+    /// Last known mouse position, used to build UI events for overlays.
+    mouse_x: i32,
+    mouse_y: i32,
     /// Whether the pre-game music track is currently playing.
     music_playing: bool,
 }
@@ -252,6 +269,11 @@ impl SceneManager {
             transition: SceneTransition::None,
             pregame_settings: crate::scenes::pregame_settings::PregameSettings::new(),
             server_status: ServerStatus::new(),
+            status_cert_dialog: None,
+            rejected_cert_fp: None,
+            cert_dialog_nav: ControllerNavState::new(),
+            mouse_x: 0,
+            mouse_y: 0,
             music_playing: false,
         }
     }
@@ -309,6 +331,16 @@ impl SceneManager {
             return;
         }
 
+        if let Event::MouseMotion { x, y, .. } = event {
+            self.mouse_x = *x;
+            self.mouse_y = *y;
+        }
+
+        if self.active_scene != SceneType::Game && self.status_cert_dialog.is_some() {
+            self.handle_status_cert_dialog_event(event);
+            return;
+        }
+
         if self.active_scene != SceneType::Game
             && self
                 .pregame_settings
@@ -326,6 +358,46 @@ impl SceneManager {
         self.apply_scene_change(possible_next_scene, app_state);
     }
 
+    /// Routes an event to the modal status-check certificate dialog and
+    /// applies the user's choice.
+    ///
+    /// Accepting trusts the new fingerprint and re-checks the server status;
+    /// rejecting suppresses the prompt for that fingerprint.
+    ///
+    /// # Arguments
+    ///
+    /// * `event` - Raw SDL event.
+    fn handle_status_cert_dialog_event(&mut self, event: &Event) {
+        let Some(dialog) = self.status_cert_dialog.as_mut() else {
+            return;
+        };
+        if let Some(nav) = self.cert_dialog_nav.process_event(event) {
+            dialog.handle_event(&nav);
+        }
+        if let Some(ui_event) =
+            ui::sdl_to_ui_event(event, self.mouse_x, self.mouse_y, KeyModifiers::default())
+        {
+            dialog.handle_event(&ui_event);
+        }
+
+        let Some(action) = dialog.take_cert_actions().into_iter().next() else {
+            return;
+        };
+        let dialog = self.status_cert_dialog.take().unwrap();
+        match action {
+            CertDialogAction::Accept => {
+                match cert_trust::trust_fingerprint(&dialog.host, &dialog.received_fp) {
+                    Ok(()) => self.rejected_cert_fp = None,
+                    Err(err) => log::error!("Failed to update known hosts: {err}"),
+                }
+                self.server_status.recheck();
+            }
+            CertDialogAction::Reject => {
+                self.rejected_cert_fp = Some(dialog.received_fp);
+            }
+        }
+    }
+
     /// Runs the active scene's per-frame update and applies any resulting scene change.
     ///
     /// # Arguments
@@ -341,7 +413,17 @@ impl SceneManager {
 
         if self.active_scene != SceneType::Game {
             self.server_status
-                .update(&app_state.api.base_url, account_api::server_is_live);
+                .update(&app_state.api.base_url, account_api::check_server_status);
+            if self.status_cert_dialog.is_none()
+                && let Some(ServerLiveStatus::CertMismatch(mismatch)) = self.server_status.status()
+                && self.rejected_cert_fp.as_ref() != Some(&mismatch.received_fingerprint)
+            {
+                self.status_cert_dialog = Some(CertDialog::new(
+                    &mismatch.host,
+                    &mismatch.expected_fingerprint,
+                    &mismatch.received_fingerprint,
+                ));
+            }
         }
 
         // Advance any in-progress fade transition. While fading out, the
@@ -402,6 +484,21 @@ impl SceneManager {
             if let Err(err) = self.pregame_settings.render(app_state, canvas, anchor) {
                 log::error!("Error rendering settings: {}", err);
             }
+            if let Some(dialog) = self.status_cert_dialog.as_mut() {
+                let AppState {
+                    gfx_cache,
+                    text_engine,
+                    ..
+                } = app_state;
+                let mut ctx = RenderContext {
+                    canvas,
+                    gfx: gfx_cache,
+                    text: text_engine,
+                };
+                if let Err(err) = dialog.render(&mut ctx) {
+                    log::error!("Error rendering certificate dialog: {}", err);
+                }
+            }
         }
 
         let alpha = match &self.transition {
@@ -443,10 +540,13 @@ impl SceneManager {
         let status_y = version_y - BITMAP_GLYPH_H as i32 - 4;
         let grey = TextStyle::tinted(Color::RGB(170, 170, 170));
 
-        let (value, color) = match self.server_status.live() {
+        let (value, color) = match self.server_status.status() {
             None => ("CHECKING...", Color::RGB(170, 170, 170)),
-            Some(true) => ("LIVE", Color::RGB(80, 220, 80)),
-            Some(false) => ("DOWN", Color::RGB(255, 80, 80)),
+            Some(ServerLiveStatus::Live) => ("LIVE", Color::RGB(80, 220, 80)),
+            Some(ServerLiveStatus::Down) => ("DOWN", Color::RGB(255, 80, 80)),
+            Some(ServerLiveStatus::CertMismatch(_)) => {
+                ("CERTIFICATE CHANGED", Color::RGB(255, 180, 60))
+            }
         };
         font_cache::draw_text(
             canvas,

@@ -44,6 +44,7 @@ pub mod logout_reasons;
 pub mod map_store;
 pub mod marble;
 pub mod monster_classes;
+pub mod motd;
 pub mod names;
 pub mod performance_wrapper;
 pub mod quests;

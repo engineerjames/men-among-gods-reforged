@@ -273,17 +273,25 @@ limiter.
 | `GET /world/leaderboard/{board}?limit=` | `game:char:*` scan, cached 60 s | up to ~12 min (saver rotation) |
 | `GET /world/top`, `GET /world/richest` | aliases for `leaderboard/points` and `leaderboard/wealth` | as above |
 | `GET /world/stats` | `game:char:*` scan, cached 60 s | up to ~12 min (saver rotation) |
+| `GET /world/motd` | `game:motd` | immediate |
 
 The game server publishes a compact `LiveStatus` snapshot
 (`core::live_status_store`) to `game:live:status` every 360 ticks with a
 60 s TTL. If the key is missing the server is down or not yet publishing and
 `/world/time` + `/world/online` return `503 {"error":"server_offline"}`.
+`/world/motd` is not gated on server liveness so the client title screen can
+show news during downtime.
 
 - `/world/time` returns `mdtime`, `mdday`, `year`, `hour`, `minute`, `day`,
     `month`, `moon` (`new|growing|full|dwindling`), `daylight` (0-255), a
     preformatted `sentence` (`"It's 0:40 on the 8th of the 11th month of the
     year 50."`), `moon_description` (`"The Moon is growing."`), plus server
     stats `uptime_seconds`, `players_online` and `max_online` (all-time peak).
+- `/world/motd` returns `{"motd": "..."}` with the raw message-of-the-day
+    markup (empty string when unset). The client renders it in the title
+    screen's "Message of the Day" panel; the markup (headings, bullets, rules,
+    `**bold**`, `{color}...{/}`) is defined in `core::motd`. Operators set it
+    with the `set-motd` utility (`server/utils`).
 - `/world/online` lists players exactly as the in-game `#who` shows them to a
     normal player: invisible / `NoWho` characters are omitted, and `area` is
     `null` for gods and purple-kindred characters. Each entry carries `name`,
@@ -542,6 +550,8 @@ failures and `429` while an IP is locked out after repeated failures).
 | POST | `/admin/text/badwords` | Add one or more badwords idempotently. |
 | PUT | `/admin/text/badwords` | Replace the complete badwords list. |
 | DELETE | `/admin/text/badwords` | Remove one or more badwords using a JSON body. |
+| GET | `/admin/text/motd` | Read the message-of-the-day markup as `{"motd": "..."}`. |
+| PUT | `/admin/text/motd` | Replace the MOTD (`{"motd": "..."}`; empty clears it). Rejects >8 KiB or control characters with `400 invalid_motd`. |
 | POST | `/admin/text/reload` | Ask the running server to refresh externally managed text data. |
 | GET | `/admin/text/reload/status` | Poll the lifecycle of a previous text reload request (query `request_id`). |
 | GET | `/admin/world/map` | Bulk-read every map tile (`application/octet-stream`, bincode `Vec<Map>`). |

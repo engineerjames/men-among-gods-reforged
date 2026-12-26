@@ -10,6 +10,9 @@
 //!   `game:char:*` slots (flushed by the server every ~12 min) and keep a
 //!   process-local cache for [`LEADERBOARD_CACHE_TTL`], so repeated polling
 //!   from bots never costs more than one 8k-key pipeline per minute.
+//! * `/world/motd` reads the operator-set message of the day from
+//!   [`MOTD_KEY`]. It does not depend on the game server being live, so the
+//!   client title screen can show it even during downtime.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -27,6 +30,7 @@ use mag_core::constants::{CharacterFlags, TICKS, USE_EMPTY};
 use mag_core::live_status_store::{
     CharacterRoles, LIVE_STATUS_KEY, LiveStatus, OnlinePlayer, WorldTime,
 };
+use mag_core::motd::{MOTD_KEY, MotdPayload};
 use mag_core::ranks::{self, TOTAL_RANKS};
 use mag_core::traits;
 use mag_core::types::Character;
@@ -309,6 +313,7 @@ pub fn router() -> Router<ApiState> {
         .route("/time", get(get_time))
         .route("/online", get(get_online))
         .route("/stats", get(get_stats))
+        .route("/motd", get(get_motd))
         .route("/leaderboard/{board}", get(get_leaderboard))
         // Shortcuts for the two most common boards.
         .route("/top", get(get_top))
@@ -455,6 +460,25 @@ pub(crate) async fn get_online(State(state): State<ApiState>) -> Response {
         })
         .into_response(),
         Err(response) => response,
+    }
+}
+
+/// GET `/world/motd` — the raw message-of-the-day markup (empty when unset).
+pub(crate) async fn get_motd(State(state): State<ApiState>) -> Response {
+    let mut con = state.con.clone();
+    match con.get::<_, Option<String>>(MOTD_KEY).await {
+        Ok(motd) => Json(MotdPayload {
+            motd: motd.unwrap_or_default(),
+        })
+        .into_response(),
+        Err(err) => {
+            warn!("world: GET {MOTD_KEY} failed: {err}");
+            error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "valkey_error",
+                "Failed to read the message of the day",
+            )
+        }
     }
 }
 

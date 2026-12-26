@@ -1,0 +1,15 @@
+# Welcome to Men Among Gods!
+
+{grey}Reforged edition - thank you for playing.{/}
+
+---
+## What's New
+- **Item stacking**: potions and gems now stack in your backpack.
+- {green}New quests{/} await in the Aston outskirts.
+- Mercenary talent trees have been {gold}rebalanced{/}.
+
+## Community
+Join us on **Discord** to report bugs, find a group, or just say hi.
+
+---
+{#ff7f50}Server maintenance{/} is scheduled for **Sunday at 18:00 UTC**.

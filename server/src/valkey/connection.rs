@@ -104,20 +104,6 @@ pub fn connect() -> Result<redis::Connection, String> {
     Ok(connection)
 }
 
-/// Load the current game MOTD value from Valkey.
-///
-/// Reads the `game:motd` key and returns its UTF-8 string payload.
-///
-/// # Returns
-///
-/// * `Ok(String)` with the current MOTD when the key exists.
-/// * `Err(String)` when connecting to Valkey or reading the key fails.
-pub fn load_message_of_the_day() -> Result<String, String> {
-    let mut con = connect()?;
-    con.get("game:motd")
-        .map_err(|err| format!("Failed to load game MOTD from Valkey: {err}"))
-}
-
 /// Atomically consumes a one-time game login ticket from Valkey.
 ///
 /// # Arguments
