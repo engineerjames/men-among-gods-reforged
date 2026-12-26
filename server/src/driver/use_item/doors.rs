@@ -277,17 +277,19 @@ pub fn use_lever(gs: &mut GameState, _cn: usize, item_idx: usize) -> bool {
 ///
 /// * Panics if any legacy id or index parameter used by `use_seyan_door` is outside the corresponding game-state collection.
 pub fn use_seyan_door(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
-    if cn != 0 {
-        // Check if character is Seyan'Du
-        let is_seyan = { (gs.characters[cn].kindred & traits::KIN_SEYAN_DU as i32) != 0 };
-        if !is_seyan {
-            gs.do_character_log(
-                cn,
-                core::types::FontColor::Red,
-                "You have the feeling this isn't meant for you.\n",
-            );
-            return false;
-        }
+    if cn == 0 {
+        return false;
+    }
+
+    // Check if character is Seyan'Du
+    let is_seyan = { (gs.characters[cn].kindred & traits::KIN_SEYAN_DU as i32) != 0 };
+    if !is_seyan {
+        gs.do_character_log(
+            cn,
+            core::types::FontColor::Red,
+            "You have the feeling this isn't meant for you.\n",
+        );
+        return false;
     }
 
     use_door(gs, cn, item_idx)

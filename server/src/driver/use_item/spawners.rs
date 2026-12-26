@@ -776,9 +776,6 @@ pub fn use_grave(gs: &mut GameState, _cn: usize, item_idx: usize) -> bool {
 ///
 /// * Panics if any legacy id or index parameter used by `use_gargoyle` is outside the corresponding game-state collection.
 pub fn use_gargoyle(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
-    use crate::god::God;
-    use core::constants::USE_EMPTY;
-
     if cn == 0 {
         return false;
     }
@@ -841,9 +838,6 @@ pub fn use_gargoyle(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
 ///
 /// * Panics if any legacy id or index parameter used by `use_grolm` is outside the corresponding game-state collection.
 pub fn use_grolm(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
-    use crate::god::God;
-    use core::constants::USE_EMPTY;
-
     if cn == 0 {
         return false;
     }

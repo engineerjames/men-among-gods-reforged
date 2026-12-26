@@ -202,13 +202,12 @@ fn step_trap(gs: &mut GameState, cn: usize, item_idx: usize) -> i32 {
 /// # Arguments
 ///
 /// * `gs` - Active game state used by this legacy driver hook.
-/// * `_cn` - Character index reserved for this legacy driver hook.
 /// * `item_idx` - Value passed through to the legacy `step_trap_remove` hook.
 ///
 /// # Panics
 ///
 /// * Panics if any legacy id or index parameter used by `step_trap_remove` is outside the corresponding game-state collection.
-fn step_trap_remove(gs: &mut GameState, _cn: usize, item_idx: usize) {
+fn step_trap_remove(gs: &mut GameState, item_idx: usize) {
     let (active, light0, light1, x, y) = {
         let item = &gs.items[item_idx];
         (item.active, item.light[0], item.light[1], item.x, item.y)
@@ -233,7 +232,6 @@ fn step_trap_remove(gs: &mut GameState, _cn: usize, item_idx: usize) {
 ///
 /// * `gs` - Active game state used by this legacy driver hook.
 /// * `cn` - Character index executing this legacy driver hook.
-/// * `_item_idx` - Value passed through to the legacy `step_portal1_lab13` hook.
 ///
 /// # Returns
 ///
@@ -242,7 +240,7 @@ fn step_trap_remove(gs: &mut GameState, _cn: usize, item_idx: usize) {
 /// # Panics
 ///
 /// * Panics if any legacy id or index parameter used by `step_portal1_lab13` is outside the corresponding game-state collection.
-fn step_portal1_lab13(gs: &mut GameState, cn: usize, _item_idx: usize) -> i32 {
+fn step_portal1_lab13(gs: &mut GameState, cn: usize) -> i32 {
     // Check kindred
     let kindred = gs.characters[cn].kindred as u32;
     if (kindred & traits::KIN_HARAKIM) == 0
@@ -316,7 +314,6 @@ fn step_portal1_lab13(gs: &mut GameState, cn: usize, _item_idx: usize) -> i32 {
 ///
 /// * `gs` - Active game state used by this legacy driver hook.
 /// * `cn` - Character index executing this legacy driver hook.
-/// * `_item_idx` - Value passed through to the legacy `step_portal2_lab13` hook.
 ///
 /// # Returns
 ///
@@ -325,7 +322,7 @@ fn step_portal1_lab13(gs: &mut GameState, cn: usize, _item_idx: usize) -> i32 {
 /// # Panics
 ///
 /// * Panics if any legacy id or index parameter used by `step_portal2_lab13` is outside the corresponding game-state collection.
-fn step_portal2_lab13(gs: &mut GameState, cn: usize, _item_idx: usize) -> i32 {
+fn step_portal2_lab13(gs: &mut GameState, cn: usize) -> i32 {
     let is_player = gs.characters[cn].flags & CharacterFlags::Player.bits() != 0;
     if !is_player {
         return -1;
@@ -864,9 +861,9 @@ pub fn step_driver(gs: &mut GameState, cn: usize, item_idx: usize) -> i32 {
     let driver = gs.items[item_idx].driver;
 
     match driver {
-        36 => step_portal1_lab13(gs, cn, item_idx),
+        36 => step_portal1_lab13(gs, cn),
         37 => step_trap(gs, cn, item_idx),
-        38 => step_portal2_lab13(gs, cn, item_idx),
+        38 => step_portal2_lab13(gs, cn),
         47 => step_portal_arena(gs, cn, item_idx),
         62 => step_teleport(gs, cn, item_idx),
         69 => step_firefloor(gs, cn, item_idx),
@@ -899,7 +896,7 @@ pub fn step_driver_remove(gs: &mut GameState, cn: usize, item_idx: usize) {
 
     match driver {
         36 => {}
-        37 => step_trap_remove(gs, cn, item_idx),
+        37 => step_trap_remove(gs, item_idx),
         38 => {}
         47 => {}
         62 => {}

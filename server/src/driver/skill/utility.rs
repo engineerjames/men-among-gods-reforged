@@ -515,23 +515,21 @@ pub fn skill_recall(gs: &mut GameState, cn: usize) {
     }
     let in_idx = in_opt.unwrap();
 
-    {
-        let mut name_bytes = [0u8; 40];
-        let name = b"Recall";
-        let len = name.len().min(40);
-        name_bytes[..len].copy_from_slice(&name[..len]);
-        gs.items[in_idx].name = name_bytes;
-        gs.items[in_idx].flags |= ItemFlags::IF_SPELL.bits();
-        gs.items[in_idx].sprite[1] = 90;
-        let base_dur = 60 - i32::from(gs.characters[cn].skill[SK_RECALL][5] / 4);
-        let dur = std::cmp::max(TICKS / 2, base_dur * TICKS / LEGACY_TICKS);
-        gs.items[in_idx].duration = dur as u32;
-        gs.items[in_idx].active = gs.items[in_idx].duration;
-        gs.items[in_idx].temp = SK_RECALL as u16;
-        gs.items[in_idx].power = u32::from(gs.characters[cn].skill[SK_RECALL][5]);
-        gs.items[in_idx].data[0] = u32::from(gs.characters[cn].temple_x);
-        gs.items[in_idx].data[1] = u32::from(gs.characters[cn].temple_y);
-    }
+    let mut name_bytes = [0u8; 40];
+    let name = b"Recall";
+    let len = name.len().min(40);
+    name_bytes[..len].copy_from_slice(&name[..len]);
+    gs.items[in_idx].name = name_bytes;
+    gs.items[in_idx].flags |= ItemFlags::IF_SPELL.bits();
+    gs.items[in_idx].sprite[1] = 90;
+    let base_dur = 60 - i32::from(gs.characters[cn].skill[SK_RECALL][5] / 4);
+    let dur = std::cmp::max(TICKS / 2, base_dur * TICKS / LEGACY_TICKS);
+    gs.items[in_idx].duration = dur as u32;
+    gs.items[in_idx].active = gs.items[in_idx].duration;
+    gs.items[in_idx].temp = SK_RECALL as u16;
+    gs.items[in_idx].power = u32::from(gs.characters[cn].skill[SK_RECALL][5]);
+    gs.items[in_idx].data[0] = u32::from(gs.characters[cn].temple_x);
+    gs.items[in_idx].data[1] = u32::from(gs.characters[cn].temple_y);
 
     if add_spell(gs, cn, in_idx) == 0 {
         gs.do_character_log(cn, core::types::FontColor::Green, "You failed.\n");

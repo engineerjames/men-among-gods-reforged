@@ -621,7 +621,7 @@ pub fn item_tick_gc(gs: &mut GameState) {
 pub fn item_tick(gs: &mut GameState) {
     // Preserve legacy wall-clock expire pacing (4 passes at 18 TPS) while
     // allowing arbitrary server tick rates.
-    const LEGACY_EXPIRE_PASSES_PER_TICK: i32 = 4;
+    const LEGACY_EXPIRE_PASSES_PER_TICK: i32 = 4; // TODO: Centralize tick rate constants and calculations
     gs.item_tick_expire_budget += LEGACY_EXPIRE_PASSES_PER_TICK * core::constants::LEGACY_TICKS;
 
     while gs.item_tick_expire_budget >= core::constants::TICKS {

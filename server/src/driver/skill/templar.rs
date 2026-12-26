@@ -73,19 +73,17 @@ pub fn warcry(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool {
     }
     let in_idx = in_opt.unwrap();
 
-    {
-        let mut name_bytes = [0u8; 40];
-        let name = b"War-Stun";
-        let len = name.len().min(40);
-        name_bytes[..len].copy_from_slice(&name[..len]);
-        gs.items[in_idx].name = name_bytes;
-        gs.items[in_idx].flags |= ItemFlags::IF_SPELL.bits();
-        gs.items[in_idx].sprite[1] = 91;
-        gs.items[in_idx].duration = core::constants::TICKS as u32 * 3;
-        gs.items[in_idx].active = core::constants::TICKS as u32 * 3;
-        gs.items[in_idx].temp = SK_WARCRY2 as u16;
-        gs.items[in_idx].power = power as u32;
-    }
+    let mut name_bytes = [0u8; 40];
+    let name = b"War-Stun";
+    let len = name.len().min(40);
+    name_bytes[..len].copy_from_slice(&name[..len]);
+    gs.items[in_idx].name = name_bytes;
+    gs.items[in_idx].flags |= ItemFlags::IF_SPELL.bits();
+    gs.items[in_idx].sprite[1] = 91;
+    gs.items[in_idx].duration = core::constants::TICKS as u32 * 3;
+    gs.items[in_idx].active = core::constants::TICKS as u32 * 3;
+    gs.items[in_idx].temp = SK_WARCRY2 as u16;
+    gs.items[in_idx].power = power as u32;
 
     add_spell(gs, co, in_idx);
 
@@ -95,22 +93,21 @@ pub fn warcry(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool {
         return false;
     }
     let in2 = in2_opt.unwrap();
-    {
-        let mut name_bytes = [0u8; 40];
-        let name = b"Warcry";
-        let len = name.len().min(40);
-        name_bytes[..len].copy_from_slice(&name[..len]);
-        gs.items[in2].name = name_bytes;
-        gs.items[in2].flags |= ItemFlags::IF_SPELL.bits();
-        for n in 0..5 {
-            gs.items[in2].attrib[n][1] = -15;
-        }
-        gs.items[in2].sprite[1] = 89;
-        gs.items[in2].duration = (TICKS * 60) as u32;
-        gs.items[in2].active = (TICKS * 60) as u32;
-        gs.items[in2].temp = SK_WARCRY as u16;
-        gs.items[in2].power = (power / 2) as u32;
+
+    let mut name_bytes = [0u8; 40];
+    let name = b"Warcry";
+    let len = name.len().min(40);
+    name_bytes[..len].copy_from_slice(&name[..len]);
+    gs.items[in2].name = name_bytes;
+    gs.items[in2].flags |= ItemFlags::IF_SPELL.bits();
+    for n in 0..5 {
+        gs.items[in2].attrib[n][1] = -15;
     }
+    gs.items[in2].sprite[1] = 89;
+    gs.items[in2].duration = (TICKS * 60) as u32;
+    gs.items[in2].active = (TICKS * 60) as u32;
+    gs.items[in2].temp = SK_WARCRY as u16;
+    gs.items[in2].power = (power / 2) as u32;
 
     add_spell(gs, co, in2);
 
