@@ -1,13 +1,13 @@
-//! Deferred per-player chat output.
+//! Deferred per-player chat and sound output.
 //!
-//! Game logic records chat-log lines here instead of writing straight into a
-//! player's tick buffer, so code that only produces messages does not need
-//! mutable access to the network player slots. Delivery happens in
+//! Game logic records chat-log lines and sound cues here instead of writing
+//! straight into a player's tick buffer, so code that only produces messages
+//! does not need mutable access to the network player slots. Delivery happens in
 //! [`GameState::flush_outbox`](crate::game_state::GameState::flush_outbox).
 //!
 //! # Ordering
 //!
-//! Queued lines must reach a player's `tbuf` in the same position relative to
+//! Queued entries must reach a player's `tbuf` in the same position relative to
 //! other packets as an immediate write would have. The outbox is therefore
 //! flushed:
 //!
@@ -37,10 +37,32 @@ pub struct PendingLog {
     pub text: String,
 }
 
-/// FIFO of chat-log lines produced during game logic.
+/// A sound cue for a character, resolved to a player slot on delivery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PendingSound {
+    /// Character that should hear the sound.
+    pub cn: usize,
+    /// Sound id.
+    pub sound: i32,
+    /// Volume (0 = loudest, down to -5000).
+    pub vol: i32,
+    /// Stereo pan (-500 left, 0 centre, 500 right).
+    pub pan: i32,
+}
+
+/// One queued piece of player output.
+#[derive(Debug, Clone)]
+pub enum Pending {
+    /// A chat-log line.
+    Log(PendingLog),
+    /// A sound cue.
+    Sound(PendingSound),
+}
+
+/// FIFO of chat-log lines and sound cues produced during game logic.
 #[derive(Debug, Default)]
 pub struct Outbox {
-    pending: VecDeque<PendingLog>,
+    pending: VecDeque<Pending>,
 }
 
 impl Outbox {
@@ -99,10 +121,31 @@ impl Outbox {
             return;
         }
 
-        self.pending.push_back(PendingLog { cn, nr, font, text });
+        self.pending
+            .push_back(Pending::Log(PendingLog { cn, nr, font, text }));
     }
 
-    /// Whether no lines are waiting for delivery.
+    /// Queue a sound cue for character `cn`, mirroring `char_play_sound`.
+    ///
+    /// The player slot is looked up on delivery, so cues for characters
+    /// without a connected player are dropped then.
+    ///
+    /// # Arguments
+    ///
+    /// * `cn` - Character that should hear the sound.
+    /// * `sound` - Sound id.
+    /// * `vol` - Volume (0 = loudest, down to -5000).
+    /// * `pan` - Stereo pan (-500 left, 0 centre, 500 right).
+    pub fn sound(&mut self, cn: usize, sound: i32, vol: i32, pan: i32) {
+        self.pending.push_back(Pending::Sound(PendingSound {
+            cn,
+            sound,
+            vol,
+            pan,
+        }));
+    }
+
+    /// Whether nothing is waiting for delivery.
     ///
     /// # Returns
     ///
@@ -112,22 +155,25 @@ impl Outbox {
         self.pending.is_empty()
     }
 
-    /// Remove the oldest queued line.
+    /// Remove the oldest queued entry.
     ///
     /// # Returns
     ///
-    /// * The oldest line, or `None` when the queue is empty.
-    pub fn pop_front(&mut self) -> Option<PendingLog> {
+    /// * The oldest entry, or `None` when the queue is empty.
+    pub fn pop_front(&mut self) -> Option<Pending> {
         self.pending.pop_front()
     }
 
-    /// Iterate over the queued lines, oldest first.
+    /// Iterate over the queued chat-log lines, oldest first.
     ///
     /// # Returns
     ///
-    /// * An iterator over the pending lines.
-    pub fn iter(&self) -> impl Iterator<Item = &PendingLog> {
-        self.pending.iter()
+    /// * An iterator over the pending lines, skipping sound cues.
+    pub fn lines(&self) -> impl Iterator<Item = &PendingLog> {
+        self.pending.iter().filter_map(|p| match p {
+            Pending::Log(line) => Some(line),
+            Pending::Sound(_) => None,
+        })
     }
 }
 
@@ -157,7 +203,7 @@ mod tests {
             ..Character::default()
         };
         out.character_log(5, &ch, FontColor::Red, "hi");
-        let line = out.pop_front().expect("guard line queued");
+        let line = out.lines().next().expect("guard line queued");
         assert_eq!(line.nr, 0);
     }
 
@@ -167,7 +213,7 @@ mod tests {
         let ch = player_char(3);
         out.character_log(5, &ch, FontColor::Green, "a");
         out.character_log(5, &ch, FontColor::Green, "b\n");
-        let texts: Vec<_> = out.iter().map(|l| l.text.as_str()).collect();
+        let texts: Vec<_> = out.lines().map(|l| l.text.as_str()).collect();
         assert_eq!(texts, ["a\n", "b\n"]);
     }
 
@@ -177,10 +223,8 @@ mod tests {
         let ch = player_char(3);
         out.log(5, &ch, FontColor::Blue, "first");
         out.log(6, &ch, FontColor::Blue, "second");
-        let first = out.pop_front().unwrap();
-        assert_eq!((first.cn, first.nr, first.text.as_str()), (5, 3, "first"));
-        assert_eq!(out.pop_front().unwrap().text, "second");
-        assert!(out.pop_front().is_none());
+        let lines: Vec<_> = out.lines().map(|l| (l.cn, l.nr, l.text.as_str())).collect();
+        assert_eq!(lines, [(5, 3, "first"), (6, 3, "second")]);
     }
 
     #[test]
@@ -188,5 +232,23 @@ mod tests {
         let mut out = Outbox::default();
         out.log(5, &player_char(-1), FontColor::Blue, "x");
         assert!(out.is_empty());
+    }
+
+    #[test]
+    fn sounds_and_lines_share_one_fifo() {
+        let mut out = Outbox::default();
+        out.sound(5, 7, -100, 500);
+        out.log(5, &player_char(3), FontColor::Blue, "x");
+        assert!(matches!(
+            out.pop_front(),
+            Some(Pending::Sound(PendingSound {
+                cn: 5,
+                sound: 7,
+                vol: -100,
+                pan: 500
+            }))
+        ));
+        assert!(matches!(out.pop_front(), Some(Pending::Log(_))));
+        assert!(out.pop_front().is_none());
     }
 }

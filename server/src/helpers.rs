@@ -1,3 +1,5 @@
+use crate::state::logging::do_character_log;
+use crate::state::visibility::do_char_can_see;
 use core::{
     constants::{
         AT_AGIL, AT_BRAVE, AT_INT, AT_STREN, AT_WILL, ATTACK_RANGE, CHD_MASTER, CT_COMPANION,
@@ -209,7 +211,12 @@ pub(crate) fn skill_aoe_tiles(center_x: i32, center_y: i32, base: i32) -> Vec<(i
 ///
 /// # Arguments
 ///
-/// * `gs` - Shared mutable game state.
+/// * `map` - World map tiles.
+/// * `items` - Item table.
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
+/// * `see_map` - Per-character visibility caches.
+/// * `vis` - Global visibility scratch state.
 /// * `viewer` - Optional character id whose visibility rules should filter targets.
 /// * `center_x` - Caster X coordinate.
 /// * `center_y` - Caster Y coordinate.
@@ -221,7 +228,12 @@ pub(crate) fn skill_aoe_tiles(center_x: i32, center_y: i32, base: i32) -> Vec<(i
 ///   When `viewer` is `Some`, only currently visible targets are returned, and
 ///   `viewer`'s own ghost companion(s) are always excluded.
 pub(crate) fn skill_aoe_targets(
-    gs: &mut GameState,
+    map: &[core::types::Map],
+    items: &[core::types::Item],
+    characters: &[core::types::Character],
+    globals: &core::types::Global,
+    see_map: &mut [core::types::SeeMap],
+    vis: &mut crate::state::visibility::VisScratch,
     viewer: Option<usize>,
     center_x: i32,
     center_y: i32,
@@ -231,24 +243,27 @@ pub(crate) fn skill_aoe_targets(
 
     for (x, y) in skill_aoe_tiles(center_x, center_y, base) {
         let idx = (x + y * SERVER_MAPX) as usize;
-        let target = gs.map[idx].ch as usize;
+        let target = map[idx].ch as usize;
         if target == 0 || target >= MAXCHARS {
             continue;
         }
-        if gs.characters[target].used != USE_ACTIVE {
+        if characters[target].used != USE_ACTIVE {
             continue;
         }
-        if (gs.characters[target].flags & CharacterFlags::Body.bits()) != 0 {
+        if (characters[target].flags & CharacterFlags::Body.bits()) != 0 {
             continue;
         }
         if let Some(viewer) = viewer {
             // Never let a caster's own ghost companion(s) get caught in their AoE splash.
-            if i32::from(gs.characters[target].temp) == CT_COMPANION
-                && gs.characters[target].data[CHD_MASTER] == viewer as i32
+            if i32::from(characters[target].temp) == CT_COMPANION
+                && characters[target].data[CHD_MASTER] == viewer as i32
             {
                 continue;
             }
-            if gs.do_char_can_see(viewer, target) == 0 {
+            if do_char_can_see(
+                map, items, characters, globals, see_map, vis, viewer, target,
+            ) == 0
+            {
                 continue;
             }
         }
@@ -265,15 +280,22 @@ pub(crate) fn skill_aoe_targets(
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used by this function.
+/// * `items` - Item table.
+/// * `item_templates` - Item template table.
+/// * `characters` - Character table.
 /// * `temp` - Value passed to `create_special_item`.
 ///
 /// # Returns
 ///
 /// * `Some` value when `create_special_item` produces one, otherwise `None`.
-pub fn create_special_item(gs: &mut GameState, temp: usize) -> Option<usize> {
-    let item_id = God::create_item(gs, temp)?;
-    let item = &mut gs.items[item_id];
+pub fn create_special_item(
+    items: &mut [core::types::Item],
+    item_templates: &[core::types::Item],
+    characters: &mut [core::types::Character],
+    temp: usize,
+) -> Option<usize> {
+    let item_id = God::create_item(items, item_templates, characters, temp)?;
+    let item = &mut items[item_id];
 
     // Match C: the resulting item should not be linked to its original template.
     item.temp = 0;
@@ -397,7 +419,9 @@ pub fn use_labtransfer(gs: &mut GameState, cn: usize, nr: i32, exp: i32) -> bool
         }
     }
     if let Some(name) = busy_name {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             FontColor::Red,
             &format!("Sorry, the area is still busy. {} is there.\n", name),
@@ -423,7 +447,9 @@ pub fn use_labtransfer(gs: &mut GameState, cn: usize, nr: i32, exp: i32) -> bool
         8 => 845, // forest/golem
         9 => 919, // riddle
         _ => {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 FontColor::Red,
                 "Sorry, could not determine which enemy to send you.\n",
@@ -438,7 +464,13 @@ pub fn use_labtransfer(gs: &mut GameState, cn: usize, nr: i32, exp: i32) -> bool
         Some(co) => co,
         None => {
             chlog!(cn, "Sorry, could not create your enemy.");
-            gs.do_character_log(cn, FontColor::Red, "Sorry, could not create your enemy.\n");
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
+                cn,
+                FontColor::Red,
+                "Sorry, could not create your enemy.\n",
+            );
             log::error!(
                 "use_labtransfer: pop_create_char({}) failed for player {}",
                 template,
@@ -449,13 +481,19 @@ pub fn use_labtransfer(gs: &mut GameState, cn: usize, nr: i32, exp: i32) -> bool
     };
 
     if !God::drop_char(gs, co, 174, 172) {
-        gs.do_character_log(cn, FontColor::Red, "Sorry, could not place your enemy.\n");
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
+            cn,
+            FontColor::Red,
+            "Sorry, could not place your enemy.\n",
+        );
         log::error!(
             "use_labtransfer: god_drop_char({}, 174, 172) failed for player {}",
             co,
             gs.characters[cn].get_name().to_owned()
         );
-        God::destroy_items(gs, co);
+        God::destroy_items(&mut gs.items, &mut gs.characters, co);
         gs.characters[co].used = USE_EMPTY;
         return false;
     }
@@ -473,11 +511,13 @@ pub fn use_labtransfer(gs: &mut GameState, cn: usize, nr: i32, exp: i32) -> bool
     gs.characters[co].flags &= !CharacterFlags::Respawn.bits();
 
     // npc_add_enemy(co, cn, 1): make him attack the solver (assume function exists)
-    driver::npc_add_enemy(gs, co, cn, true);
+    driver::npc_add_enemy(&mut gs.characters, &gs.globals, co, cn, true);
 
     // god_transfer_char(cn, 174, 166): transfer player (assume function exists)
     if !God::transfer_char(gs, cn, 174, 166) {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             FontColor::Red,
             "Sorry, could not transfer you to your enemy.\n",
@@ -486,7 +526,7 @@ pub fn use_labtransfer(gs: &mut GameState, cn: usize, nr: i32, exp: i32) -> bool
             "use_labtransfer: god_transfer_char({}, 174, 166) failed",
             gs.characters[cn].get_name().to_owned()
         );
-        God::destroy_items(gs, co);
+        God::destroy_items(&mut gs.items, &mut gs.characters, co);
         gs.characters[co].used = USE_EMPTY;
         return false;
     }
@@ -521,13 +561,14 @@ pub fn get_class_name(nr: i32) -> &'static str {
 /// (class previously killed), `false` otherwise.
 ///
 /// # Arguments
+/// * `characters` - Character table.
 /// * `cn` - Character index owning the kill record
 /// * `val` - Monster class id
 ///
 /// # Returns
 ///
 /// * `true` when `killed_class` succeeds or the condition is met, otherwise `false`.
-pub fn killed_class(gs: &mut GameState, cn: usize, val: i32) -> bool {
+pub fn killed_class(characters: &mut [core::types::Character], cn: usize, val: i32) -> bool {
     let (bit, data_idx) = if val < 32 {
         (1 << val, 60)
     } else if val < 64 {
@@ -537,8 +578,8 @@ pub fn killed_class(gs: &mut GameState, cn: usize, val: i32) -> bool {
     } else {
         (1 << (val - 96), 63)
     };
-    let tmp = gs.characters[cn].data[data_idx] & bit;
-    gs.characters[cn].data[data_idx] |= bit;
+    let tmp = characters[cn].data[data_idx] & bit;
+    characters[cn].data[data_idx] |= bit;
     tmp != 0
 }
 
@@ -584,11 +625,24 @@ pub fn ago_string(dt: u128) -> String {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used by this function.
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
+/// * `outbox` - Queue for outgoing player chat and sounds.
 /// * `cn` - Character index used by this function.
-pub fn show_time(gs: &mut GameState, cn: usize) {
-    let text = core::live_status_store::WorldTime::from_global(&gs.globals).sentence();
-    gs.do_character_log(cn, core::types::FontColor::Yellow, &format!("{text}\n"));
+pub fn show_time(
+    characters: &[core::types::Character],
+    globals: &core::types::Global,
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+) {
+    let text = core::live_status_store::WorldTime::from_global(globals).sentence();
+    do_character_log(
+        characters,
+        outbox,
+        cn,
+        core::types::FontColor::Yellow,
+        &format!("{text}\n"),
+    );
 }
 
 // WTF is this some kind of weird hash function?
@@ -981,16 +1035,16 @@ pub fn invis_level(ch: &Character) -> i32 {
 ///
 /// # Arguments
 ///
-/// * `gs` - Shared game state containing character data.
+/// * `characters` - Character table.
 /// * `cn` - Index of the first character.
 /// * `co` - Index of the second character.
 ///
 /// # Returns
 ///
 /// * Euclidean distance as a `f32`
-pub fn get_distance(gs: &GameState, cn: usize, co: usize) -> f32 {
-    let ch = &gs.characters[cn];
-    let co = &gs.characters[co];
+pub fn get_distance(characters: &[core::types::Character], cn: usize, co: usize) -> f32 {
+    let ch = &characters[cn];
+    let co = &characters[co];
 
     let dx = f32::from(ch.x - co.x);
     let dy = f32::from(ch.y - co.y);
@@ -1182,11 +1236,33 @@ mod tests {
                 gs.map[hidden_map_idx].ch = hidden_target as u32;
 
                 assert_eq!(
-                    skill_aoe_targets(&mut gs, None, 10, 10, 7),
+                    skill_aoe_targets(
+                        &gs.map,
+                        &gs.items,
+                        &gs.characters,
+                        &gs.globals,
+                        &mut gs.see_map,
+                        &mut gs.vis,
+                        None,
+                        10,
+                        10,
+                        7
+                    ),
                     vec![visible_target, hidden_target]
                 );
                 assert_eq!(
-                    skill_aoe_targets(&mut gs, Some(viewer), 10, 10, 7),
+                    skill_aoe_targets(
+                        &gs.map,
+                        &gs.items,
+                        &gs.characters,
+                        &gs.globals,
+                        &mut gs.see_map,
+                        &mut gs.vis,
+                        Some(viewer),
+                        10,
+                        10,
+                        7
+                    ),
                     vec![visible_target]
                 );
             })
@@ -1227,7 +1303,18 @@ mod tests {
                 gs.map[12 + 10 * SERVER_MAPX as usize].ch = stranger as u32;
 
                 assert_eq!(
-                    skill_aoe_targets(&mut gs, Some(caster), 10, 10, 7),
+                    skill_aoe_targets(
+                        &gs.map,
+                        &gs.items,
+                        &gs.characters,
+                        &gs.globals,
+                        &mut gs.see_map,
+                        &mut gs.vis,
+                        Some(caster),
+                        10,
+                        10,
+                        7
+                    ),
                     vec![stranger],
                     "the caster's own ghost companion must never be a splash target"
                 );
@@ -1434,7 +1521,7 @@ mod tests {
             gs.characters[2].x = 10;
             gs.characters[2].y = 20;
 
-            assert_eq!(get_distance(gs, 1, 2), 0.0);
+            assert_eq!(get_distance(&gs.characters, 1, 2), 0.0);
         });
     }
 
@@ -1446,7 +1533,7 @@ mod tests {
             gs.characters[2].x = 10;
             gs.characters[2].y = 10;
 
-            assert!((get_distance(gs, 1, 2) - 5.0).abs() < 1e-5);
+            assert!((get_distance(&gs.characters, 1, 2) - 5.0).abs() < 1e-5);
         });
     }
 
@@ -1458,7 +1545,7 @@ mod tests {
             gs.characters[2].x = 10;
             gs.characters[2].y = 10;
 
-            assert!((get_distance(gs, 1, 2) - 7.0).abs() < 1e-5);
+            assert!((get_distance(&gs.characters, 1, 2) - 7.0).abs() < 1e-5);
         });
     }
 
@@ -1471,7 +1558,7 @@ mod tests {
             gs.characters[2].y = 4;
 
             // 3-4-5 right triangle
-            assert!((get_distance(gs, 1, 2) - 5.0).abs() < 1e-5);
+            assert!((get_distance(&gs.characters, 1, 2) - 5.0).abs() < 1e-5);
         });
     }
 
@@ -1483,8 +1570,8 @@ mod tests {
             gs.characters[2].x = 1;
             gs.characters[2].y = 8;
 
-            let d12 = get_distance(gs, 1, 2);
-            let d21 = get_distance(gs, 2, 1);
+            let d12 = get_distance(&gs.characters, 1, 2);
+            let d21 = get_distance(&gs.characters, 2, 1);
             assert!((d12 - d21).abs() < 1e-5);
         });
     }

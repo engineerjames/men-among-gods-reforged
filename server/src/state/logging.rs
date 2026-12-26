@@ -1,3 +1,4 @@
+use crate::state::visibility::do_char_can_see;
 use core::constants::{CT_LGUARD, CharacterFlags, MAXCHARS, MAXPLAYER};
 use core::server_commands::ServerCommandType;
 use std::cmp;
@@ -7,41 +8,6 @@ use crate::game_state::GameState;
 use crate::talk::npc_hear;
 
 impl GameState {
-    /// Port of `do_character_log(character_id, font, message)` from the original
-    /// server sources.
-    ///
-    /// Queues a log message for a character's associated player connection on
-    /// [`GameState::outbox`]. If the character has no player attached (and is
-    /// not a special temp viewer), the message is skipped. Delivery happens in
-    /// [`GameState::flush_outbox`].
-    ///
-    /// # Arguments
-    /// * `character_id` - Character id to receive the message
-    /// * `font` - Font/color to use for the message
-    /// * `message` - The text to send
-    pub(crate) fn do_character_log(
-        &mut self,
-        character_id: usize,
-        font: core::types::FontColor,
-        message: &str,
-    ) {
-        self.outbox
-            .character_log(character_id, &self.characters[character_id], font, message);
-    }
-
-    /// Port of `do_log(character_id, font, message)` from the original server.
-    ///
-    /// Queues a log message for the character's player without the
-    /// `do_character_log` filtering; see [`crate::outbox::Outbox::log`].
-    ///
-    /// # Arguments
-    /// * `cn` - Character whose player will receive the message
-    /// * `font` - Color/font modifier for the message
-    /// * `message` - Message text (may be longer than a single packet)
-    fn do_log(&mut self, cn: usize, font: core::types::FontColor, message: &str) {
-        self.outbox.log(cn, &self.characters[cn], font, message);
-    }
-
     /// Deliver every queued [`crate::outbox::Outbox`] line to its player's
     /// tick buffer, oldest first.
     ///
@@ -52,8 +18,11 @@ impl GameState {
     /// Lines queued while flushing (for example by a disconnect triggered by a
     /// tick-buffer overflow) are delivered by the same call.
     pub(crate) fn flush_outbox(&mut self) {
-        while let Some(line) = self.outbox.pop_front() {
-            self.deliver_log(line);
+        while let Some(pending) = self.outbox.pop_front() {
+            match pending {
+                crate::outbox::Pending::Log(line) => self.deliver_log(line),
+                crate::outbox::Pending::Sound(cue) => self.deliver_sound(cue),
+            }
         }
     }
 
@@ -98,133 +67,26 @@ impl GameState {
         }
     }
 
-    /// Port of `do_area_log(cn, co, xs, ys, font, message)` from the original
-    /// server.
-    ///
-    /// Broadcasts a log message to all characters within a 12-tile radius of
-    /// `(xs, ys)`, excluding the specified `cn` and `co` characters. Recipients
-    /// are filtered for active players and sane characters.
+    /// Send one queued sound cue to whichever player slot controls its character.
     ///
     /// # Arguments
-    /// * `cn` - Character to exclude (usually source)
-    /// * `co` - Second character to exclude
-    /// * `xs, ys` - Source coordinates for the area
-    /// * `font` - Color/font for the message
-    /// * `message` - Text to broadcast
-    pub(crate) fn do_area_log(
-        &mut self,
-        cn: usize,
-        co: usize,
-        xs: i32,
-        ys: i32,
-        font: core::types::FontColor,
-        message: &str,
-    ) {
-        let x_min = cmp::max(0, xs - 12);
-        let x_max = cmp::min(core::constants::SERVER_MAPX, xs + 13);
-        let y_min = cmp::max(0, ys - 12);
-        let y_max = cmp::min(core::constants::SERVER_MAPY, ys + 13);
-
-        let mut recipients: Vec<usize> = Vec::new();
-
-        for y in y_min..y_max {
-            let row_base = y * core::constants::SERVER_MAPX;
-            for x in x_min..x_max {
-                let idx = (x + row_base) as usize;
-                let cc = self.map[idx].ch as usize;
-                if cc == 0 || cc == cn || cc == co {
-                    continue;
-                }
-                recipients.push(cc);
-            }
-        }
-
-        let recipients: Vec<usize> = recipients
-            .into_iter()
-            .filter(|cc| {
-                *cc < MAXCHARS
-                    && self.characters[*cc].used == core::constants::USE_ACTIVE
-                    && self.characters[*cc].player != 0
-                    && (self.characters[*cc].flags & CharacterFlags::Player.bits()) != 0
-            })
-            .collect();
-
-        for cc in recipients {
-            self.do_character_log(cc, font, message);
-        }
-    }
-
-    /// Port of `do_sayx(character_id, message)` from the original server.
-    ///
-    /// Formats and relays a speech message from `character_id` to nearby
-    /// characters. The message is prefixed with the speaker's name and uses
-    /// different colors for players (blue) and NPCs (yellow). Option prefixes
-    /// (like `#<sound>`) are processed by `process_options`.
-    ///
-    /// # Arguments
-    /// * `character_id` - Speaker character id
-    /// * `message` - Raw speech text
-    pub(crate) fn do_sayx(&mut self, character_id: usize, message: &str) {
-        let mut buf = message.to_owned();
-        self.process_options(character_id, &mut buf);
-
-        let ch = &mut self.characters[character_id];
-        let (x, y, is_player, name) = (
-            i32::from(ch.x),
-            i32::from(ch.y),
-            (ch.flags & CharacterFlags::Player.bits()) != 0,
-            ch.get_name().to_owned(),
-        );
-
-        let name_short: String = name.chars().take(30).collect();
-        let msg_short: String = buf.chars().take(300).collect();
-
-        let line = format!("{}: \"{}\"\n", name_short, msg_short);
-
-        let font = if is_player {
-            core::types::FontColor::Blue
-        } else {
-            core::types::FontColor::Yellow
-        };
-
-        self.do_area_log(0, 0, x, y, font, &line);
-    }
-
-    /// Port of `char_play_sound(character_id, sound, vol, pan)` from the
-    /// original server.
-    ///
-    /// Low-level helper that sends a `SV_PLAYSOUND` packet to a single
-    /// character's player connection. Validates the player mapping first.
-    ///
-    /// # Arguments
-    /// * `character_id` - Target character id
-    /// * `sound` - Sound id to play
-    /// * `vol` - Volume modifier
-    /// * `pan` - Stereo pan modifier
-    pub(crate) fn char_play_sound(
-        gs: &mut GameState,
-        character_id: usize,
-        sound: i32,
-        vol: i32,
-        pan: i32,
-    ) {
-        let matching_player_id = (0..MAXPLAYER).find(|&i| gs.players[i].usnr == character_id);
-
-        let Some(player_id) = matching_player_id else {
+    /// * `cue` - Sound cue to deliver.
+    fn deliver_sound(&mut self, cue: crate::outbox::PendingSound) {
+        let Some(player_id) = (0..MAXPLAYER).find(|&i| self.players[i].usnr == cue.cn) else {
             log::debug!(
                 "char_play_sound: Character {} has no associated player.",
-                character_id
+                cue.cn
             );
             return;
         };
 
         let mut buf: [u8; 16] = [0; 16];
         buf[0] = ServerCommandType::PlaySound as u8;
-        buf[1..5].copy_from_slice(&sound.to_le_bytes());
-        buf[5..9].copy_from_slice(&vol.to_le_bytes());
-        buf[9..13].copy_from_slice(&pan.to_le_bytes());
+        buf[1..5].copy_from_slice(&cue.sound.to_le_bytes());
+        buf[5..9].copy_from_slice(&cue.vol.to_le_bytes());
+        buf[9..13].copy_from_slice(&cue.pan.to_le_bytes());
 
-        crate::network_manager::xsend(gs, player_id, &buf, 13);
+        crate::network_manager::xsend_unflushed(self, player_id, &buf, 13);
     }
 
     /// Volume and stereo pan of a sound at `(xs, ys)` heard from `(x, y)`.
@@ -240,225 +102,6 @@ impl GameState {
         let pan = (ys - y + xs - x).signum() * 500;
         let dist2 = (ys - y) * (ys - y) + (xs - x) * (xs - x);
         (cmp::max(-150 - dist2 * 30, -5000), pan)
-    }
-
-    /// Port of `do_area_sound(cn, co, xs, ys, nr)` from the original server.
-    ///
-    /// Broadcasts a sound event to nearby characters within an 8-tile radius,
-    /// computing volume and pan based on distance. Characters `cn` and `co`
-    /// are excluded from hearing the sound.
-    ///
-    /// # Arguments
-    /// * `cn` - Character to exclude (usually source)
-    /// * `co` - Second character to exclude
-    /// * `xs, ys` - Coordinates of the sound source
-    /// * `nr` - Sound id
-    pub(crate) fn do_area_sound(&mut self, cn: usize, co: usize, xs: i32, ys: i32, nr: i32) {
-        let x_min = cmp::max(0, xs - 8);
-        let x_max = cmp::min(core::constants::SERVER_MAPX, xs + 9);
-        let y_min = cmp::max(0, ys - 8);
-        let y_max = cmp::min(core::constants::SERVER_MAPY, ys + 9);
-
-        let mut recipients: Vec<(usize, i32, i32)> = Vec::new();
-
-        for y in y_min..y_max {
-            let row_base = y * core::constants::SERVER_MAPX;
-            for x in x_min..x_max {
-                let idx = (x + row_base) as usize;
-                let cc = self.map[idx].ch as usize;
-                if cc == 0 || cc == cn || cc == co {
-                    continue;
-                }
-
-                let (xvol, xpan) = Self::sound_mix(xs, ys, x, y);
-                recipients.push((cc, xvol, xpan));
-            }
-        }
-
-        let recipients_with_player: Vec<(usize, i32, i32)> = recipients
-            .into_iter()
-            .filter(|(cc, _, _)| self.characters[*cc].player != 0)
-            .collect();
-
-        for (cc, vol, pan) in recipients_with_player {
-            Self::char_play_sound(self, cc, nr, vol, pan);
-        }
-    }
-
-    /// Port of `process_options(character_id, buf)` from `svr_do.cpp`.
-    ///
-    /// Parses an optional leading `#<digits>###` prefix in the speech buffer.
-    /// If a numeric sound id is parsed, the sound is played in the speaker's
-    /// area and the option prefix is removed from `buf`.
-    ///
-    /// # Arguments
-    /// * `character_id` - Speaker character id
-    /// * `buf` - Mutable message buffer to strip options from
-    pub(crate) fn process_options(&mut self, character_id: usize, buf: &mut String) {
-        if !buf.starts_with('#') {
-            return;
-        }
-
-        let bytes = buf.as_bytes();
-        let mut idx: usize = 1; // skip initial '#'
-
-        while idx < bytes.len() && bytes[idx].is_ascii_digit() {
-            idx += 1;
-        }
-
-        let sound_id: i32 = if idx > 1 {
-            buf[1..idx].parse::<i32>().unwrap_or(0)
-        } else {
-            0
-        };
-
-        while idx < bytes.len() && bytes[idx] == b'#' {
-            idx += 1;
-        }
-
-        buf.drain(..idx);
-
-        if sound_id != 0 {
-            let x = i32::from(self.characters[character_id].x);
-            let y = i32::from(self.characters[character_id].y);
-            self.do_area_sound(character_id, 0, x, y, sound_id);
-        }
-    }
-
-    /// Port of `do_imp_log(font, text)` from the original server.
-    ///
-    /// Sends a log message to all IMP and USURPed characters (administrative
-    /// recipients). Empty text is ignored.
-    ///
-    /// # Arguments
-    /// * `font` - Font/color to use
-    /// * `text` - Message text
-    pub(crate) fn do_imp_log(&mut self, font: core::types::FontColor, text: &str) {
-        for n in 1..core::constants::MAXCHARS {
-            if self.characters[n].player != 0
-                && (self.characters[n].flags
-                    & (CharacterFlags::Imp.bits() | CharacterFlags::Usurp.bits()))
-                    != 0
-            {
-                self.do_log(n, font, text);
-            }
-        }
-    }
-
-    /// Port of `do_caution(source, author, text)` from the original server.
-    ///
-    /// Sends a caution/broadcast message to all active characters. When an
-    /// `author` is supplied, the message is prefixed with `[author name]`.
-    /// Visibility rules for invisible sources are respected.
-    ///
-    /// # Arguments
-    /// * `source` - Source character id (for visibility checks)
-    /// * `author` - Optional author character id to prefix the message
-    /// * `text` - Message text
-    pub(crate) fn do_caution(&mut self, _source: usize, author: usize, text: &str) {
-        if text.is_empty() {
-            log::error!("do_caution called with empty text");
-            return;
-        }
-        let anon = text.to_owned();
-        let named = if author != 0 {
-            format!(
-                "[{}] {}\n",
-                self.characters[author].get_name().to_owned(),
-                anon
-            )
-        } else {
-            anon.clone()
-        };
-        for n in 1..core::constants::MAXCHARS {
-            if !(self.characters[n].player != 0 || self.characters[n].temp == CT_LGUARD as u16) {
-                continue;
-            }
-            self.do_log(n, core::types::FontColor::Red, &named);
-        }
-    }
-
-    /// Port of `do_announce(source, author, text)` from the original server.
-    ///
-    /// Sends an announcement message to all active characters and respects
-    /// invisibility levels so that the source may appear anonymous to some
-    /// recipients. When `author` is provided, the message is prefixed with
-    /// `[author name]`.
-    ///
-    /// # Arguments
-    /// * `source` - Source character id for visibility rules
-    /// * `author` - Optional author to prefix the message
-    /// * `text` - Announcement text
-    pub(crate) fn do_announce(&mut self, source: usize, author: usize, text: &str) {
-        if text.is_empty() {
-            log::error!("do_announce called with empty text");
-            return;
-        }
-        let anon = text.to_owned();
-        let named = if author != 0 {
-            format!(
-                "[{}] {}\n",
-                self.characters[author].get_name().to_owned(),
-                anon
-            )
-        } else {
-            anon.clone()
-        };
-        for n in 1..core::constants::MAXCHARS {
-            // Exclude if not a player and not temp==15
-            if !(self.characters[n].player != 0 || self.characters[n].temp == CT_LGUARD as u16) {
-                continue;
-            }
-            // C++: if ( ( ch[ source ].flags & ( CF_INVISIBLE | CF_NOWHO ) ) && invis_level( source ) > invis_level( n ) ) continue;
-            if source != 0 {
-                let src_flags = self.characters[source].flags;
-                let src_invis_level = crate::helpers::invis_level(&self.characters[source]);
-                let n_invis_level = crate::helpers::invis_level(&self.characters[n]);
-                if (src_flags
-                    & (core::constants::CharacterFlags::Invisible.bits()
-                        | core::constants::CharacterFlags::NoWho.bits()))
-                    != 0
-                    && src_invis_level > n_invis_level
-                {
-                    continue;
-                }
-                // If source is not 0 and source's invis_level <= n's, show named, else anon
-                if source != 0 && src_invis_level <= n_invis_level {
-                    self.do_log(n, core::types::FontColor::Green, &named);
-                } else {
-                    self.do_log(n, core::types::FontColor::Green, &anon);
-                }
-            } else {
-                self.do_log(n, core::types::FontColor::Green, &named);
-            }
-        }
-    }
-
-    /// Port of `do_staff_log(font, text)` from the original server.
-    ///
-    /// Sends a message to staff/IMP/USURPed characters that do not have the
-    /// `CF_NOSTAFF` flag set. Empty text is ignored.
-    ///
-    /// # Arguments
-    /// * `font` - Font/color to use
-    /// * `text` - Message text
-    pub(crate) fn do_staff_log(&mut self, font: core::types::FontColor, text: &str) {
-        if text.is_empty() {
-            log::error!("do_staff_log called with empty text");
-            return;
-        }
-        for n in 1..core::constants::MAXCHARS {
-            if self.characters[n].player != 0
-                && (self.characters[n].flags
-                    & (CharacterFlags::Staff.bits()
-                        | CharacterFlags::Imp.bits()
-                        | CharacterFlags::Usurp.bits()))
-                    != 0
-                && (self.characters[n].flags & CharacterFlags::NoStaff.bits()) == 0
-            {
-                self.do_log(n, font, text);
-            }
-        }
     }
 
     /// Port of `do_area_say1(cn, xs, ys, text)` from the original server.
@@ -549,9 +192,21 @@ impl GameState {
                     || self.characters[cn].get_invisibility_level()
                         <= self.characters[cc].get_invisibility_level();
                 if show_named {
-                    self.do_character_log(cc, core::types::FontColor::Blue, &msg_named);
+                    do_character_log(
+                        &self.characters,
+                        &mut self.outbox,
+                        cc,
+                        core::types::FontColor::Blue,
+                        &msg_named,
+                    );
                 } else {
-                    self.do_character_log(cc, core::types::FontColor::Blue, &msg_invis);
+                    do_character_log(
+                        &self.characters,
+                        &mut self.outbox,
+                        cc,
+                        core::types::FontColor::Blue,
+                        &msg_invis,
+                    );
                 }
             } else {
                 // Listener is NPC: store for second pass
@@ -566,11 +221,453 @@ impl GameState {
 
         // Second pass: let NPCs hear if they can see the speaker
         for &npc in &npcs {
-            let can_see = self.do_char_can_see(npc, cn);
+            let can_see = do_char_can_see(
+                &self.map,
+                &self.items,
+                &self.characters,
+                &self.globals,
+                &mut self.see_map,
+                &mut self.vis,
+                npc,
+                cn,
+            );
 
             if can_see != 0 {
                 npc_hear(self, npc, cn, text);
             }
+        }
+    }
+}
+/// Port of `do_character_log(character_id, font, message)` from the original
+/// server sources.
+///
+/// Queues a log message for a character's associated player connection on
+/// [`GameState::outbox`]. If the character has no player attached (and is
+/// not a special temp viewer), the message is skipped. Delivery happens in
+/// [`GameState::flush_outbox`].
+///
+/// # Arguments
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
+/// * `character_id` - Character id to receive the message
+/// * `font` - Font/color to use for the message
+/// * `message` - The text to send
+pub(crate) fn do_character_log(
+    characters: &[core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    character_id: usize,
+    font: core::types::FontColor,
+    message: &str,
+) {
+    outbox.character_log(character_id, &characters[character_id], font, message);
+}
+
+/// Port of `do_log(character_id, font, message)` from the original server.
+///
+/// Queues a log message for the character's player without the
+/// `do_character_log` filtering; see [`crate::outbox::Outbox::log`].
+///
+/// # Arguments
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
+/// * `cn` - Character whose player will receive the message
+/// * `font` - Color/font modifier for the message
+/// * `message` - Message text (may be longer than a single packet)
+fn do_log(
+    characters: &[core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+    font: core::types::FontColor,
+    message: &str,
+) {
+    outbox.log(cn, &characters[cn], font, message);
+}
+
+/// Port of `do_area_log(cn, co, xs, ys, font, message)` from the original
+/// server.
+///
+/// Broadcasts a log message to all characters within a 12-tile radius of
+/// `(xs, ys)`, excluding the specified `cn` and `co` characters. Recipients
+/// are filtered for active players and sane characters.
+///
+/// # Arguments
+/// * `map` - World map tiles.
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
+/// * `cn` - Character to exclude (usually source)
+/// * `co` - Second character to exclude
+/// * `xs, ys` - Source coordinates for the area
+/// * `font` - Color/font for the message
+/// * `message` - Text to broadcast
+pub(crate) fn do_area_log(
+    map: &[core::types::Map],
+    characters: &[core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+    co: usize,
+    xs: i32,
+    ys: i32,
+    font: core::types::FontColor,
+    message: &str,
+) {
+    let x_min = cmp::max(0, xs - 12);
+    let x_max = cmp::min(core::constants::SERVER_MAPX, xs + 13);
+    let y_min = cmp::max(0, ys - 12);
+    let y_max = cmp::min(core::constants::SERVER_MAPY, ys + 13);
+
+    let mut recipients: Vec<usize> = Vec::new();
+
+    for y in y_min..y_max {
+        let row_base = y * core::constants::SERVER_MAPX;
+        for x in x_min..x_max {
+            let idx = (x + row_base) as usize;
+            let cc = map[idx].ch as usize;
+            if cc == 0 || cc == cn || cc == co {
+                continue;
+            }
+            recipients.push(cc);
+        }
+    }
+
+    let recipients: Vec<usize> = recipients
+        .into_iter()
+        .filter(|cc| {
+            *cc < MAXCHARS
+                && characters[*cc].used == core::constants::USE_ACTIVE
+                && characters[*cc].player != 0
+                && (characters[*cc].flags & CharacterFlags::Player.bits()) != 0
+        })
+        .collect();
+
+    for cc in recipients {
+        do_character_log(characters, outbox, cc, font, message);
+    }
+}
+
+/// Port of `do_sayx(character_id, message)` from the original server.
+///
+/// Formats and relays a speech message from `character_id` to nearby
+/// characters. The message is prefixed with the speaker's name and uses
+/// different colors for players (blue) and NPCs (yellow). Option prefixes
+/// (like `#<sound>`) are processed by `process_options`.
+///
+/// # Arguments
+/// * `map` - World map tiles.
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
+/// * `character_id` - Speaker character id
+/// * `message` - Raw speech text
+pub(crate) fn do_sayx(
+    map: &[core::types::Map],
+    characters: &mut [core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    character_id: usize,
+    message: &str,
+) {
+    let mut buf = message.to_owned();
+    process_options(map, characters, outbox, character_id, &mut buf);
+
+    let ch = &mut characters[character_id];
+    let (x, y, is_player, name) = (
+        i32::from(ch.x),
+        i32::from(ch.y),
+        (ch.flags & CharacterFlags::Player.bits()) != 0,
+        ch.get_name().to_owned(),
+    );
+
+    let name_short: String = name.chars().take(30).collect();
+    let msg_short: String = buf.chars().take(300).collect();
+
+    let line = format!("{}: \"{}\"\n", name_short, msg_short);
+
+    let font = if is_player {
+        core::types::FontColor::Blue
+    } else {
+        core::types::FontColor::Yellow
+    };
+
+    do_area_log(map, characters, outbox, 0, 0, x, y, font, &line);
+}
+
+/// Port of `char_play_sound(character_id, sound, vol, pan)` from the
+/// original server.
+///
+/// Queues a `SV_PLAYSOUND` packet for a single character's player
+/// connection; the player mapping is resolved when the outbox is flushed.
+///
+/// # Arguments
+/// * `outbox` - Queue for outgoing player chat and sounds.
+/// * `character_id` - Target character id
+/// * `sound` - Sound id to play
+/// * `vol` - Volume modifier
+/// * `pan` - Stereo pan modifier
+pub(crate) fn char_play_sound(
+    outbox: &mut crate::outbox::Outbox,
+    character_id: usize,
+    sound: i32,
+    vol: i32,
+    pan: i32,
+) {
+    outbox.sound(character_id, sound, vol, pan);
+}
+
+/// Port of `do_area_sound(cn, co, xs, ys, nr)` from the original server.
+///
+/// Broadcasts a sound event to nearby characters within an 8-tile radius,
+/// computing volume and pan based on distance. Characters `cn` and `co`
+/// are excluded from hearing the sound.
+///
+/// # Arguments
+/// * `map` - World map tiles.
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
+/// * `cn` - Character to exclude (usually source)
+/// * `co` - Second character to exclude
+/// * `xs, ys` - Coordinates of the sound source
+/// * `nr` - Sound id
+pub(crate) fn do_area_sound(
+    map: &[core::types::Map],
+    characters: &[core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+    co: usize,
+    xs: i32,
+    ys: i32,
+    nr: i32,
+) {
+    let x_min = cmp::max(0, xs - 8);
+    let x_max = cmp::min(core::constants::SERVER_MAPX, xs + 9);
+    let y_min = cmp::max(0, ys - 8);
+    let y_max = cmp::min(core::constants::SERVER_MAPY, ys + 9);
+
+    let mut recipients: Vec<(usize, i32, i32)> = Vec::new();
+
+    for y in y_min..y_max {
+        let row_base = y * core::constants::SERVER_MAPX;
+        for x in x_min..x_max {
+            let idx = (x + row_base) as usize;
+            let cc = map[idx].ch as usize;
+            if cc == 0 || cc == cn || cc == co {
+                continue;
+            }
+
+            let (xvol, xpan) = GameState::sound_mix(xs, ys, x, y);
+            recipients.push((cc, xvol, xpan));
+        }
+    }
+
+    let recipients_with_player: Vec<(usize, i32, i32)> = recipients
+        .into_iter()
+        .filter(|(cc, _, _)| characters[*cc].player != 0)
+        .collect();
+
+    for (cc, vol, pan) in recipients_with_player {
+        char_play_sound(outbox, cc, nr, vol, pan);
+    }
+}
+
+/// Port of `process_options(character_id, buf)` from `svr_do.cpp`.
+///
+/// Parses an optional leading `#<digits>###` prefix in the speech buffer.
+/// If a numeric sound id is parsed, the sound is played in the speaker's
+/// area and the option prefix is removed from `buf`.
+///
+/// # Arguments
+/// * `map` - World map tiles.
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
+/// * `character_id` - Speaker character id
+/// * `buf` - Mutable message buffer to strip options from
+pub(crate) fn process_options(
+    map: &[core::types::Map],
+    characters: &[core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    character_id: usize,
+    buf: &mut String,
+) {
+    if !buf.starts_with('#') {
+        return;
+    }
+
+    let bytes = buf.as_bytes();
+    let mut idx: usize = 1; // skip initial '#'
+
+    while idx < bytes.len() && bytes[idx].is_ascii_digit() {
+        idx += 1;
+    }
+
+    let sound_id: i32 = if idx > 1 {
+        buf[1..idx].parse::<i32>().unwrap_or(0)
+    } else {
+        0
+    };
+
+    while idx < bytes.len() && bytes[idx] == b'#' {
+        idx += 1;
+    }
+
+    buf.drain(..idx);
+
+    if sound_id != 0 {
+        let x = i32::from(characters[character_id].x);
+        let y = i32::from(characters[character_id].y);
+        do_area_sound(map, characters, outbox, character_id, 0, x, y, sound_id);
+    }
+}
+
+/// Port of `do_imp_log(font, text)` from the original server.
+///
+/// Sends a log message to all IMP and USURPed characters (administrative
+/// recipients). Empty text is ignored.
+///
+/// # Arguments
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
+/// * `font` - Font/color to use
+/// * `text` - Message text
+pub(crate) fn do_imp_log(
+    characters: &[core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    font: core::types::FontColor,
+    text: &str,
+) {
+    for n in 1..core::constants::MAXCHARS {
+        if characters[n].player != 0
+            && (characters[n].flags & (CharacterFlags::Imp.bits() | CharacterFlags::Usurp.bits()))
+                != 0
+        {
+            do_log(characters, outbox, n, font, text);
+        }
+    }
+}
+
+/// Port of `do_caution(source, author, text)` from the original server.
+///
+/// Sends a caution/broadcast message to all active characters. When an
+/// `author` is supplied, the message is prefixed with `[author name]`.
+/// Visibility rules for invisible sources are respected.
+///
+/// # Arguments
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
+/// * `source` - Source character id (for visibility checks)
+/// * `author` - Optional author character id to prefix the message
+/// * `text` - Message text
+pub(crate) fn do_caution(
+    characters: &[core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    _source: usize,
+    author: usize,
+    text: &str,
+) {
+    if text.is_empty() {
+        log::error!("do_caution called with empty text");
+        return;
+    }
+    let anon = text.to_owned();
+    let named = if author != 0 {
+        format!("[{}] {}\n", characters[author].get_name().to_owned(), anon)
+    } else {
+        anon.clone()
+    };
+    for n in 1..core::constants::MAXCHARS {
+        if !(characters[n].player != 0 || characters[n].temp == CT_LGUARD as u16) {
+            continue;
+        }
+        do_log(characters, outbox, n, core::types::FontColor::Red, &named);
+    }
+}
+
+/// Port of `do_announce(source, author, text)` from the original server.
+///
+/// Sends an announcement message to all active characters and respects
+/// invisibility levels so that the source may appear anonymous to some
+/// recipients. When `author` is provided, the message is prefixed with
+/// `[author name]`.
+///
+/// # Arguments
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
+/// * `source` - Source character id for visibility rules
+/// * `author` - Optional author to prefix the message
+/// * `text` - Announcement text
+pub(crate) fn do_announce(
+    characters: &[core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    source: usize,
+    author: usize,
+    text: &str,
+) {
+    if text.is_empty() {
+        log::error!("do_announce called with empty text");
+        return;
+    }
+    let anon = text.to_owned();
+    let named = if author != 0 {
+        format!("[{}] {}\n", characters[author].get_name().to_owned(), anon)
+    } else {
+        anon.clone()
+    };
+    for n in 1..core::constants::MAXCHARS {
+        // Exclude if not a player and not temp==15
+        if !(characters[n].player != 0 || characters[n].temp == CT_LGUARD as u16) {
+            continue;
+        }
+        // C++: if ( ( ch[ source ].flags & ( CF_INVISIBLE | CF_NOWHO ) ) && invis_level( source ) > invis_level( n ) ) continue;
+        if source != 0 {
+            let src_flags = characters[source].flags;
+            let src_invis_level = crate::helpers::invis_level(&characters[source]);
+            let n_invis_level = crate::helpers::invis_level(&characters[n]);
+            if (src_flags
+                & (core::constants::CharacterFlags::Invisible.bits()
+                    | core::constants::CharacterFlags::NoWho.bits()))
+                != 0
+                && src_invis_level > n_invis_level
+            {
+                continue;
+            }
+            // If source is not 0 and source's invis_level <= n's, show named, else anon
+            if source != 0 && src_invis_level <= n_invis_level {
+                do_log(characters, outbox, n, core::types::FontColor::Green, &named);
+            } else {
+                do_log(characters, outbox, n, core::types::FontColor::Green, &anon);
+            }
+        } else {
+            do_log(characters, outbox, n, core::types::FontColor::Green, &named);
+        }
+    }
+}
+
+/// Port of `do_staff_log(font, text)` from the original server.
+///
+/// Sends a message to staff/IMP/USURPed characters that do not have the
+/// `CF_NOSTAFF` flag set. Empty text is ignored.
+///
+/// # Arguments
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
+/// * `font` - Font/color to use
+/// * `text` - Message text
+pub(crate) fn do_staff_log(
+    characters: &[core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    font: core::types::FontColor,
+    text: &str,
+) {
+    if text.is_empty() {
+        log::error!("do_staff_log called with empty text");
+        return;
+    }
+    for n in 1..core::constants::MAXCHARS {
+        if characters[n].player != 0
+            && (characters[n].flags
+                & (CharacterFlags::Staff.bits()
+                    | CharacterFlags::Imp.bits()
+                    | CharacterFlags::Usurp.bits()))
+                != 0
+            && (characters[n].flags & CharacterFlags::NoStaff.bits()) == 0
+        {
+            do_log(characters, outbox, n, font, text);
         }
     }
 }
@@ -580,7 +677,6 @@ mod tests {
     use core::server_commands::ServerCommandType;
     use core::types::FontColor;
 
-    use crate::game_state::GameState;
     use crate::test_helpers::{
         add_test_player, attach_test_socket, logged_text, played_sounds, with_test_gs,
     };
@@ -591,7 +687,13 @@ mod tests {
             let (cn, nr) = add_test_player(gs);
             attach_test_socket(gs, nr);
 
-            gs.do_character_log(cn, FontColor::Green, "hello");
+            super::do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
+                cn,
+                FontColor::Green,
+                "hello",
+            );
             assert_eq!(gs.players[nr].tptr, 0);
             assert!(!gs.outbox.is_empty());
 
@@ -606,12 +708,37 @@ mod tests {
             let (cn, nr) = add_test_player(gs);
             attach_test_socket(gs, nr);
 
-            gs.do_character_log(cn, FontColor::Green, "before");
-            GameState::char_play_sound(gs, cn, 7, 0, 0);
+            super::do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
+                cn,
+                FontColor::Green,
+                "before",
+            );
+            crate::network_manager::xsend(gs, nr, &[ServerCommandType::Exit as u8], 1);
 
             assert_eq!(gs.players[nr].tbuf[0], ServerCommandType::Log2 as u8);
-            assert_eq!(played_sounds(gs, nr), [7]);
+            assert_eq!(gs.players[nr].tbuf[16], ServerCommandType::Exit as u8);
             assert_eq!(logged_text(gs, nr), "before\n");
+        });
+    }
+
+    #[test]
+    fn queued_sound_keeps_its_place_between_log_lines() {
+        with_test_gs(|gs| {
+            let (cn, nr) = add_test_player(gs);
+            attach_test_socket(gs, nr);
+
+            super::do_character_log(&gs.characters, &mut gs.outbox, cn, FontColor::Green, "a");
+            super::char_play_sound(&mut gs.outbox, cn, 7, 0, 0);
+            super::do_character_log(&gs.characters, &mut gs.outbox, cn, FontColor::Green, "b");
+            assert_eq!(gs.players[nr].tptr, 0);
+
+            assert_eq!(played_sounds(gs, nr), [7]);
+            let tbuf = &gs.players[nr].tbuf;
+            assert_eq!(tbuf[0], ServerCommandType::Log2 as u8);
+            assert_eq!(tbuf[16], ServerCommandType::PlaySound as u8);
+            assert_eq!(tbuf[29], ServerCommandType::Log2 as u8);
         });
     }
 
@@ -621,7 +748,7 @@ mod tests {
             let (cn, nr) = add_test_player(gs);
             attach_test_socket(gs, nr);
 
-            gs.do_character_log(cn, FontColor::Red, "lost");
+            super::do_character_log(&gs.characters, &mut gs.outbox, cn, FontColor::Red, "lost");
             gs.players[nr].usnr = 0;
             gs.flush_outbox();
 

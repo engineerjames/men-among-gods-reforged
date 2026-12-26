@@ -25,6 +25,9 @@ pub use utility::*;
 use crate::chlog;
 use crate::game_state::GameState;
 use crate::player_logging;
+use crate::state::combat::{may_attack_msg, remember_pvp};
+use crate::state::logging::do_character_log;
+use crate::state::visibility::do_char_can_see;
 use core::constants::{
     CharacterFlags, DX_DOWN, DX_LEFT, DX_LEFTDOWN, DX_LEFTUP, DX_RIGHT, DX_RIGHTDOWN, DX_RIGHTUP,
     DX_UP, MAXCHARS, SERVER_MAPX, SERVER_MAPY, USE_ACTIVE,
@@ -49,14 +52,31 @@ use core::types::FontColor;
 /// only signal available when auto-fightback is disabled), and finally to the
 /// caster themselves so the individual skills can emit their "you cannot X
 /// yourself" message.
-fn resolve_offensive_target(gs: &mut GameState, cn: usize) -> usize {
-    if gs.characters[cn].skill_target1 != 0 {
-        return gs.characters[cn].skill_target1 as usize;
+///
+/// # Arguments
+///
+/// * `map` - World map tiles.
+/// * `items` - Item table.
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
+/// * `see_map` - Per-character visibility caches.
+/// * `vis` - Global visibility scratch state.
+fn resolve_offensive_target(
+    map: &[core::types::Map],
+    items: &[core::types::Item],
+    characters: &[core::types::Character],
+    globals: &core::types::Global,
+    see_map: &mut [core::types::SeeMap],
+    vis: &mut crate::state::visibility::VisScratch,
+    cn: usize,
+) -> usize {
+    if characters[cn].skill_target1 != 0 {
+        return characters[cn].skill_target1 as usize;
     }
-    if gs.characters[cn].attack_cn != 0 {
-        return gs.characters[cn].attack_cn as usize;
+    if characters[cn].attack_cn != 0 {
+        return characters[cn].attack_cn as usize;
     }
-    resolve_engaged_attacker(gs, cn).unwrap_or(cn)
+    resolve_engaged_attacker(map, items, characters, globals, see_map, vis, cn).unwrap_or(cn)
 }
 
 /// Tile deltas for the eight neighbours of a character, ordered clockwise from up.
@@ -98,7 +118,12 @@ fn dir_to_delta(dir: u8) -> Option<(i32, i32)> {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state.
+/// * `map` - World map tiles.
+/// * `items` - Item table.
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
+/// * `see_map` - Per-character visibility caches.
+/// * `vis` - Global visibility scratch state.
 /// * `cn` - Caster character index.
 /// * `x` - Caster X coordinate.
 /// * `y` - Caster Y coordinate.
@@ -108,7 +133,12 @@ fn dir_to_delta(dir: u8) -> Option<(i32, i32)> {
 ///
 /// * `Some(co)` when a visible, living attacker occupies that tile.
 fn attacker_at_delta(
-    gs: &mut GameState,
+    map: &[core::types::Map],
+    items: &[core::types::Item],
+    characters: &[core::types::Character],
+    globals: &core::types::Global,
+    see_map: &mut [core::types::SeeMap],
+    vis: &mut crate::state::visibility::VisScratch,
     cn: usize,
     x: i32,
     y: i32,
@@ -119,20 +149,20 @@ fn attacker_at_delta(
         return None;
     }
 
-    let co = gs.map[(tx + ty * SERVER_MAPX) as usize].ch as usize;
+    let co = map[(tx + ty * SERVER_MAPX) as usize].ch as usize;
     if co == 0 || co == cn || co >= MAXCHARS {
         return None;
     }
-    if gs.characters[co].used != USE_ACTIVE {
+    if characters[co].used != USE_ACTIVE {
         return None;
     }
-    if (gs.characters[co].flags & CharacterFlags::Body.bits()) != 0 {
+    if (characters[co].flags & CharacterFlags::Body.bits()) != 0 {
         return None;
     }
-    if gs.characters[co].attack_cn as usize != cn {
+    if characters[co].attack_cn as usize != cn {
         return None;
     }
-    if gs.do_char_can_see(cn, co) == 0 {
+    if do_char_can_see(map, items, characters, globals, see_map, vis, cn, co) == 0 {
         return None;
     }
 
@@ -147,19 +177,34 @@ fn attacker_at_delta(
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state.
+/// * `map` - World map tiles.
+/// * `items` - Item table.
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
+/// * `see_map` - Per-character visibility caches.
+/// * `vis` - Global visibility scratch state.
 /// * `cn` - Caster character index.
 ///
 /// # Returns
 ///
 /// * `Some(co)` when an engaged attacker is adjacent, otherwise `None`.
-fn resolve_engaged_attacker(gs: &mut GameState, cn: usize) -> Option<usize> {
-    let x = i32::from(gs.characters[cn].x);
-    let y = i32::from(gs.characters[cn].y);
-    let facing = dir_to_delta(gs.characters[cn].dir);
+fn resolve_engaged_attacker(
+    map: &[core::types::Map],
+    items: &[core::types::Item],
+    characters: &[core::types::Character],
+    globals: &core::types::Global,
+    see_map: &mut [core::types::SeeMap],
+    vis: &mut crate::state::visibility::VisScratch,
+    cn: usize,
+) -> Option<usize> {
+    let x = i32::from(characters[cn].x);
+    let y = i32::from(characters[cn].y);
+    let facing = dir_to_delta(characters[cn].dir);
 
     if let Some(delta) = facing
-        && let Some(co) = attacker_at_delta(gs, cn, x, y, delta)
+        && let Some(co) = attacker_at_delta(
+            map, items, characters, globals, see_map, vis, cn, x, y, delta,
+        )
     {
         return Some(co);
     }
@@ -168,7 +213,9 @@ fn resolve_engaged_attacker(gs: &mut GameState, cn: usize) -> Option<usize> {
         if Some(delta) == facing {
             continue;
         }
-        if let Some(co) = attacker_at_delta(gs, cn, x, y, delta) {
+        if let Some(co) = attacker_at_delta(
+            map, items, characters, globals, see_map, vis, cn, x, y, delta,
+        ) {
             return Some(co);
         }
     }
@@ -183,22 +230,40 @@ fn resolve_engaged_attacker(gs: &mut GameState, cn: usize) -> Option<usize> {
 /// proceed.
 fn hostile_cast_preflight(gs: &mut GameState, cn: usize, co: usize, self_msg: &str) -> bool {
     if cn == co {
-        gs.do_character_log(cn, FontColor::Red, self_msg);
+        do_character_log(&gs.characters, &mut gs.outbox, cn, FontColor::Red, self_msg);
         return false;
     }
-    if gs.do_char_can_see(cn, co) == 0 {
-        gs.do_character_log(cn, FontColor::Red, "You cannot see your target.\n");
+    if do_char_can_see(
+        &gs.map,
+        &gs.items,
+        &gs.characters,
+        &gs.globals,
+        &mut gs.see_map,
+        &mut gs.vis,
+        cn,
+        co,
+    ) == 0
+    {
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
+            cn,
+            FontColor::Red,
+            "You cannot see your target.\n",
+        );
         return false;
     }
     if (gs.characters[co].flags & CharacterFlags::Stoned.bits()) != 0 {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             FontColor::Green,
             "Your target is lagging. Try again later.\n",
         );
         return false;
     }
-    if !gs.may_attack_msg(cn, co, true) {
+    if !may_attack_msg(&gs.map, &gs.characters, &mut gs.outbox, cn, co, true) {
         chlog!(
             cn,
             "Prevented from attacking {}",
@@ -206,7 +271,7 @@ fn hostile_cast_preflight(gs: &mut GameState, cn: usize, co: usize, self_msg: &s
         );
         return false;
     }
-    gs.remember_pvp(cn, co);
+    remember_pvp(&gs.map, &mut gs.characters, &gs.globals, cn, co);
     true
 }
 
@@ -237,131 +302,177 @@ pub fn skill_driver(gs: &mut GameState, cn: usize, nr: i32) {
             player_logging::PlayerLogOutcome::Rejected,
             &format!("skill_not_available={nr}"),
         );
-        gs.do_character_log(cn, FontColor::Green, "You cannot use this skill/spell.\n");
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
+            cn,
+            FontColor::Green,
+            "You cannot use this skill/spell.\n",
+        );
         return;
     }
 
     match nr {
         x if x == SK_LIGHT as i32 => {
             if (gs.characters[cn].flags & CharacterFlags::NoMagic.bits()) != 0 {
-                nomagic(gs, cn);
+                nomagic(&gs.characters, &mut gs.outbox, cn);
             } else {
                 skill_light(gs, cn);
             }
         }
         x if x == SK_PROTECT as i32 => {
             if (gs.characters[cn].flags & CharacterFlags::NoMagic.bits()) != 0 {
-                nomagic(gs, cn);
+                nomagic(&gs.characters, &mut gs.outbox, cn);
             } else {
                 skill_protect(gs, cn);
             }
         }
         x if x == SK_ENHANCE as i32 => {
             if (gs.characters[cn].flags & CharacterFlags::NoMagic.bits()) != 0 {
-                nomagic(gs, cn);
+                nomagic(&gs.characters, &mut gs.outbox, cn);
             } else {
                 skill_enhance(gs, cn);
             }
         }
         x if x == SK_BLESS as i32 => {
             if (gs.characters[cn].flags & CharacterFlags::NoMagic.bits()) != 0 {
-                nomagic(gs, cn);
+                nomagic(&gs.characters, &mut gs.outbox, cn);
             } else {
                 skill_bless(gs, cn);
             }
         }
         x if x == SK_CURSE as i32 => {
             if (gs.characters[cn].flags & CharacterFlags::NoMagic.bits()) != 0 {
-                nomagic(gs, cn);
+                nomagic(&gs.characters, &mut gs.outbox, cn);
             } else {
                 skill_curse(gs, cn);
             }
         }
         x if x == SK_IDENT as i32 => {
             if (gs.characters[cn].flags & CharacterFlags::NoMagic.bits()) != 0 {
-                nomagic(gs, cn);
+                nomagic(&gs.characters, &mut gs.outbox, cn);
             } else {
                 skill_identify(gs, cn);
             }
         }
         x if x == SK_BLAST as i32 => {
             if (gs.characters[cn].flags & CharacterFlags::NoMagic.bits()) != 0 {
-                nomagic(gs, cn);
+                nomagic(&gs.characters, &mut gs.outbox, cn);
             } else {
                 skill_blast(gs, cn);
             }
         }
-        x if x == SK_REPAIR as i32 => skill_repair(gs, cn),
-        x if x == SK_LOCK as i32 => gs.do_character_log(
+        x if x == SK_REPAIR as i32 => skill_repair(
+            &mut gs.items,
+            &gs.item_templates,
+            &mut gs.characters,
+            &mut gs.outbox,
+            cn,
+        ),
+        x if x == SK_LOCK as i32 => do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             FontColor::Green,
             "You cannot use this skill directly. Hold a lock-pick under your mouse cursor and click on the door.\n",
         ),
         x if x == SK_RECALL as i32 => {
             if (gs.characters[cn].flags & CharacterFlags::NoMagic.bits()) != 0 {
-                nomagic(gs, cn);
+                nomagic(&gs.characters, &mut gs.outbox, cn);
             } else {
-                skill_recall(gs, cn);
+                skill_recall(
+                    &gs.map,
+                    &mut gs.items,
+                    &gs.item_templates,
+                    &mut gs.characters,
+                    &mut gs.effects,
+                    &mut gs.outbox,
+                    cn,
+                );
             }
         }
         x if x == SK_STUN as i32 => {
             if (gs.characters[cn].flags & CharacterFlags::NoMagic.bits()) != 0 {
-                nomagic(gs, cn);
+                nomagic(&gs.characters, &mut gs.outbox, cn);
             } else {
                 skill_stun(gs, cn);
             }
         }
         x if x == SK_DISPEL as i32 => {
             if (gs.characters[cn].flags & CharacterFlags::NoMagic.bits()) != 0 {
-                nomagic(gs, cn);
+                nomagic(&gs.characters, &mut gs.outbox, cn);
             } else {
                 skill_dispel(gs, cn);
             }
         }
         x if x == SK_WIMPY as i32 => {
             if (gs.characters[cn].flags & CharacterFlags::NoMagic.bits()) != 0 {
-                nomagic(gs, cn);
+                nomagic(&gs.characters, &mut gs.outbox, cn);
             } else {
-                skill_wimp(gs, cn);
+                skill_wimp(
+                    &gs.map,
+                    &mut gs.items,
+                    &gs.item_templates,
+                    &mut gs.characters,
+                    &mut gs.effects,
+                    &mut gs.outbox,
+                    cn,
+                );
             }
         }
         x if x == SK_HEAL as i32 => {
             if (gs.characters[cn].flags & CharacterFlags::NoMagic.bits()) != 0 {
-                nomagic(gs, cn);
+                nomagic(&gs.characters, &mut gs.outbox, cn);
             } else {
                 skill_heal(gs, cn);
             }
         }
         x if x == SK_GHOST as i32 => {
             if (gs.characters[cn].flags & CharacterFlags::NoMagic.bits()) != 0 {
-                nomagic(gs, cn);
+                nomagic(&gs.characters, &mut gs.outbox, cn);
             } else {
                 skill_ghost(gs, cn);
             }
         }
         x if x == SK_MSHIELD as i32 => {
             if (gs.characters[cn].flags & CharacterFlags::NoMagic.bits()) != 0 {
-                nomagic(gs, cn);
+                nomagic(&gs.characters, &mut gs.outbox, cn);
             } else {
                 skill_mshield(gs, cn);
             }
         }
-        x if x == SK_AURA_CURSE as i32 => skill_curse_aura(gs, cn),
-        x if x == SK_AURA_WAR_BANNER as i32 => skill_war_banner_aura(gs, cn),
+        x if x == SK_AURA_CURSE as i32 => skill_curse_aura(
+            &gs.characters,
+            &gs.globals,
+            &mut gs.outbox,
+            &mut gs.aura_states,
+            cn,
+        ),
+        x if x == SK_AURA_WAR_BANNER as i32 => skill_war_banner_aura(
+            &gs.characters,
+            &gs.globals,
+            &mut gs.outbox,
+            &mut gs.aura_states,
+            cn,
+        ),
         x if x == SK_SOUL_REFLECTION as i32 => {
             if (gs.characters[cn].flags & CharacterFlags::NoMagic.bits()) != 0 {
-                nomagic(gs, cn);
+                nomagic(&gs.characters, &mut gs.outbox, cn);
             } else {
                 skill_soul_reflection(gs, cn);
             }
         }
-        x if x == SK_IMMUN as i32 => gs.do_character_log(
+        x if x == SK_IMMUN as i32 => do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             FontColor::Green,
             "You use this skill automatically when someone casts evil spells on you.\n",
         ),
         x if x == SK_REGEN as i32 || x == SK_REST as i32 || x == SK_MEDIT as i32 => {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 FontColor::Green,
                 "You use this skill automatically when you stand still.\n",
@@ -372,28 +483,32 @@ pub fn skill_driver(gs: &mut GameState, cn: usize, nr: i32) {
             || x == SK_DISARM as i32
             || x == SK_PARRY as i32 =>
         {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 FontColor::Green,
                 "You use this skill automatically when you fight.\n",
             );
         }
-        x if x == SK_CONCEN as i32 => gs.do_character_log(
+        x if x == SK_CONCEN as i32 => do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             FontColor::Green,
             "You use this skill automatically when you cast spells.\n",
         ),
         x if x == SK_WARCRY as i32 => skill_warcry(gs, cn),
-         x if x == SK_PARASITE as i32 => {
+        x if x == SK_PARASITE as i32 => {
             if (gs.characters[cn].flags & CharacterFlags::NoMagic.bits()) != 0 {
-                nomagic(gs, cn);
+                nomagic(&gs.characters, &mut gs.outbox, cn);
             } else {
                 skill_parasite(gs, cn);
             }
         }
         x if x == SK_GUNPOWDER_FLASH as i32 => {
             if (gs.characters[cn].flags & CharacterFlags::NoMagic.bits()) != 0 {
-                nomagic(gs, cn);
+                nomagic(&gs.characters, &mut gs.outbox, cn);
             } else {
                 skill_gunpowder_flash(gs, cn);
             }
@@ -401,7 +516,7 @@ pub fn skill_driver(gs: &mut GameState, cn: usize, nr: i32) {
         x if x == SK_DELIVER_DEATH as i32 => skill_deliver_death(gs, cn),
         x if x == SK_CONTAGION as i32 => {
             if (gs.characters[cn].flags & CharacterFlags::NoMagic.bits()) != 0 {
-                nomagic(gs, cn);
+                nomagic(&gs.characters, &mut gs.outbox, cn);
             } else {
                 skill_contagion(gs, cn);
             }
@@ -409,77 +524,117 @@ pub fn skill_driver(gs: &mut GameState, cn: usize, nr: i32) {
         x if x == SK_BLADE_DANCE as i32 => skill_blade_dance(gs, cn),
         x if x == SK_RAINS_OF_RENEWAL as i32 => {
             if (gs.characters[cn].flags & CharacterFlags::NoMagic.bits()) != 0 {
-                nomagic(gs, cn);
+                nomagic(&gs.characters, &mut gs.outbox, cn);
             } else {
-                skill_rains_of_renewal(gs, cn);
+                skill_rains_of_renewal(
+                    &gs.map,
+                    &mut gs.items,
+                    &gs.item_templates,
+                    &mut gs.characters,
+                    &mut gs.effects,
+                    &mut gs.outbox,
+                    cn,
+                );
             }
         }
         x if x == SK_GASH as i32 => skill_gash(gs, cn),
         x if x == SK_SUNS_BLESSING as i32 => {
             if (gs.characters[cn].flags & CharacterFlags::NoMagic.bits()) != 0 {
-                nomagic(gs, cn);
+                nomagic(&gs.characters, &mut gs.outbox, cn);
             } else {
-                skill_suns_blessing(gs, cn);
+                skill_suns_blessing(
+                    &gs.map,
+                    &mut gs.items,
+                    &gs.item_templates,
+                    &mut gs.characters,
+                    &mut gs.effects,
+                    &mut gs.outbox,
+                    cn,
+                );
             }
         }
-        x if x == SK_SEEING_RED as i32 => skill_seeing_red(gs, cn),
+        x if x == SK_SEEING_RED as i32 => skill_seeing_red(
+            &gs.map,
+            &mut gs.items,
+            &gs.item_templates,
+            &mut gs.characters,
+            &mut gs.effects,
+            &mut gs.outbox,
+            cn,
+        ),
         x if x == SK_THUNDEROUS_FURY as i32 => skill_thunderous_fury(gs, cn),
         x if x == SK_INNER_STRENGTH as i32 => skill_inner_strength(gs, cn),
         x if x == SK_REVENANT_CONDUIT as i32 => {
             if (gs.characters[cn].flags & CharacterFlags::NoMagic.bits()) != 0 {
-                nomagic(gs, cn);
+                nomagic(&gs.characters, &mut gs.outbox, cn);
             } else {
                 skill_revenant_conduit(gs, cn);
             }
         }
-        x if x == SK_KINDRED_SPIRIT as i32 => skill_kindred_spirit(gs, cn),
+        x if x == SK_KINDRED_SPIRIT as i32 => {
+            skill_kindred_spirit(&gs.characters, &mut gs.outbox, cn);
+        }
         x if x == SK_SPECTRAL_PACT as i32 => {
             if (gs.characters[cn].flags & CharacterFlags::NoMagic.bits()) != 0 {
-                nomagic(gs, cn);
+                nomagic(&gs.characters, &mut gs.outbox, cn);
             } else {
-                skill_spectral_pact(gs, cn);
+                skill_spectral_pact(
+                    &gs.map,
+                    &mut gs.items,
+                    &gs.item_templates,
+                    &mut gs.characters,
+                    &mut gs.effects,
+                    &mut gs.outbox,
+                    cn,
+                );
             }
         }
         x if x == SK_ANGUISH_LAVA as i32 => {
             if (gs.characters[cn].flags & CharacterFlags::NoMagic.bits()) != 0 {
-                nomagic(gs, cn);
+                nomagic(&gs.characters, &mut gs.outbox, cn);
             } else {
                 skill_anguish_lava(gs, cn);
             }
         }
         x if x == SK_ANGUISH_EARTH as i32 => {
             if (gs.characters[cn].flags & CharacterFlags::NoMagic.bits()) != 0 {
-                nomagic(gs, cn);
+                nomagic(&gs.characters, &mut gs.outbox, cn);
             } else {
                 skill_anguish_earth(gs, cn);
             }
         }
         x if x == SK_ANGUISH_ICE as i32 => {
             if (gs.characters[cn].flags & CharacterFlags::NoMagic.bits()) != 0 {
-                nomagic(gs, cn);
+                nomagic(&gs.characters, &mut gs.outbox, cn);
             } else {
                 skill_anguish_ice(gs, cn);
             }
         }
         x if x == SK_LAVA_BLAST as i32 => {
             if (gs.characters[cn].flags & CharacterFlags::NoMagic.bits()) != 0 {
-                nomagic(gs, cn);
+                nomagic(&gs.characters, &mut gs.outbox, cn);
             } else {
                 skill_lava_blast(gs, cn);
             }
         }
         x if x == SK_ICE_STUN as i32 => {
             if (gs.characters[cn].flags & CharacterFlags::NoMagic.bits()) != 0 {
-                nomagic(gs, cn);
+                nomagic(&gs.characters, &mut gs.outbox, cn);
             } else {
                 skill_ice_stun(gs, cn);
             }
         }
         x if x == SK_SPELLCASTER_KINDRED_SPIRIT as i32 => {
-            skill_spellcaster_kindred_spirit(gs, cn);
+            skill_spellcaster_kindred_spirit(&gs.characters, &mut gs.outbox, cn);
         }
         _ => {
-            gs.do_character_log(cn, FontColor::Green, "You cannot use this skill/spell.\n");
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
+                cn,
+                FontColor::Green,
+                "You cannot use this skill/spell.\n",
+            );
         }
     }
 }
@@ -550,10 +705,32 @@ mod tests {
 
             gs.characters[cn].skill_target1 = 7;
             gs.characters[cn].attack_cn = 9;
-            assert_eq!(resolve_offensive_target(gs, cn), 7);
+            assert_eq!(
+                resolve_offensive_target(
+                    &gs.map,
+                    &gs.items,
+                    &gs.characters,
+                    &gs.globals,
+                    &mut gs.see_map,
+                    &mut gs.vis,
+                    cn
+                ),
+                7
+            );
 
             gs.characters[cn].skill_target1 = 0;
-            assert_eq!(resolve_offensive_target(gs, cn), 9);
+            assert_eq!(
+                resolve_offensive_target(
+                    &gs.map,
+                    &gs.items,
+                    &gs.characters,
+                    &gs.globals,
+                    &mut gs.see_map,
+                    &mut gs.vis,
+                    cn
+                ),
+                9
+            );
         });
     }
 
@@ -571,10 +748,32 @@ mod tests {
             place_attacker(gs, cn, behind, -1, 0);
 
             gs.characters[cn].dir = DX_RIGHT;
-            assert_eq!(resolve_offensive_target(gs, cn), front);
+            assert_eq!(
+                resolve_offensive_target(
+                    &gs.map,
+                    &gs.items,
+                    &gs.characters,
+                    &gs.globals,
+                    &mut gs.see_map,
+                    &mut gs.vis,
+                    cn
+                ),
+                front
+            );
 
             gs.characters[cn].dir = DX_LEFT;
-            assert_eq!(resolve_offensive_target(gs, cn), behind);
+            assert_eq!(
+                resolve_offensive_target(
+                    &gs.map,
+                    &gs.items,
+                    &gs.characters,
+                    &gs.globals,
+                    &mut gs.see_map,
+                    &mut gs.vis,
+                    cn
+                ),
+                behind
+            );
         });
     }
 
@@ -590,7 +789,18 @@ mod tests {
             let behind = 2;
             place_attacker(gs, cn, behind, 0, 1);
 
-            assert_eq!(resolve_offensive_target(gs, cn), behind);
+            assert_eq!(
+                resolve_offensive_target(
+                    &gs.map,
+                    &gs.items,
+                    &gs.characters,
+                    &gs.globals,
+                    &mut gs.see_map,
+                    &mut gs.vis,
+                    cn
+                ),
+                behind
+            );
         });
     }
 
@@ -607,7 +817,18 @@ mod tests {
             place_attacker(gs, cn, bystander, 1, 0);
             gs.characters[bystander].attack_cn = 0;
 
-            assert_eq!(resolve_offensive_target(gs, cn), cn);
+            assert_eq!(
+                resolve_offensive_target(
+                    &gs.map,
+                    &gs.items,
+                    &gs.characters,
+                    &gs.globals,
+                    &mut gs.see_map,
+                    &mut gs.vis,
+                    cn
+                ),
+                cn
+            );
         });
     }
 
@@ -638,11 +859,53 @@ mod tests {
             gs.characters[cn].flags |= CharacterFlags::Infrared.bits();
             place_attacker(gs, cn, 2, 1, 0);
 
-            assert_eq!(attacker_at_delta(gs, cn, 10, 10, (1, 0)), Some(2));
-            assert_eq!(attacker_at_delta(gs, cn, 0, 0, (-1, 0)), None);
+            assert_eq!(
+                attacker_at_delta(
+                    &gs.map,
+                    &gs.items,
+                    &gs.characters,
+                    &gs.globals,
+                    &mut gs.see_map,
+                    &mut gs.vis,
+                    cn,
+                    10,
+                    10,
+                    (1, 0)
+                ),
+                Some(2)
+            );
+            assert_eq!(
+                attacker_at_delta(
+                    &gs.map,
+                    &gs.items,
+                    &gs.characters,
+                    &gs.globals,
+                    &mut gs.see_map,
+                    &mut gs.vis,
+                    cn,
+                    0,
+                    0,
+                    (-1, 0)
+                ),
+                None
+            );
 
             gs.characters[2].flags |= CharacterFlags::Body.bits();
-            assert_eq!(attacker_at_delta(gs, cn, 10, 10, (1, 0)), None);
+            assert_eq!(
+                attacker_at_delta(
+                    &gs.map,
+                    &gs.items,
+                    &gs.characters,
+                    &gs.globals,
+                    &mut gs.see_map,
+                    &mut gs.vis,
+                    cn,
+                    10,
+                    10,
+                    (1, 0)
+                ),
+                None
+            );
         });
     }
 

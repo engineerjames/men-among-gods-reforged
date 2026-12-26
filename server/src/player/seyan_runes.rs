@@ -10,8 +10,6 @@
 use core::seyan_runes::{RUNE_SWAP_COOLDOWN_TICKS, SeyanRune};
 use core::types::{Character, Class};
 
-use crate::game_state::GameState;
-
 /// `future3` index storing the active rune (`0..=3`, see [`core::seyan_runes::SeyanRune`]).
 const RUNE_ACTIVE_IDX: usize = 3;
 
@@ -40,17 +38,22 @@ pub fn active_rune(character: &Character) -> Option<SeyanRune> {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state.
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
 /// * `cn` - Character slot index.
 ///
 /// # Returns
 ///
 /// * `(active_rune, cooldown_remaining_ticks)`. `cooldown_remaining_ticks` is
 ///   `0` when a swap is currently allowed.
-pub fn rune_state(gs: &GameState, cn: usize) -> (u8, u16) {
-    let active = gs.characters[cn].future3[RUNE_ACTIVE_IDX].clamp(0, 3) as u8;
-    let ready_at = gs.characters[cn].future3[RUNE_COOLDOWN_IDX];
-    let remaining = (ready_at - gs.globals.ticker).max(0);
+pub fn rune_state(
+    characters: &[core::types::Character],
+    globals: &core::types::Global,
+    cn: usize,
+) -> (u8, u16) {
+    let active = characters[cn].future3[RUNE_ACTIVE_IDX].clamp(0, 3) as u8;
+    let ready_at = characters[cn].future3[RUNE_COOLDOWN_IDX];
+    let remaining = (ready_at - globals.ticker).max(0);
     (active, remaining.min(i32::from(u16::MAX)) as u16)
 }
 
@@ -59,7 +62,8 @@ pub fn rune_state(gs: &GameState, cn: usize) -> (u8, u16) {
 ///
 /// # Arguments
 ///
-/// * `gs` - Mutable game state.
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
 /// * `cn` - Character slot index of the player switching runes.
 /// * `rune_idx` - Requested rune slot index.
 ///
@@ -67,8 +71,13 @@ pub fn rune_state(gs: &GameState, cn: usize) -> (u8, u16) {
 ///
 /// * `Ok(())` when the rune was activated.
 /// * `Err(reason)` when the class, index, or cooldown check fails.
-pub fn set_active_rune(gs: &mut GameState, cn: usize, rune_idx: u8) -> Result<(), String> {
-    let class = Class::from(gs.characters[cn].kindred);
+pub fn set_active_rune(
+    characters: &mut [core::types::Character],
+    globals: &core::types::Global,
+    cn: usize,
+    rune_idx: u8,
+) -> Result<(), String> {
+    let class = Class::from(characters[cn].kindred);
     if class != Class::SeyanDu {
         return Err(format!("Class {:?} has no rune loadout", class));
     }
@@ -77,7 +86,7 @@ pub fn set_active_rune(gs: &mut GameState, cn: usize, rune_idx: u8) -> Result<()
         return Err(format!("Unknown rune index {rune_idx}"));
     }
 
-    let (active, remaining) = rune_state(gs, cn);
+    let (active, remaining) = rune_state(characters, globals, cn);
     if rune_idx == active {
         // Re-picking the already-active rune is a no-op, not a fresh swap.
         return Ok(());
@@ -88,8 +97,8 @@ pub fn set_active_rune(gs: &mut GameState, cn: usize, rune_idx: u8) -> Result<()
         ));
     }
 
-    gs.characters[cn].future3[RUNE_ACTIVE_IDX] = i32::from(rune_idx);
-    gs.characters[cn].future3[RUNE_COOLDOWN_IDX] = gs.globals.ticker + RUNE_SWAP_COOLDOWN_TICKS;
+    characters[cn].future3[RUNE_ACTIVE_IDX] = i32::from(rune_idx);
+    characters[cn].future3[RUNE_COOLDOWN_IDX] = globals.ticker + RUNE_SWAP_COOLDOWN_TICKS;
 
     Ok(())
 }
@@ -97,6 +106,7 @@ pub fn set_active_rune(gs: &mut GameState, cn: usize, rune_idx: u8) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game_state::GameState;
     use crate::test_helpers::with_test_gs;
     use core::constants::USE_ACTIVE;
 
@@ -112,7 +122,7 @@ mod tests {
         with_test_gs(|gs| {
             seed_seyan_du(gs, 1);
             gs.characters[1].kindred = core::traits::KIN_MERCENARY as i32;
-            assert!(set_active_rune(gs, 1, 0).is_err());
+            assert!(set_active_rune(&mut gs.characters, &gs.globals, 1, 0).is_err());
         });
     }
 
@@ -120,7 +130,7 @@ mod tests {
     fn set_active_rune_rejects_out_of_range_index() {
         with_test_gs(|gs| {
             seed_seyan_du(gs, 1);
-            assert!(set_active_rune(gs, 1, 4).is_err());
+            assert!(set_active_rune(&mut gs.characters, &gs.globals, 1, 4).is_err());
         });
     }
 
@@ -128,9 +138,9 @@ mod tests {
     fn first_pick_is_immediate() {
         with_test_gs(|gs| {
             seed_seyan_du(gs, 1);
-            assert_eq!(rune_state(gs, 1), (0, 0));
-            assert!(set_active_rune(gs, 1, 2).is_ok());
-            assert_eq!(rune_state(gs, 1).0, 2);
+            assert_eq!(rune_state(&gs.characters, &gs.globals, 1), (0, 0));
+            assert!(set_active_rune(&mut gs.characters, &gs.globals, 1, 2).is_ok());
+            assert_eq!(rune_state(&gs.characters, &gs.globals, 1).0, 2);
         });
     }
 
@@ -138,10 +148,10 @@ mod tests {
     fn swap_is_gated_by_cooldown() {
         with_test_gs(|gs| {
             seed_seyan_du(gs, 1);
-            assert!(set_active_rune(gs, 1, 1).is_ok());
-            let err = set_active_rune(gs, 1, 2).unwrap_err();
+            assert!(set_active_rune(&mut gs.characters, &gs.globals, 1, 1).is_ok());
+            let err = set_active_rune(&mut gs.characters, &gs.globals, 1, 2).unwrap_err();
             assert!(err.contains("cooldown"));
-            assert_eq!(rune_state(gs, 1).0, 1);
+            assert_eq!(rune_state(&gs.characters, &gs.globals, 1).0, 1);
         });
     }
 
@@ -149,10 +159,10 @@ mod tests {
     fn swap_succeeds_after_cooldown_elapses() {
         with_test_gs(|gs| {
             seed_seyan_du(gs, 1);
-            assert!(set_active_rune(gs, 1, 1).is_ok());
+            assert!(set_active_rune(&mut gs.characters, &gs.globals, 1, 1).is_ok());
             gs.globals.ticker += RUNE_SWAP_COOLDOWN_TICKS;
-            assert!(set_active_rune(gs, 1, 2).is_ok());
-            assert_eq!(rune_state(gs, 1).0, 2);
+            assert!(set_active_rune(&mut gs.characters, &gs.globals, 1, 2).is_ok());
+            assert_eq!(rune_state(&gs.characters, &gs.globals, 1).0, 2);
         });
     }
 
@@ -162,12 +172,12 @@ mod tests {
     fn reselecting_active_rune_does_not_reset_cooldown() {
         with_test_gs(|gs| {
             seed_seyan_du(gs, 1);
-            assert!(set_active_rune(gs, 1, 1).is_ok());
-            let (_, remaining_before) = rune_state(gs, 1);
+            assert!(set_active_rune(&mut gs.characters, &gs.globals, 1, 1).is_ok());
+            let (_, remaining_before) = rune_state(&gs.characters, &gs.globals, 1);
             assert!(remaining_before > 0);
 
-            assert!(set_active_rune(gs, 1, 1).is_ok());
-            let (active, remaining_after) = rune_state(gs, 1);
+            assert!(set_active_rune(&mut gs.characters, &gs.globals, 1, 1).is_ok());
+            let (active, remaining_after) = rune_state(&gs.characters, &gs.globals, 1);
             assert_eq!(active, 1);
             assert_eq!(remaining_after, remaining_before);
         });

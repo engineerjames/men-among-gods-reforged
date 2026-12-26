@@ -1,3 +1,9 @@
+use crate::state::communication::resolve_char_target;
+use crate::state::logging::{do_character_log, do_sayx};
+use crate::state::player_actions::do_afk;
+use crate::state::stacking::{item_stack_limit, items_stack, merge_item_stack};
+use crate::state::stats::do_update_char;
+use crate::state::visibility::{can_go, do_add_light};
 use core::{
     ban_store::{BanRecord, BanTarget, ipv4_to_string, parse_ipv4},
     constants::{
@@ -77,7 +83,10 @@ impl God {
         ];
 
         for (try_x, try_y) in positions_to_try.iter() {
-            let early_return = gs.can_go(
+            let early_return = can_go(
+                &gs.map,
+                &gs.items,
+                &mut gs.vis,
                 backup_x as i32,
                 backup_y as i32,
                 *try_x as i32,
@@ -94,12 +103,23 @@ impl God {
     }
 
     /// Create an item using an explicit game-state borrow.
-    pub(crate) fn create_item(gs: &mut GameState, template_id: usize) -> Option<usize> {
+    ///
+    /// # Arguments
+    ///
+    /// * `items` - Item table.
+    /// * `item_templates` - Item template table.
+    /// * `characters` - Character table.
+    pub(crate) fn create_item(
+        items: &mut [core::types::Item],
+        item_templates: &[core::types::Item],
+        characters: &mut [core::types::Character],
+        template_id: usize,
+    ) -> Option<usize> {
         if !core::types::Item::is_sane_item_template(template_id) {
             return None;
         }
 
-        if gs.item_templates[template_id].used == core::constants::USE_EMPTY {
+        if item_templates[template_id].used == core::constants::USE_EMPTY {
             log::error!(
                 "Attempted to create item with an unused template ID: {}",
                 template_id
@@ -107,9 +127,9 @@ impl God {
             return None;
         }
 
-        if gs.item_templates[template_id].is_unique() {
+        if item_templates[template_id].is_unique() {
             // Check if the unique item already exists
-            for item in gs.items.iter() {
+            for item in items.iter() {
                 if item.used != core::constants::USE_EMPTY && item.temp as usize == template_id {
                     log::error!(
                         "Attempted to create unique item with template ID {} but it already exists.",
@@ -120,14 +140,14 @@ impl God {
             }
         }
 
-        let free_item_id = Self::get_free_item_slot(gs).unwrap_or_else(|| {
+        let free_item_id = Self::get_free_item_slot(items, characters).unwrap_or_else(|| {
             log::error!("No free item slots available to create new item.");
             0
         });
 
-        let template_copy = gs.item_templates[template_id];
-        gs.items[free_item_id] = template_copy;
-        gs.items[free_item_id].temp = template_id as u16;
+        let template_copy = item_templates[template_id];
+        items[free_item_id] = template_copy;
+        items[free_item_id].temp = template_id as u16;
 
         Some(free_item_id)
     }
@@ -136,19 +156,27 @@ impl God {
     /// Find a free item slot in the global item array.
     ///
     /// Returns `Some(index)` when a free slot is found, otherwise `None`.
-    pub(crate) fn get_free_item_slot(gs: &mut GameState) -> Option<usize> {
+    ///
+    /// # Arguments
+    ///
+    /// * `items` - Item table.
+    /// * `characters` - Character table.
+    pub(crate) fn get_free_item_slot(
+        items: &mut [core::types::Item],
+        characters: &mut [core::types::Character],
+    ) -> Option<usize> {
         for item_id in 1..core::constants::MAXITEM {
-            if gs.items[item_id].used != core::constants::USE_EMPTY {
+            if items[item_id].used != core::constants::USE_EMPTY {
                 continue;
             }
 
             // Safety net: if an item was destroyed but left referenced by a character,
             // reusing this slot would make the client briefly show it as a different
             // template before server-side validity checks clear it.
-            let carried = gs.items[item_id].carried as usize;
+            let carried = items[item_id].carried as usize;
             if carried != 0 {
                 if Character::is_sane_character(carried) {
-                    let ch = &mut gs.characters[carried];
+                    let ch = &mut characters[carried];
                     if ch.citem as usize == item_id {
                         ch.citem = 0;
                     }
@@ -173,9 +201,9 @@ impl God {
                     ch.set_do_update_flags();
                 }
 
-                gs.items[item_id].carried = 0;
-                gs.items[item_id].x = 0;
-                gs.items[item_id].y = 0;
+                items[item_id].carried = 0;
+                items[item_id].x = 0;
+                items[item_id].y = 0;
             }
 
             return Some(item_id);
@@ -235,7 +263,17 @@ impl God {
                 };
 
                 if light_value != 0 {
-                    gs.do_add_light(i32::from(old_x), i32::from(old_y), -i32::from(light_value));
+                    do_add_light(
+                        &mut gs.map,
+                        &gs.items,
+                        &gs.characters,
+                        &gs.globals,
+                        &mut gs.see_map,
+                        &mut gs.vis,
+                        i32::from(old_x),
+                        i32::from(old_y),
+                        -i32::from(light_value),
+                    );
                 }
 
                 gs.map[map_index].it = 0;
@@ -250,7 +288,13 @@ impl God {
             char_name,
         );
 
-        if let Some(slot) = Self::stack_into_inventory(gs, character_id, item_id) {
+        if let Some(slot) = Self::stack_into_inventory(
+            &mut gs.items,
+            &gs.item_templates,
+            &mut gs.characters,
+            character_id,
+            item_id,
+        ) {
             gs.characters[character_id].item[slot] = item_id as u32;
             gs.items[item_id].x = 0;
             gs.items[item_id].y = 0;
@@ -283,7 +327,9 @@ impl God {
     ///
     /// # Arguments
     ///
-    /// * `gs` - Active game state.
+    /// * `items` - Item table.
+    /// * `item_templates` - Item template table.
+    /// * `characters` - Character table.
     /// * `character_id` - Receiving character.
     /// * `item_id` - Item (stack) being given.
     ///
@@ -292,54 +338,55 @@ impl God {
     /// * The backpack slot that `item_id` should occupy (now empty or holding a
     ///   freed stack), or `None` when the backpack has no room.
     fn stack_into_inventory(
-        gs: &mut GameState,
+        items: &mut [core::types::Item],
+        item_templates: &[core::types::Item],
+        characters: &mut [core::types::Character],
         character_id: usize,
         item_id: usize,
     ) -> Option<usize> {
-        let limit = gs.item_stack_limit(item_id);
-        let free_slot = gs.characters[character_id].get_next_inventory_slot();
+        let limit = item_stack_limit(items, item_templates, item_id);
+        let free_slot = characters[character_id].get_next_inventory_slot();
         if limit <= 1 {
             return free_slot;
         }
         let partials: Vec<usize> = (0..40)
             .filter(|&slot| {
-                let other = gs.characters[character_id].item[slot] as usize;
-                gs.items_stack(item_id, other) && gs.items[other].stack_count() < limit
+                let other = characters[character_id].item[slot] as usize;
+                items_stack(items, item_templates, item_id, other)
+                    && items[other].stack_count() < limit
             })
             .collect();
-        let count = gs.items[item_id].stack_count();
-        let held = |gs: &GameState, slot: usize| gs.characters[character_id].item[slot] as usize;
-        let absorb = |gs: &mut GameState, slot: usize| {
-            let other = held(gs, slot);
-            gs.merge_item_stack(other, item_id, 0);
-            gs.characters[character_id].item[slot] = 0;
-            Some(slot)
-        };
+        let count = items[item_id].stack_count();
+        let held =
+            |chars: &[core::types::Character], slot: usize| chars[character_id].item[slot] as usize;
 
         let room: u32 = partials
             .iter()
-            .map(|&slot| limit - gs.items[held(gs, slot)].stack_count())
+            .map(|&slot| limit - items[held(characters, slot)].stack_count())
             .sum();
         let Some((&first, rest)) = partials.split_first().filter(|_| room >= count) else {
             let free_slot = free_slot?;
             for &slot in &partials {
-                let other = held(gs, slot);
-                gs.merge_item_stack(item_id, other, 1);
+                let other = held(characters, slot);
+                merge_item_stack(items, item_templates, item_id, other, 1);
             }
             return Some(free_slot);
         };
         for &slot in rest {
-            let overflow = (gs.items[item_id].stack_count()
-                + gs.items[held(gs, first)].stack_count())
+            let overflow = (items[item_id].stack_count()
+                + items[held(characters, first)].stack_count())
             .saturating_sub(limit);
             if overflow == 0 {
                 break;
             }
-            let other = held(gs, slot);
-            let keep = gs.items[item_id].stack_count() - overflow;
-            gs.merge_item_stack(item_id, other, keep);
+            let other = held(characters, slot);
+            let keep = items[item_id].stack_count() - overflow;
+            merge_item_stack(items, item_templates, item_id, other, keep);
         }
-        absorb(gs, first)
+        let other = held(characters, first);
+        merge_item_stack(items, item_templates, other, item_id, 0);
+        characters[character_id].item[first] = 0;
+        Some(first)
     }
 
     /// Transfer a character using an explicit game-state borrow.
@@ -480,9 +527,16 @@ impl God {
         ];
 
         for (try_x, try_y) in positions_to_try.iter() {
-            let early_return =
-                gs.can_go(*try_x as i32, *try_y as i32, *try_x as i32, *try_y as i32) != 0
-                    && Self::drop_char(gs, character_id, *try_x, *try_y);
+            let early_return = can_go(
+                &gs.map,
+                &gs.items,
+                &mut gs.vis,
+                *try_x as i32,
+                *try_y as i32,
+                *try_x as i32,
+                *try_y as i32,
+            ) != 0
+                && Self::drop_char(gs, character_id, *try_x, *try_y);
 
             if early_return {
                 return true;
@@ -496,16 +550,26 @@ impl God {
     ///
     /// # Arguments
     ///
-    /// * `gs` - Active game state used by this function.
+    /// * `items` - Item table.
+    /// * `item_templates` - Item template table.
+    /// * `characters` - Character table.
+    /// * `character_templates` - Character template table.
     /// * `template_id` - Identifier passed to `create_char`.
     /// * `with_items` - Value passed to `create_char`.
     ///
     /// # Returns
     ///
     /// * `Some` value when `create_char` produces one, otherwise `None`.
-    pub fn create_char(gs: &mut GameState, template_id: usize, with_items: bool) -> Option<i32> {
+    pub fn create_char(
+        items: &mut [core::types::Item],
+        item_templates: &[core::types::Item],
+        characters: &mut [core::types::Character],
+        character_templates: &[core::types::Character],
+        template_id: usize,
+        with_items: bool,
+    ) -> Option<i32> {
         let unused_index = (1..core::constants::MAXCHARS)
-            .find(|&i| gs.characters[i].used == core::constants::USE_EMPTY);
+            .find(|&i| characters[i].used == core::constants::USE_EMPTY);
 
         let char_index = match unused_index {
             Some(index) => index,
@@ -516,20 +580,20 @@ impl God {
         };
 
         // Copy template into character slot
-        let template_copy = gs.character_templates[template_id];
-        gs.characters[char_index] = template_copy;
+        let template_copy = character_templates[template_id];
+        characters[char_index] = template_copy;
 
         // Templates can carry runtime fields like `player`; never inherit a player binding.
-        gs.characters[char_index].player = 0;
-        gs.characters[char_index].pass1 = crate::helpers::random_mod(0x3fffffff);
-        gs.characters[char_index].pass2 = crate::helpers::random_mod(0x3fffffff);
-        gs.characters[char_index].temp = template_id as u16;
+        characters[char_index].player = 0;
+        characters[char_index].pass1 = crate::helpers::random_mod(0x3fffffff);
+        characters[char_index].pass2 = crate::helpers::random_mod(0x3fffffff);
+        characters[char_index].temp = template_id as u16;
 
         loop {
             log::info!("Generating random name for new character...");
             let potential_new_name = core::names::randomly_generate_name();
 
-            let name_exists = gs.characters.iter().any(|existing_char| {
+            let name_exists = characters.iter().any(|existing_char| {
                 existing_char.used != core::constants::USE_EMPTY
                     && existing_char
                         .get_name()
@@ -540,10 +604,10 @@ impl God {
                 let name_bytes = potential_new_name.as_bytes();
                 let copy_len = name_bytes.len().min(40);
                 name_arr[..copy_len].copy_from_slice(&name_bytes[..copy_len]);
-                gs.characters[char_index].name = name_arr;
+                characters[char_index].name = name_arr;
                 log::info!(
                     "Assigned name '{}' to new character (ID {})",
-                    gs.characters[char_index].get_name(),
+                    characters[char_index].get_name(),
                     char_index
                 );
                 break;
@@ -555,7 +619,7 @@ impl God {
             );
         }
 
-        let character = &mut gs.characters[char_index];
+        let character = &mut characters[char_index];
         character.reference = character.name;
         character.description = character
             .get_default_description()
@@ -587,13 +651,14 @@ impl God {
 
         let mut flag = 0;
         for i in 0..40 {
-            let mut tmp = gs.characters[char_index].item[i];
+            let mut tmp = characters[char_index].item[i];
             if tmp == 0 {
                 continue;
             }
 
             if with_items {
-                tmp = Self::create_item(gs, tmp as usize).unwrap_or(0) as u32;
+                tmp = Self::create_item(items, item_templates, characters, tmp as usize)
+                    .unwrap_or(0) as u32;
                 if tmp == 0 {
                     log::error!(
                         "Failed to create item from template new character ID {}",
@@ -601,24 +666,25 @@ impl God {
                     );
                     flag = 1;
                 }
-                if tmp != 0 && gs.items[tmp as usize].used != core::constants::USE_EMPTY {
-                    gs.items[tmp as usize].carried = char_index as u16;
+                if tmp != 0 && items[tmp as usize].used != core::constants::USE_EMPTY {
+                    items[tmp as usize].carried = char_index as u16;
                 }
             } else {
                 tmp = 0;
             }
 
-            gs.characters[char_index].item[i] = tmp;
+            characters[char_index].item[i] = tmp;
         }
 
         for i in 0..20 {
-            let mut tmp_worn = gs.characters[char_index].worn[i];
+            let mut tmp_worn = characters[char_index].worn[i];
             if tmp_worn == 0 {
                 continue;
             }
 
             if with_items {
-                tmp_worn = Self::create_item(gs, tmp_worn as usize).unwrap_or(0) as u32;
+                tmp_worn = Self::create_item(items, item_templates, characters, tmp_worn as usize)
+                    .unwrap_or(0) as u32;
                 if tmp_worn == 0 {
                     log::error!(
                         "Failed to create worn item from template for new character ID {}",
@@ -627,25 +693,26 @@ impl God {
                     flag = 1;
                 }
                 if core::types::Item::is_sane_item(tmp_worn as usize) {
-                    gs.items[tmp_worn as usize].carried = char_index as u16;
+                    items[tmp_worn as usize].carried = char_index as u16;
                 }
             } else {
                 tmp_worn = 0;
             }
 
-            gs.characters[char_index].worn[i] = tmp_worn;
+            characters[char_index].worn[i] = tmp_worn;
         }
 
         for i in 0..20 {
-            if gs.characters[char_index].spell[i] != 0 {
-                gs.characters[char_index].spell[i] = 0;
+            if characters[char_index].spell[i] != 0 {
+                characters[char_index].spell[i] = 0;
             }
         }
 
-        let mut tmp_citem = gs.characters[char_index].citem;
+        let mut tmp_citem = characters[char_index].citem;
         if tmp_citem != 0 {
             if with_items {
-                tmp_citem = Self::create_item(gs, tmp_citem as usize).unwrap_or(0) as u32;
+                tmp_citem = Self::create_item(items, item_templates, characters, tmp_citem as usize)
+                    .unwrap_or(0) as u32;
                 if tmp_citem == 0 {
                     log::error!(
                         "Failed to create citem from template for new character ID {}",
@@ -654,13 +721,13 @@ impl God {
                     flag = 1;
                 }
                 if core::types::Item::is_sane_item(tmp_citem as usize) {
-                    gs.items[tmp_citem as usize].carried = char_index as u16;
+                    items[tmp_citem as usize].carried = char_index as u16;
                 }
             } else {
                 tmp_citem = 0;
             }
 
-            gs.characters[char_index].citem = tmp_citem;
+            characters[char_index].citem = tmp_citem;
         }
 
         if flag != 0 {
@@ -668,15 +735,15 @@ impl God {
                 "One or more items failed to be created for new character ID {}",
                 char_index
             );
-            Self::destroy_items(gs, char_index);
-            gs.characters[char_index].used = core::constants::USE_EMPTY;
+            Self::destroy_items(items, characters, char_index);
+            characters[char_index].used = core::constants::USE_EMPTY;
             return None;
         }
 
-        gs.characters[char_index].a_end = 1000000;
-        gs.characters[char_index].a_hp = 1000000;
-        gs.characters[char_index].a_mana = 1000000;
-        gs.characters[char_index].set_do_update_flags();
+        characters[char_index].a_end = 1000000;
+        characters[char_index].a_hp = 1000000;
+        characters[char_index].a_mana = 1000000;
+        characters[char_index].set_do_update_flags();
 
         Some(char_index as i32)
     }
@@ -685,9 +752,14 @@ impl God {
     ///
     /// # Arguments
     ///
-    /// * `gs` - Active game state used by this function.
+    /// * `items` - Item table.
+    /// * `characters` - Character table.
     /// * `char_id` - Identifier passed to `destroy_items`.
-    pub fn destroy_items(gs: &mut GameState, char_id: usize) {
+    pub fn destroy_items(
+        items: &mut [core::types::Item],
+        characters: &mut [core::types::Character],
+        char_id: usize,
+    ) {
         if !core::types::Character::is_sane_character(char_id) {
             log::error!("Invalid character ID {} in destroy_items", char_id);
             return;
@@ -695,90 +767,96 @@ impl God {
 
         // Destroy all inventory items (40 slots)
         for n in 0..40 {
-            let item_id = gs.characters[char_id].item[n] as usize;
+            let item_id = characters[char_id].item[n] as usize;
             if item_id != 0 {
-                gs.characters[char_id].item[n] = 0;
+                characters[char_id].item[n] = 0;
                 if core::types::Item::is_sane_item(item_id) {
-                    gs.items[item_id].used = core::constants::USE_EMPTY;
+                    items[item_id].used = core::constants::USE_EMPTY;
                 }
             }
         }
 
         // Destroy all worn items (20 slots)
         for n in 0..20 {
-            let worn_id = gs.characters[char_id].worn[n] as usize;
+            let worn_id = characters[char_id].worn[n] as usize;
             if worn_id != 0 {
-                gs.characters[char_id].worn[n] = 0;
+                characters[char_id].worn[n] = 0;
                 if core::types::Item::is_sane_item(worn_id) {
-                    gs.items[worn_id].used = core::constants::USE_EMPTY;
+                    items[worn_id].used = core::constants::USE_EMPTY;
                 }
             }
 
-            let spell_id = gs.characters[char_id].spell[n] as usize;
+            let spell_id = characters[char_id].spell[n] as usize;
             if spell_id != 0 {
-                gs.characters[char_id].spell[n] = 0;
+                characters[char_id].spell[n] = 0;
                 if core::types::Item::is_sane_item(spell_id) {
-                    gs.items[spell_id].used = core::constants::USE_EMPTY;
+                    items[spell_id].used = core::constants::USE_EMPTY;
                 }
             }
         }
 
         // Destroy carried item (citem)
-        let citem_id = gs.characters[char_id].citem as usize;
+        let citem_id = characters[char_id].citem as usize;
         if citem_id != 0 {
-            gs.characters[char_id].citem = 0;
+            characters[char_id].citem = 0;
             // TODO: Refactor this check--it is duplicated due to the != 0
             // check above anyway.
             if core::types::Item::is_sane_item(citem_id) {
-                gs.items[citem_id].used = core::constants::USE_EMPTY;
+                items[citem_id].used = core::constants::USE_EMPTY;
             }
         }
 
         // If player, destroy depot/storage items (62 slots)
-        if gs.characters[char_id].is_player() {
+        if characters[char_id].is_player() {
             for n in 0..62 {
-                let depot_id = gs.characters[char_id].depot[n] as usize;
+                let depot_id = characters[char_id].depot[n] as usize;
                 if depot_id != 0 {
-                    gs.characters[char_id].depot[n] = 0;
+                    characters[char_id].depot[n] = 0;
                     if core::types::Item::is_sane_item(depot_id) {
-                        gs.items[depot_id].used = core::constants::USE_EMPTY;
+                        items[depot_id].used = core::constants::USE_EMPTY;
                     }
                 }
             }
         }
 
-        gs.characters[char_id].set_do_update_flags();
+        characters[char_id].set_do_update_flags();
     }
 
     /// Take an item from a character using an explicit game-state borrow.
     ///
     /// # Arguments
     ///
-    /// * `gs` - Active game state used by this function.
+    /// * `items` - Item table.
+    /// * `characters` - Character table.
     /// * `item_id` - Item id or index used by this function.
     /// * `cn` - Character index used by this function.
     ///
     /// # Returns
     ///
     /// * `true` when `take_from_char` succeeds or the condition is met, otherwise `false`.
-    pub fn take_from_char(gs: &mut GameState, item_id: usize, cn: usize) -> bool {
+    pub fn take_from_char(
+        items: &mut [core::types::Item],
+        characters: &mut [core::types::Character],
+        item_id: usize,
+        cn: usize,
+    ) -> bool {
         if !core::types::Item::is_sane_item(item_id) {
             return false;
         }
 
-        if !gs.characters[cn].is_living_character(cn) {
+        if !characters[cn].is_living_character(cn) {
             return false;
         }
 
         // Remove from citem
-        if gs.characters[cn].citem as usize == item_id {
-            gs.characters[cn].citem = 0;
+        if characters[cn].citem as usize == item_id {
+            characters[cn].citem = 0;
         } else {
             // Try inventory
             let mut found = false;
             for n in 0..40 {
-                if gs.characters[cn].item[n] as usize == item_id {
-                    gs.characters[cn].item[n] = 0;
+                if characters[cn].item[n] as usize == item_id {
+                    characters[cn].item[n] = 0;
                     found = true;
                     break;
                 }
@@ -786,8 +864,8 @@ impl God {
             if !found {
                 // Try worn
                 for n in 0..20 {
-                    if gs.characters[cn].worn[n] as usize == item_id {
-                        gs.characters[cn].worn[n] = 0;
+                    if characters[cn].worn[n] as usize == item_id {
+                        characters[cn].worn[n] = 0;
                         found = true;
                         break;
                     }
@@ -799,15 +877,15 @@ impl God {
         }
 
         // Clear item carriage
-        gs.items[item_id].x = 0;
-        gs.items[item_id].y = 0;
-        gs.items[item_id].carried = 0;
+        items[item_id].x = 0;
+        items[item_id].y = 0;
+        items[item_id].carried = 0;
 
         // Mark character for update
-        gs.characters[cn].set_do_update_flags();
+        characters[cn].set_do_update_flags();
 
         // Call update hook in GameState so network/clients can be informed.
-        gs.do_update_char(cn);
+        do_update_char(characters, cn);
 
         true
     }
@@ -816,7 +894,12 @@ impl God {
     ///
     /// # Arguments
     ///
-    /// * `gs` - Active game state used by this function.
+    /// * `map` - World map tiles.
+    /// * `items` - Item table.
+    /// * `characters` - Character table.
+    /// * `globals` - Global server state.
+    /// * `see_map` - Per-character visibility caches.
+    /// * `vis` - Global visibility scratch state.
     /// * `item_id` - Item id or index used by this function.
     /// * `x` - X coordinate used by this function.
     /// * `y` - Y coordinate used by this function.
@@ -824,20 +907,30 @@ impl God {
     /// # Returns
     ///
     /// * `true` when `drop_item` succeeds or the condition is met, otherwise `false`.
-    pub fn drop_item(gs: &mut GameState, item_id: usize, x: usize, y: usize) -> bool {
+    pub fn drop_item(
+        map: &mut [core::types::Map],
+        items: &mut [core::types::Item],
+        characters: &[core::types::Character],
+        globals: &core::types::Global,
+        see_map: &mut [core::types::SeeMap],
+        vis: &mut crate::state::visibility::VisScratch,
+        item_id: usize,
+        x: usize,
+        y: usize,
+    ) -> bool {
         if !Map::is_sane_coordinates(x, y) {
             return false;
         }
 
         let map_index = x + y * core::constants::SERVER_MAPX as usize;
 
-        let can_drop = !(gs.map[map_index].ch != 0
-            || gs.map[map_index].to_ch != 0
-            || gs.map[map_index].it != 0
-            || (gs.map[map_index].flags
+        let can_drop = !(map[map_index].ch != 0
+            || map[map_index].to_ch != 0
+            || map[map_index].it != 0
+            || (map[map_index].flags
                 & u64::from(core::constants::MF_MOVEBLOCK | core::constants::MF_DEATHTRAP))
                 != 0
-            || gs.map[map_index].fsprite != 0);
+            || map[map_index].fsprite != 0);
 
         if !can_drop {
             return false;
@@ -845,20 +938,30 @@ impl God {
 
         // Update the item first so if other systems validate map->item consistency
         // concurrently, they won't observe a map reference to an item with stale coordinates.
-        gs.items[item_id].x = x as u16;
-        gs.items[item_id].y = y as u16;
-        gs.items[item_id].carried = 0;
-        let light_value = if gs.items[item_id].active != 0 {
-            gs.items[item_id].light[1]
+        items[item_id].x = x as u16;
+        items[item_id].y = y as u16;
+        items[item_id].carried = 0;
+        let light_value = if items[item_id].active != 0 {
+            items[item_id].light[1]
         } else {
-            gs.items[item_id].light[0]
+            items[item_id].light[0]
         };
         if light_value != 0 {
-            gs.do_add_light(x as i32, y as i32, i32::from(light_value));
+            do_add_light(
+                map,
+                items,
+                characters,
+                globals,
+                see_map,
+                vis,
+                x as i32,
+                y as i32,
+                i32::from(light_value),
+            );
         }
 
         // Write the map reference last.
-        gs.map[map_index].it = item_id as u32;
+        map[map_index].it = item_id as u32;
 
         true
     }
@@ -886,7 +989,15 @@ impl God {
         }
 
         // Remove from previous tile (if any), update coords and insert into map
-        player::map::plr_map_remove(gs, character_id);
+        player::map::plr_map_remove(
+            &mut gs.map,
+            &mut gs.items,
+            &mut gs.characters,
+            &gs.globals,
+            &mut gs.see_map,
+            &mut gs.vis,
+            character_id,
+        );
         gs.characters[character_id].x = x as i16;
         gs.characters[character_id].y = y as i16;
         gs.characters[character_id].tox = x as i16;
@@ -901,6 +1012,8 @@ impl God {
     /// Validates permission and updates the stored password fields.
     ///
     /// # Arguments
+    /// * `characters` - Character table.
+    /// * `outbox` - Queue for outgoing player chat and sounds.
     /// * `cn` - Requesting character
     /// * `co` - Target character
     /// * `pass` - New password string
@@ -908,7 +1021,13 @@ impl God {
     /// # Returns
     ///
     /// * `true` when `change_pass` succeeds or the condition is met, otherwise `false`.
-    pub fn change_pass(gs: &mut GameState, cn: usize, co: usize, pass: &str) -> bool {
+    pub fn change_pass(
+        characters: &mut [core::types::Character],
+        outbox: &mut crate::outbox::Outbox,
+        cn: usize,
+        co: usize,
+        pass: &str,
+    ) -> bool {
         if !Character::is_sane_character(cn) || !Character::is_sane_character(co) {
             return false;
         }
@@ -924,15 +1043,17 @@ impl God {
             .take(4)
             .fold(0u32, |acc, &b| (acc << 8) | u32::from(b));
         let char_name = {
-            let character = &mut gs.characters[co];
+            let character = &mut characters[co];
             character.pass1 = pass1;
             character.pass2 = pass2;
             character.set_do_update_flags();
             character.get_name().to_owned()
         };
         log::info!("Password changed for character {}", char_name);
-        let target_name = gs.characters[co].get_name().to_owned();
-        gs.do_character_log(
+        let target_name = characters[co].get_name().to_owned();
+        do_character_log(
+            characters,
+            outbox,
             cn,
             core::types::FontColor::Green,
             &format!(
@@ -946,27 +1067,37 @@ impl God {
     // This function is unused in the original implementation
 
     /// Remove an item from a character while reusing an existing game-state borrow.
-    fn remove_item(gs: &mut GameState, cn: usize, item_id: usize) -> bool {
+    ///
+    /// # Arguments
+    ///
+    /// * `items` - Item table.
+    /// * `characters` - Character table.
+    fn remove_item(
+        items: &mut [core::types::Item],
+        characters: &mut [core::types::Character],
+        cn: usize,
+        item_id: usize,
+    ) -> bool {
         if !Character::is_sane_character(cn) || !core::types::Item::is_sane_item(item_id) {
             return false;
         }
 
         // Check inventory slots
         for n in 0..40 {
-            if gs.characters[cn].item[n] == item_id as u32 {
-                gs.characters[cn].item[n] = 0;
-                gs.items[item_id].carried = 0;
-                gs.characters[cn].set_do_update_flags();
+            if characters[cn].item[n] == item_id as u32 {
+                characters[cn].item[n] = 0;
+                items[item_id].carried = 0;
+                characters[cn].set_do_update_flags();
                 return true;
             }
         }
 
         // Check worn/wielded slots
         for n in 0..20 {
-            if gs.characters[cn].worn[n] == item_id as u32 {
-                gs.characters[cn].worn[n] = 0;
-                gs.items[item_id].carried = 0;
-                gs.characters[cn].set_do_update_flags();
+            if characters[cn].worn[n] == item_id as u32 {
+                characters[cn].worn[n] = 0;
+                items[item_id].carried = 0;
+                characters[cn].set_do_update_flags();
                 return true;
             }
         }
@@ -975,7 +1106,26 @@ impl God {
     }
 
     /// Try to drop an item near a tile while reusing an existing game-state borrow.
-    pub(crate) fn drop_item_fuzzy(gs: &mut GameState, nr: usize, x: usize, y: usize) -> bool {
+    ///
+    /// # Arguments
+    ///
+    /// * `map` - World map tiles.
+    /// * `items` - Item table.
+    /// * `characters` - Character table.
+    /// * `globals` - Global server state.
+    /// * `see_map` - Per-character visibility caches.
+    /// * `vis` - Global visibility scratch state.
+    pub(crate) fn drop_item_fuzzy(
+        map: &mut [core::types::Map],
+        items: &mut [core::types::Item],
+        characters: &[core::types::Character],
+        globals: &core::types::Global,
+        see_map: &mut [core::types::SeeMap],
+        vis: &mut crate::state::visibility::VisScratch,
+        nr: usize,
+        x: usize,
+        y: usize,
+    ) -> bool {
         let positions_to_try: [(usize, usize); 25] = [
             (x, y),
             (x + 1, y),
@@ -1005,7 +1155,9 @@ impl God {
         ];
 
         for (try_x, try_y) in positions_to_try.iter() {
-            if Self::drop_item(gs, nr, *try_x, *try_y) {
+            if Self::drop_item(
+                map, items, characters, globals, see_map, vis, nr, *try_x, *try_y,
+            ) {
                 return true;
             }
         }
@@ -1036,7 +1188,9 @@ impl God {
 
         // We expect at least one of the values passed in to be non-empty
         if cx.is_empty() && cy.is_empty() {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Red,
                 &format!(
@@ -1050,9 +1204,9 @@ impl God {
         let character_name = gs.characters[co].get_name().to_owned();
         let character_visible = gs.characters[co].flags & CharacterFlags::Invisible.bits() == 0
             && gs.characters[co].flags & CharacterFlags::GreaterInv.bits() == 0;
-        let target = Self::goto_cardinal_length(gs, cn, cx, cy)
+        let target = Self::goto_cardinal_length(&gs.characters, &mut gs.outbox, cn, cx, cy)
             .or_else(|| Self::goto_target_coordinates(cn, cx, cy))
-            .or_else(|| Self::goto_character_by_name(gs, cn, cx, cy));
+            .or_else(|| Self::goto_character_by_name(&gs.characters, &mut gs.outbox, cn, cx, cy));
 
         if let Some((x, y)) = target {
             let orig_pos = {
@@ -1061,11 +1215,20 @@ impl God {
             };
 
             if character_visible {
-                EffectManager::fx_add_effect(gs, 12, 0, orig_pos.0 as i32, orig_pos.1 as i32, 0);
+                EffectManager::fx_add_effect(
+                    &mut gs.effects,
+                    12,
+                    0,
+                    orig_pos.0 as i32,
+                    orig_pos.1 as i32,
+                    0,
+                );
             }
 
             if !Self::transfer_char(gs, co, x, y) {
-                gs.do_character_log(
+                do_character_log(
+                    &gs.characters,
+                    &mut gs.outbox,
                     cn,
                     core::types::FontColor::Red,
                     "GOTO failed. Dykstra was right (Elrac will explain this comment if you ask nicely).\n",
@@ -1078,9 +1241,11 @@ impl God {
                 (i32::from(character.x), i32::from(character.y))
             };
             if character_visible {
-                EffectManager::fx_add_effect(gs, 12, 0, new_pos.0, new_pos.1, 0);
+                EffectManager::fx_add_effect(&mut gs.effects, 12, 0, new_pos.0, new_pos.1, 0);
             }
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Green,
                 &format!(
@@ -1100,7 +1265,9 @@ impl God {
             cy
         );
 
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Red,
             &format!("goto() failed with input '{},{}'\n", cx, cy),
@@ -1135,8 +1302,13 @@ impl God {
         Some((target_x, target_y))
     }
 
+    /// # Arguments
+    ///
+    /// * `characters` - Character table.
+    /// * `outbox` - Queue for outgoing player chat and sounds.
     fn goto_cardinal_length(
-        gs: &mut GameState,
+        characters: &[core::types::Character],
+        outbox: &mut crate::outbox::Outbox,
         cn: usize,
         cx: &str,
         cy: &str,
@@ -1158,7 +1330,9 @@ impl God {
         // Attempting to use format like "n 10" or "s 5", etc;
         // but we didn't use N/S/E/W as the first character
         if !["n", "s", "e", "w"].contains(&cx.to_lowercase().as_str()) {
-            gs.do_character_log(
+            do_character_log(
+                characters,
+                outbox,
                 cn,
                 core::types::FontColor::Red,
                 &format!(
@@ -1169,7 +1343,7 @@ impl God {
             return None;
         }
 
-        let character = &gs.characters[cn];
+        let character = &characters[cn];
         let (current_x, current_y) = (character.x as usize, character.y as usize);
         let max_x = i64::from(core::constants::SERVER_MAPX - 2);
         let max_y = i64::from(core::constants::SERVER_MAPY - 2);
@@ -1224,8 +1398,13 @@ impl God {
         Some((target_x, target_y))
     }
 
+    /// # Arguments
+    ///
+    /// * `characters` - Character table.
+    /// * `outbox` - Queue for outgoing player chat and sounds.
     fn goto_character_by_name(
-        gs: &mut GameState,
+        characters: &[core::types::Character],
+        outbox: &mut crate::outbox::Outbox,
         cn: usize,
         cx: &str,
         cy: &str,
@@ -1236,12 +1415,14 @@ impl God {
         }
 
         let target_name = cx;
-        let Some(co) = gs.resolve_char_target(cn, target_name, CharTargetKind::Any) else {
+        let Some(co) =
+            resolve_char_target(characters, outbox, cn, target_name, CharTargetKind::Any)
+        else {
             log::error!("Character name '{}' not found in goto command", target_name);
             return None;
         };
 
-        Some((gs.characters[co].x as usize, gs.characters[co].y as usize))
+        Some((characters[co].x as usize, characters[co].y as usize))
     }
 
     /// Show comprehensive information about character `co` to `cn`.
@@ -1257,7 +1438,9 @@ impl God {
             return;
         }
         if !Character::is_sane_character(co) {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Red,
                 "There's no such character.\n",
@@ -1278,12 +1461,18 @@ impl God {
                     && (caller.flags & CharacterFlags::God.bits()) == 0)
         };
         if denied {
-            gs.do_character_log(cn, core::types::FontColor::Red, "Access denied.\n");
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
+                cn,
+                core::types::FontColor::Red,
+                "Access denied.\n",
+            );
             return;
         }
 
         // Print detailed character info via char_info first (matches C++ flow)
-        driver::char_info(gs, cn, co);
+        driver::char_info(&gs.items, &gs.characters, &mut gs.outbox, cn, co);
 
         // cnum_str: only visible to IMP/USURP
         let cnum_str = {
@@ -1404,7 +1593,9 @@ impl God {
         if player_flag {
             let rank_short = ranks::rank_name_shortened(pts as u32);
             let target_name = gs.characters[co].get_name().to_owned();
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Yellow,
                 &format!(
@@ -1431,7 +1622,9 @@ impl God {
             };
             let rank_short = ranks::rank_name_shortened(pts as u32);
             let target_name = gs.characters[co].get_name().to_owned();
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Yellow,
                 &format!(
@@ -1442,7 +1635,9 @@ impl God {
         }
 
         // HP/End/Mana line
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Yellow,
             &format!(
@@ -1452,7 +1647,9 @@ impl God {
         );
 
         // Speed/Gold line
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Yellow,
             &format!(
@@ -1475,7 +1672,9 @@ impl God {
                 let victim = gs.characters[co].data[core::constants::CHD_ATTACKVICT] as usize;
                 if Character::is_sane_character(victim) {
                     let victim_name = gs.characters[victim].get_name().to_owned();
-                    gs.do_character_log(
+                    do_character_log(
+                        &gs.characters,
+                        &mut gs.outbox,
                         cn,
                         core::types::FontColor::Yellow,
                         &format!(
@@ -1486,7 +1685,9 @@ impl God {
                     );
                 }
             } else {
-                gs.do_character_log(
+                do_character_log(
+                    &gs.characters,
+                    &mut gs.outbox,
                     cn,
                     core::types::FontColor::Yellow,
                     &format!("Last PvP attack: {}.\n", helpers::ago_string(dt as u128)),
@@ -1503,7 +1704,9 @@ impl God {
         if caller_priv {
             // Print several data fields similar to C++ output
             {
-                gs.do_character_log(
+                do_character_log(
+                    &gs.characters,
+                    &mut gs.outbox,
                     cn,
                     core::types::FontColor::Yellow,
                     &format!(
@@ -1511,7 +1714,9 @@ impl God {
                         data_vals[23], data_vals[24], data_vals[25]
                     ),
                 );
-                gs.do_character_log(
+                do_character_log(
+                    &gs.characters,
+                    &mut gs.outbox,
                     cn,
                     core::types::FontColor::Yellow,
                     &format!(
@@ -1519,7 +1724,9 @@ impl God {
                         data_vals[29], data_vals[40]
                     ),
                 );
-                gs.do_character_log(
+                do_character_log(
+                    &gs.characters,
+                    &mut gs.outbox,
                     cn,
                     core::types::FontColor::Yellow,
                     &format!(
@@ -1527,7 +1734,9 @@ impl God {
                         data_vals[26], data_vals[27], data_vals[28], data_vals[43]
                     ),
                 );
-                gs.do_character_log(
+                do_character_log(
+                    &gs.characters,
+                    &mut gs.outbox,
                     cn,
                     core::types::FontColor::Yellow,
                     &format!(
@@ -1543,7 +1752,9 @@ impl God {
                 };
                 let single_awake = data_vals[92];
                 let spells = data_vals[96];
-                gs.do_character_log(
+                do_character_log(
+                    &gs.characters,
+                    &mut gs.outbox,
                     cn,
                     core::types::FontColor::Yellow,
                     &format!(
@@ -1551,12 +1762,16 @@ impl God {
                         data_vals[42], group_count, single_awake, spells
                     ),
                 );
-                gs.do_character_log(
+                do_character_log(
+                    &gs.characters,
+                    &mut gs.outbox,
                     cn,
                     core::types::FontColor::Yellow,
                     &format!("Luck={}, Gethit_Dam={}.\n", luck, gethit_dam),
                 );
-                gs.do_character_log(
+                do_character_log(
+                    &gs.characters,
+                    &mut gs.outbox,
                     cn,
                     core::types::FontColor::Yellow,
                     &format!(
@@ -1581,7 +1796,9 @@ impl God {
                 let t_secs = t / core::constants::TICKS;
                 let mins = t_secs / 60;
                 let secs = t_secs % 60;
-                gs.do_character_log(
+                do_character_log(
+                    &gs.characters,
+                    &mut gs.outbox,
                     cn,
                     core::types::FontColor::Yellow,
                     &format!("Will self destruct in {}m {}s.\n", mins, secs),
@@ -1593,19 +1810,30 @@ impl God {
     /// Inspect a concrete item instance and display details to `cn`.
     ///
     /// # Arguments
+    /// * `items` - Item table.
+    /// * `characters` - Character table.
+    /// * `outbox` - Queue for outgoing player chat and sounds.
     /// * `cn` - Requesting character
     /// * `item_index` - Item instance index
-    pub fn iinfo(gs: &mut GameState, cn: usize, item_index: usize) {
+    pub fn iinfo(
+        items: &[core::types::Item],
+        characters: &[core::types::Character],
+        outbox: &mut crate::outbox::Outbox,
+        cn: usize,
+        item_index: usize,
+    ) {
         if !Character::is_sane_character(cn) || !core::types::Item::is_sane_item(item_index) {
             return;
         }
 
-        let item = &gs.items[item_index];
+        let item = &items[item_index];
         let sprite_0_to_print = item.sprite[0];
         let sprite_1_to_print = item.sprite[1];
         let carried_to_print = item.carried;
         let used = item.used;
-        gs.do_character_log(
+        do_character_log(
+            characters,
+            outbox,
             cn,
             core::types::FontColor::Green,
             &format!(
@@ -1618,19 +1846,30 @@ impl God {
     /// Inspect an item template and display its fields to `cn`.
     ///
     /// # Arguments
+    /// * `item_templates` - Item template table.
+    /// * `characters` - Character table.
+    /// * `outbox` - Queue for outgoing player chat and sounds.
     /// * `cn` - Requesting character
     /// * `template` - Item template id
-    pub fn tinfo(gs: &mut GameState, cn: usize, template: usize) {
+    pub fn tinfo(
+        item_templates: &[core::types::Item],
+        characters: &[core::types::Character],
+        outbox: &mut crate::outbox::Outbox,
+        cn: usize,
+        template: usize,
+    ) {
         if !Character::is_sane_character(cn) || !core::types::Item::is_sane_item_template(template)
         {
             return;
         }
 
-        let tmpl = &gs.item_templates[template];
+        let tmpl = &item_templates[template];
         let sprite_0_to_print = tmpl.sprite[0];
         let sprite_1_to_print = tmpl.sprite[1];
         let used_to_print = tmpl.used;
-        gs.do_character_log(
+        do_character_log(
+            characters,
+            outbox,
             cn,
             core::types::FontColor::Green,
             &format!(
@@ -1643,19 +1882,35 @@ impl God {
     /// List or check unique items on the server for admin inspection.
     ///
     /// # Arguments
+    /// * `items` - Item table.
+    /// * `characters` - Character table.
+    /// * `outbox` - Queue for outgoing player chat and sounds.
     /// * `cn` - Requesting character
-    pub fn unique(gs: &mut GameState, cn: usize) {
+    pub fn unique(
+        items: &[core::types::Item],
+        characters: &[core::types::Character],
+        outbox: &mut crate::outbox::Outbox,
+        cn: usize,
+    ) {
         if !Character::is_sane_character(cn) {
             return;
         }
 
-        gs.do_character_log(cn, core::types::FontColor::Green, "Listing unique items:");
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            core::types::FontColor::Green,
+            "Listing unique items:",
+        );
         for i in 1..core::constants::MAXITEM {
-            if gs.items[i].used != core::constants::USE_EMPTY && gs.items[i].is_unique() {
-                let sprite_0_to_print = gs.items[i].sprite[0];
-                let sprite_1_to_print = gs.items[i].sprite[1];
-                let carried_to_print = gs.items[i].carried;
-                gs.do_character_log(
+            if items[i].used != core::constants::USE_EMPTY && items[i].is_unique() {
+                let sprite_0_to_print = items[i].sprite[0];
+                let sprite_1_to_print = items[i].sprite[1];
+                let carried_to_print = items[i].carried;
+                do_character_log(
+                    characters,
+                    outbox,
                     cn,
                     core::types::FontColor::Green,
                     &format!(
@@ -1672,13 +1927,19 @@ impl God {
     /// Formatting and visibility respects flags and privacy levels.
     ///
     /// # Arguments
+    /// * `characters` - Character table.
+    /// * `outbox` - Queue for outgoing player chat and sounds.
     /// * `cn` - Requesting character
-    pub fn who(gs: &mut GameState, cn: usize) {
+    pub fn who(
+        characters: &[core::types::Character],
+        outbox: &mut crate::outbox::Outbox,
+        cn: usize,
+    ) {
         if !Character::is_sane_character(cn) {
             return;
         }
 
-        let cn_flags = gs.characters[cn].flags;
+        let cn_flags = characters[cn].flags;
         let cn_is_god = (cn_flags & CharacterFlags::God.bits()) != 0;
         let cn_is_imp_or_god =
             (cn_flags & (CharacterFlags::God.bits() | CharacterFlags::Imp.bits())) != 0;
@@ -1688,17 +1949,19 @@ impl God {
                 | CharacterFlags::Usurp.bits()))
             != 0;
 
-        let cn_invis_level = helpers::invis_level(&gs.characters[cn]);
+        let cn_invis_level = helpers::invis_level(&characters[cn]);
 
         let mut players = 0;
-        gs.do_character_log(
+        do_character_log(
+            characters,
+            outbox,
             cn,
             core::types::FontColor::Blue,
             "-----------------------------------------------\n",
         );
 
         for n in 1..core::constants::MAXCHARS {
-            let c = &gs.characters[n];
+            let c = &characters[n];
             if c.used != core::constants::USE_ACTIVE {
                 continue;
             }
@@ -1720,7 +1983,7 @@ impl God {
                 }
                 core::types::FontColor::Blue
             } else if n_is_invisible {
-                let n_invis_level = helpers::invis_level(&gs.characters[n]);
+                let n_invis_level = helpers::invis_level(&characters[n]);
                 if cn_invis_level < n_invis_level {
                     continue;
                 }
@@ -1758,7 +2021,9 @@ impl God {
             let is_poh = (n_flags & CharacterFlags::Poh.bits()) != 0;
             let is_poh_leader = (n_flags & CharacterFlags::PohLeader.bits()) != 0;
 
-            gs.do_character_log(
+            do_character_log(
+                characters,
+                outbox,
                 cn,
                 font,
                 &format!(
@@ -1775,7 +2040,7 @@ impl God {
         }
 
         for n in 1..core::constants::MAXCHARS {
-            let c = &gs.characters[n];
+            let c = &characters[n];
             let n_flags = c.flags;
             if (n_flags & CharacterFlags::Player.bits()) != 0 {
                 continue;
@@ -1791,7 +2056,9 @@ impl God {
             let is_poh = (n_flags & CharacterFlags::Poh.bits()) != 0;
             let is_poh_leader = (n_flags & CharacterFlags::PohLeader.bits()) != 0;
 
-            gs.do_character_log(
+            do_character_log(
+                characters,
+                outbox,
                 cn,
                 core::types::FontColor::Blue,
                 &format!(
@@ -1806,12 +2073,16 @@ impl God {
             );
         }
 
-        gs.do_character_log(
+        do_character_log(
+            characters,
+            outbox,
             cn,
             core::types::FontColor::Blue,
             "-----------------------------------------------\n",
         );
-        gs.do_character_log(
+        do_character_log(
+            characters,
+            outbox,
             cn,
             core::types::FontColor::Yellow,
             &format!(
@@ -1825,13 +2096,19 @@ impl God {
     /// Show implemented admin commands or privileges.
     ///
     /// # Arguments
+    /// * `characters` - Character table.
+    /// * `outbox` - Queue for outgoing player chat and sounds.
     /// * `cn` - Requesting character
-    pub fn implist(gs: &mut GameState, cn: usize) {
+    pub fn implist(
+        characters: &[core::types::Character],
+        outbox: &mut crate::outbox::Outbox,
+        cn: usize,
+    ) {
         if !Character::is_sane_character(cn) {
             return;
         }
 
-        let cn_flags = gs.characters[cn].flags;
+        let cn_flags = characters[cn].flags;
         let cn_is_god = (cn_flags & CharacterFlags::God.bits()) != 0;
         let cn_is_god_imp_or_usurp = (cn_flags
             & (CharacterFlags::God.bits()
@@ -1840,14 +2117,16 @@ impl God {
             != 0;
 
         let mut imps = 0;
-        gs.do_character_log(
+        do_character_log(
+            characters,
+            outbox,
             cn,
             core::types::FontColor::Blue,
             "-----------------------------------------------\n",
         );
 
         for n in 1..core::constants::MAXCHARS {
-            let c = &gs.characters[n];
+            let c = &characters[n];
             if c.used == core::constants::USE_EMPTY {
                 continue;
             }
@@ -1883,7 +2162,9 @@ impl God {
             let is_poh = (n_flags & CharacterFlags::Poh.bits()) != 0;
             let is_poh_leader = (n_flags & CharacterFlags::PohLeader.bits()) != 0;
 
-            gs.do_character_log(
+            do_character_log(
+                characters,
+                outbox,
                 cn,
                 core::types::FontColor::Yellow,
                 &format!(
@@ -1899,12 +2180,16 @@ impl God {
             );
         }
 
-        gs.do_character_log(
+        do_character_log(
+            characters,
+            outbox,
             cn,
             core::types::FontColor::Blue,
             "-----------------------------------------------\n",
         );
-        gs.do_character_log(
+        do_character_log(
+            characters,
+            outbox,
             cn,
             core::types::FontColor::Yellow,
             &format!("{:3} imp{}.\n", imps, if imps > 1 { "s" } else { "" }),
@@ -1914,13 +2199,19 @@ impl God {
     /// Show a compact user 'who' listing to `cn` (counts/brief data).
     ///
     /// # Arguments
+    /// * `characters` - Character table.
+    /// * `outbox` - Queue for outgoing player chat and sounds.
     /// * `cn` - Requesting character
-    pub fn user_who(gs: &mut GameState, cn: usize) {
+    pub fn user_who(
+        characters: &[core::types::Character],
+        outbox: &mut crate::outbox::Outbox,
+        cn: usize,
+    ) {
         if !Character::is_sane_character(cn) {
             return;
         }
 
-        let cn_flags = gs.characters[cn].flags;
+        let cn_flags = characters[cn].flags;
         let cn_is_god = (cn_flags & CharacterFlags::God.bits()) != 0;
         let cn_is_god_imp_or_usurp = (cn_flags
             & (CharacterFlags::God.bits()
@@ -1929,14 +2220,16 @@ impl God {
             != 0;
 
         let mut players = 0;
-        gs.do_character_log(
+        do_character_log(
+            characters,
+            outbox,
             cn,
             core::types::FontColor::Yellow,
             "-----------------------------------------------\n",
         );
 
         for n in 1..core::constants::MAXCHARS {
-            let c = &gs.characters[n];
+            let c = &characters[n];
             let n_flags = c.flags;
             if (n_flags & CharacterFlags::Player.bits()) == 0 {
                 continue;
@@ -1977,7 +2270,9 @@ impl God {
             let is_poh = (n_flags & CharacterFlags::Poh.bits()) != 0;
             let is_poh_leader = (n_flags & CharacterFlags::PohLeader.bits()) != 0;
 
-            gs.do_character_log(
+            do_character_log(
+                characters,
+                outbox,
                 cn,
                 font,
                 &format!(
@@ -1992,16 +2287,18 @@ impl God {
             );
         }
 
-        let gc = gs.characters[cn].data[core::constants::CHD_COMPANION] as usize;
-        if Character::is_sane_character(gc) && gs.characters[gc].is_living_character(gc) {
-            let gc_name = gs.characters[gc].get_name().to_owned();
-            let points_str = helpers::format_number(gs.characters[gc].points_tot);
+        let gc = characters[cn].data[core::constants::CHD_COMPANION] as usize;
+        if Character::is_sane_character(gc) && characters[gc].is_living_character(gc) {
+            let gc_name = characters[gc].get_name().to_owned();
+            let points_str = helpers::format_number(characters[gc].points_tot);
             let area_str = area::get_area_m(
-                i32::from(gs.characters[gc].x),
-                i32::from(gs.characters[gc].y),
+                i32::from(characters[gc].x),
+                i32::from(characters[gc].y),
                 false,
             );
-            gs.do_character_log(
+            do_character_log(
+                characters,
+                outbox,
                 cn,
                 core::types::FontColor::Blue,
                 &format!(
@@ -2011,12 +2308,16 @@ impl God {
             );
         }
 
-        gs.do_character_log(
+        do_character_log(
+            characters,
+            outbox,
             cn,
             core::types::FontColor::Yellow,
             "-----------------------------------------------\n",
         );
-        gs.do_character_log(
+        do_character_log(
+            characters,
+            outbox,
             cn,
             core::types::FontColor::Yellow,
             &format!(
@@ -2030,21 +2331,35 @@ impl God {
     /// Display a simple top-players leaderboard to `cn`.
     ///
     /// # Arguments
+    /// * `characters` - Character table.
+    /// * `outbox` - Queue for outgoing player chat and sounds.
     /// * `cn` - Requesting character
-    pub fn top(gs: &mut GameState, cn: usize) {
+    pub fn top(
+        characters: &[core::types::Character],
+        outbox: &mut crate::outbox::Outbox,
+        cn: usize,
+    ) {
         if !Character::is_sane_character(cn) {
             return;
         }
 
         // Simple top players list - would need proper ranking system
-        gs.do_character_log(cn, core::types::FontColor::Green, "Top players by points:");
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            core::types::FontColor::Green,
+            "Top players by points:",
+        );
         // This is simplified - original had more complex ranking
         for i in 1..core::constants::MAXCHARS {
-            let c = &gs.characters[i];
+            let c = &characters[i];
             if c.is_living_character(i) && c.is_player() && c.points > 100000 {
                 let points_to_print = c.points;
                 let name = c.get_name().to_owned();
-                gs.do_character_log(
+                do_character_log(
+                    characters,
+                    outbox,
                     cn,
                     core::types::FontColor::Green,
                     &format!("  {}: Points={}\n", name, points_to_print),
@@ -2067,13 +2382,21 @@ impl God {
 
         // Match original behavior: require a sane, take-able template.
         if x == 0 {
-            gs.do_character_log(cn, core::types::FontColor::Red, "No such item.\n");
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
+                cn,
+                core::types::FontColor::Red,
+                "No such item.\n",
+            );
             return;
         }
 
         let template_id = x as usize;
         if !core::types::Item::is_sane_item_template(template_id) {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Red,
                 &format!("Bad item number: {}.\n", x),
@@ -2086,7 +2409,9 @@ impl God {
             != 0;
 
         if !is_takeable {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Red,
                 &format!("Item template {} is not take-able.\n", x),
@@ -2094,23 +2419,38 @@ impl God {
             return;
         }
 
-        let item_id = Self::create_item(gs, template_id);
+        let item_id = Self::create_item(
+            &mut gs.items,
+            &gs.item_templates,
+            &mut gs.characters,
+            template_id,
+        );
 
         if let Some(item_id) = item_id {
             if !Self::give_character_item(gs, cn, item_id) {
-                gs.do_character_log(cn, core::types::FontColor::Red, "Your inventory is full!\n");
+                do_character_log(
+                    &gs.characters,
+                    &mut gs.outbox,
+                    cn,
+                    core::types::FontColor::Red,
+                    "Your inventory is full!\n",
+                );
                 return;
             }
 
             let item_name = gs.items[item_id].get_name().to_owned();
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Green,
                 &format!("Created one {}.\n", item_name),
             );
             chlog!(cn, "IMP: created one {}.", item_name);
         } else {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Red,
                 &format!("god_create_item() failed for {}.\n", x),
@@ -2135,7 +2475,9 @@ impl God {
         let armor_type = ArmorType::from_abbrev(armor).unwrap_or(ArmorType::Cloth);
 
         if armor_type == ArmorType::Cloth || armor_type == ArmorType::Leather {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Red,
                 "Invalid armor type specified.\n",
@@ -2155,7 +2497,9 @@ impl God {
             ArmorType::Emerald => (981usize, 982usize),
             ArmorType::Cloth | ArmorType::Leather => {
                 // Already filtered above, but keep an explicit guard.
-                gs.do_character_log(
+                do_character_log(
+                    &gs.characters,
+                    &mut gs.outbox,
                     cn,
                     core::types::FontColor::Red,
                     "Invalid armor type specified.\n",
@@ -2166,7 +2510,12 @@ impl God {
 
         let mut created: [usize; 2] = [0, 0];
         for (idx, temp) in [helmet_temp, armor_temp].iter().copied().enumerate() {
-            let item_id = match Self::create_item(gs, temp) {
+            let item_id = match Self::create_item(
+                &mut gs.items,
+                &gs.item_templates,
+                &mut gs.characters,
+                temp,
+            ) {
                 Some(item_id) => item_id,
                 None => {
                     // Clean up any items already created.
@@ -2175,7 +2524,9 @@ impl God {
                             gs.items[id].used = core::constants::USE_EMPTY;
                         }
                     }
-                    gs.do_character_log(
+                    do_character_log(
+                        &gs.characters,
+                        &mut gs.outbox,
                         cn,
                         core::types::FontColor::Red,
                         &format!("god_create_item() failed for {}.\n", temp),
@@ -2267,22 +2618,36 @@ impl God {
         // Deliver both items (and roll back cleanly if we can't give the full pair).
         if !Self::give_character_item(gs, cn, created[0]) {
             gs.items[created[0]].used = core::constants::USE_EMPTY;
-            gs.do_character_log(cn, core::types::FontColor::Red, "Your inventory is full!\n");
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
+                cn,
+                core::types::FontColor::Red,
+                "Your inventory is full!\n",
+            );
             return;
         }
         if !Self::give_character_item(gs, cn, created[1]) {
             // Remove the first item again to keep behavior consistent (we create a pair).
-            let _ = Self::remove_item(gs, cn, created[0]);
+            let _ = Self::remove_item(&mut gs.items, &mut gs.characters, cn, created[0]);
             gs.items[created[0]].used = core::constants::USE_EMPTY;
             gs.items[created[1]].used = core::constants::USE_EMPTY;
-            gs.do_character_log(cn, core::types::FontColor::Red, "Your inventory is full!\n");
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
+                cn,
+                core::types::FontColor::Red,
+                "Your inventory is full!\n",
+            );
             return;
         }
 
         let helmet_name = gs.items[created[0]].get_name().to_owned();
         let armor_name = gs.items[created[1]].get_name().to_owned();
 
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Green,
             &format!("Created special items: {}, {}.\n", helmet_name, armor_name),
@@ -2304,19 +2669,24 @@ impl God {
     ///
     /// # Arguments
     ///
-    /// * `gs` - Active game state.
+    /// * `characters` - Character table.
     /// * `start_after` - Slot after which to begin searching.
     /// * `spec1`, `spec2` - Substrings that must both match (empty = any).
     ///
     /// # Returns
     ///
     /// * Matching character id, or `0` when no further match exists.
-    fn find_next_char(gs: &GameState, start_after: usize, spec1: &str, spec2: &str) -> i32 {
+    fn find_next_char(
+        characters: &[core::types::Character],
+        start_after: usize,
+        spec1: &str,
+        spec2: &str,
+    ) -> i32 {
         let spec1_lower = spec1.to_lowercase();
         let spec2_lower = spec2.to_lowercase();
 
         for i in (start_after + 1)..core::constants::MAXCHARS {
-            let c = &gs.characters[i];
+            let c = &characters[i];
             if !c.is_living_character(i) {
                 continue;
             }
@@ -2351,23 +2721,24 @@ impl God {
     /// mortals, while greater-invisible gods stay hidden from lesser gods.
     ///
     /// # Arguments
+    /// * `characters` - Character table.
     /// * `looker` - Character performing the check
     /// * `target` - Target character
     ///
     /// # Returns
     ///
     /// * `true` if `looker` must not be able to find `target`.
-    fn invis(gs: &GameState, looker: usize, target: usize) -> bool {
+    fn invis(characters: &[core::types::Character], looker: usize, target: usize) -> bool {
         if !Character::is_sane_character(looker) || !Character::is_sane_character(target) {
             return true;
         }
 
-        let target_char = &gs.characters[target];
+        let target_char = &characters[target];
         if target_char.flags & CharacterFlags::Invisible.bits() == 0 {
             return false;
         }
 
-        helpers::invis_level(&gs.characters[looker]) < helpers::invis_level(target_char)
+        helpers::invis_level(&characters[looker]) < helpers::invis_level(target_char)
     }
 
     /// Summon another character to the caller's location.
@@ -2383,7 +2754,13 @@ impl God {
         }
 
         if spec1.is_empty() {
-            gs.do_character_log(cn, core::types::FontColor::Red, "summon whom?\n");
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
+                cn,
+                core::types::FontColor::Red,
+                "summon whom?\n",
+            );
             return;
         }
 
@@ -2392,13 +2769,25 @@ impl God {
 
         if spec2.is_empty() {
             // single-arg: a character number, or a (partial) character name.
-            let Some(found) = gs.resolve_char_target(cn, spec1, CharTargetKind::Any) else {
+            let Some(found) = resolve_char_target(
+                &gs.characters,
+                &mut gs.outbox,
+                cn,
+                spec1,
+                CharTargetKind::Any,
+            ) else {
                 return;
             };
             co = found;
 
-            if Self::invis(gs, cn, co) {
-                gs.do_character_log(cn, core::types::FontColor::Red, "No such character.\n");
+            if Self::invis(&gs.characters, cn, co) {
+                do_character_log(
+                    &gs.characters,
+                    &mut gs.outbox,
+                    cn,
+                    core::types::FontColor::Red,
+                    "No such character.\n",
+                );
                 return;
             }
 
@@ -2410,7 +2799,9 @@ impl God {
             };
 
             if let Some(owner) = corpse_owner {
-                gs.do_character_log(
+                do_character_log(
+                    &gs.characters,
+                    &mut gs.outbox,
                     cn,
                     core::types::FontColor::Red,
                     &format!("Character recently deceased; try {}.\n", owner),
@@ -2419,7 +2810,9 @@ impl God {
             }
 
             if co == cn {
-                gs.do_character_log(
+                do_character_log(
+                    &gs.characters,
+                    &mut gs.outbox,
                     cn,
                     core::types::FontColor::Red,
                     "You can't summon yourself!\n",
@@ -2439,7 +2832,9 @@ impl God {
                 && let Ok(rank) = spec2.parse::<usize>()
                 && rank >= ranks::TOTAL_RANKS
             {
-                gs.do_character_log(
+                do_character_log(
+                    &gs.characters,
+                    &mut gs.outbox,
                     cn,
                     core::types::FontColor::Red,
                     &format!("No such rank: {}\n", spec2),
@@ -2451,7 +2846,7 @@ impl God {
             let mut cursor = 0usize;
 
             while count < which {
-                let found = Self::find_next_char(gs, cursor, spec1, spec2) as usize;
+                let found = Self::find_next_char(&gs.characters, cursor, spec1, spec2) as usize;
                 if found == 0 {
                     break;
                 }
@@ -2476,7 +2871,7 @@ impl God {
                 }
 
                 // invisibility check: ignore whom we can't see
-                if Self::invis(gs, cn, found) {
+                if Self::invis(&gs.characters, cn, found) {
                     continue;
                 }
 
@@ -2488,7 +2883,9 @@ impl God {
 
             if co == 0 {
                 // Not found — produce message similar to original C++ but simpler here
-                gs.do_character_log(
+                do_character_log(
+                    &gs.characters,
+                    &mut gs.outbox,
                     cn,
                     core::types::FontColor::Red,
                     &format!("Couldn't find a {} {}.\n", spec1, spec2),
@@ -2538,21 +2935,25 @@ impl God {
         };
 
         if !Self::transfer_char(gs, co, x, y) {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Red,
                 "god_transfer_char() failed.\n",
             );
 
             // show effects at original and current position
-            EffectManager::fx_add_effect(gs, 12, 0, xo, yo, 0);
-            EffectManager::fx_add_effect(gs, 12, 0, xo, yo, 0);
+            EffectManager::fx_add_effect(&mut gs.effects, 12, 0, xo, yo, 0);
+            EffectManager::fx_add_effect(&mut gs.effects, 12, 0, xo, yo, 0);
 
             return;
         }
 
         let character_name = gs.characters[co].get_name().to_owned();
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Green,
             &format!("{} was summoned.\n", character_name),
@@ -2582,19 +2983,29 @@ impl God {
 
         // Parse character number or find by name
         if spec1.is_empty() {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Red,
                 "create mirror-enemy of whom?\n",
             );
             return;
         }
-        let Some(co) = gs.resolve_char_target(cn, spec1, CharTargetKind::Player) else {
+        let Some(co) = resolve_char_target(
+            &gs.characters,
+            &mut gs.outbox,
+            cn,
+            spec1,
+            CharTargetKind::Player,
+        ) else {
             return;
         };
 
         if gs.characters[co].flags & CharacterFlags::Body.bits() != 0 {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Red,
                 "Character recently deceased.\n",
@@ -2604,7 +3015,9 @@ impl God {
 
         if !gs.characters[co].is_player() {
             let target_name = gs.characters[co].get_name().to_owned();
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Red,
                 &format!(
@@ -2616,7 +3029,9 @@ impl God {
         }
 
         if co == cn {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Yellow,
                 "You want an enemy? Here it is...!\n",
@@ -2624,10 +3039,19 @@ impl God {
         }
 
         // Create mirror character with template 968
-        let cc = match Self::create_char(gs, 968, false) {
+        let cc = match Self::create_char(
+            &mut gs.items,
+            &gs.item_templates,
+            &mut gs.characters,
+            &gs.character_templates,
+            968,
+            false,
+        ) {
             Some(cc) => cc as usize,
             None => {
-                gs.do_character_log(
+                do_character_log(
+                    &gs.characters,
+                    &mut gs.outbox,
                     cn,
                     core::types::FontColor::Red,
                     "god_create_char() failed.\n",
@@ -2706,10 +3130,12 @@ impl God {
             Self::drop_char_fuzzy(gs, cc, caster_x as usize, caster_y as usize);
 
             // Add target as enemy
-            driver::npc_add_enemy(gs, cc, co, true);
+            driver::npc_add_enemy(&mut gs.characters, &gs.globals, cc, co, true);
 
             let target_name = c_string_to_str(&target_name_bytes);
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Green,
                 &format!("Mirror of {} active (bonus: {})\n", target_name, bonus),
@@ -2735,19 +3161,33 @@ impl God {
 
         // Check for arguments
         if spec1.is_empty() {
-            gs.do_character_log(cn, core::types::FontColor::Red, "enthrall whom?\n");
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
+                cn,
+                core::types::FontColor::Red,
+                "enthrall whom?\n",
+            );
             return 0;
         }
 
         let co = if spec2.is_empty() {
             // Only one argument - a character number or (partial) NPC name
-            let Some(co) = gs.resolve_char_target(cn, spec1, CharTargetKind::Npc) else {
+            let Some(co) = resolve_char_target(
+                &gs.characters,
+                &mut gs.outbox,
+                cn,
+                spec1,
+                CharTargetKind::Npc,
+            ) else {
                 return 0;
             };
 
             if gs.characters[co].flags & CharacterFlags::Body.bits() != 0 {
                 let corpse_owner = gs.characters[co].data[core::constants::CHD_COMPANION];
-                gs.do_character_log(
+                do_character_log(
+                    &gs.characters,
+                    &mut gs.outbox,
                     cn,
                     core::types::FontColor::Red,
                     &format!("Character recently deceased; try {}.\n", corpse_owner),
@@ -2756,7 +3196,9 @@ impl God {
             }
 
             if co == cn {
-                gs.do_character_log(
+                do_character_log(
+                    &gs.characters,
+                    &mut gs.outbox,
                     cn,
                     core::types::FontColor::Red,
                     "You can't enthrall yourself!\n",
@@ -2769,7 +3211,7 @@ impl God {
             // At least 2 arguments - find character by name/rank
             let mut co = 0usize;
             loop {
-                co = Self::find_next_char(gs, co, spec1, spec2) as usize;
+                co = Self::find_next_char(&gs.characters, co, spec1, spec2) as usize;
                 if co == 0 {
                     break;
                 }
@@ -2784,7 +3226,9 @@ impl God {
             }
 
             if co == 0 {
-                gs.do_character_log(
+                do_character_log(
+                    &gs.characters,
+                    &mut gs.outbox,
                     cn,
                     core::types::FontColor::Red,
                     &format!("Couldn't find a {} {}.\n", spec1, spec2),
@@ -2798,7 +3242,9 @@ impl God {
         let validation_failed = {
             if gs.characters[co].is_player() {
                 let target_name = gs.characters[co].get_name().to_owned();
-                gs.do_character_log(
+                do_character_log(
+                    &gs.characters,
+                    &mut gs.outbox,
                     cn,
                     core::types::FontColor::Red,
                     &format!(
@@ -2810,7 +3256,9 @@ impl God {
             } else if gs.characters[co].data[42] > 65536 {
                 // Check if already a companion/thrall (data[42] is group, companions have group 65536+cn)
                 let target_name = gs.characters[co].get_name().to_owned();
-                gs.do_character_log(
+                do_character_log(
+                    &gs.characters,
+                    &mut gs.outbox,
                     cn,
                     core::types::FontColor::Red,
                     &format!(
@@ -2864,10 +3312,19 @@ impl God {
         // Get target template and create thrall
         let target_template = gs.characters[co].temp;
 
-        let ct = match Self::create_char(gs, target_template as usize, true) {
+        let ct = match Self::create_char(
+            &mut gs.items,
+            &gs.item_templates,
+            &mut gs.characters,
+            &gs.character_templates,
+            target_template as usize,
+            true,
+        ) {
             Some(ct) => ct as usize,
             None => {
-                gs.do_character_log(
+                do_character_log(
+                    &gs.characters,
+                    &mut gs.outbox,
                     cn,
                     core::types::FontColor::Red,
                     "god_create_char() failed.\n",
@@ -2941,19 +3398,23 @@ impl God {
 
         // Drop thrall at calculated position
         if !Self::drop_char_fuzzy(gs, ct, x, y) {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Red,
                 "god_drop_char_fuzzy() called from god_thrall() failed.\n",
             );
-            Self::destroy_items(gs, ct);
+            Self::destroy_items(&mut gs.items, &mut gs.characters, ct);
             gs.characters[ct].used = core::constants::USE_EMPTY;
             return 0;
         }
 
         let target_name_bytes = gs.characters[ct].name;
         let target_name = c_string_to_str(&target_name_bytes);
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Green,
             &format!("{} was enthralled.\n", target_name),
@@ -2973,7 +3434,9 @@ impl God {
         }
 
         if gs.characters[cn].is_usurp_or_thrall() {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Red,
                 "NPCs cannot use the tavern.\n",
@@ -3023,7 +3486,13 @@ impl God {
             (arg1, arg2)
         };
 
-        let Some(co) = gs.resolve_char_target(cn, target_arg, CharTargetKind::Any) else {
+        let Some(co) = resolve_char_target(
+            &gs.characters,
+            &mut gs.outbox,
+            cn,
+            target_arg,
+            CharTargetKind::Any,
+        ) else {
             return;
         };
         let name = gs.characters[co].get_name().to_owned();
@@ -3031,7 +3500,9 @@ impl God {
         let value = match value_arg.parse::<i32>() {
             Ok(v) => v,
             Err(_) => {
-                gs.do_character_log(
+                do_character_log(
+                    &gs.characters,
+                    &mut gs.outbox,
                     cn,
                     core::types::FontColor::Red,
                     &format!("Invalid raise value: {}\n", value_arg),
@@ -3041,7 +3512,9 @@ impl God {
         };
 
         if !Character::is_sane_character(co) {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Red,
                 &format!("Invalid character number: {}\n", co),
@@ -3050,7 +3523,9 @@ impl God {
         }
 
         if value < 0 {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Red,
                 &format!("Invalid raise value - must be positive: {}\n", value),
@@ -3066,7 +3541,9 @@ impl God {
         chlog!(cn, "Raised character {} experience by {}\n", name, value);
 
         gs.do_check_new_level(co);
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             co,
             core::types::FontColor::Green,
             format!(
@@ -3080,10 +3557,18 @@ impl God {
     /// Admin command used to adjust character experience downward.
     ///
     /// # Arguments
+    /// * `characters` - Character table.
+    /// * `outbox` - Queue for outgoing player chat and sounds.
     /// * `cn` - Requesting character
     /// * `arg1` - Target character or can be the amount of arg2 isn't provided.
     /// * `arg2` - Decrease amount
-    pub fn lower_char(gs: &mut GameState, cn: usize, arg1: &str, arg2: &str) {
+    pub fn lower_char(
+        characters: &mut [core::types::Character],
+        outbox: &mut crate::outbox::Outbox,
+        cn: usize,
+        arg1: &str,
+        arg2: &str,
+    ) {
         log::debug!(
             "god_lower_char() called with arg1='{}', arg2='{}'",
             arg1,
@@ -3110,15 +3595,18 @@ impl God {
             (arg1, arg2)
         };
 
-        let Some(co) = gs.resolve_char_target(cn, target_arg, CharTargetKind::Any) else {
+        let Some(co) = resolve_char_target(characters, outbox, cn, target_arg, CharTargetKind::Any)
+        else {
             return;
         };
-        let name = gs.characters[co].get_name().to_owned();
+        let name = characters[co].get_name().to_owned();
 
         let value = match value_arg.parse::<i32>() {
             Ok(v) => v,
             Err(_) => {
-                gs.do_character_log(
+                do_character_log(
+                    characters,
+                    outbox,
                     cn,
                     core::types::FontColor::Red,
                     &format!("Invalid lower value: {}\n", value_arg),
@@ -3128,7 +3616,9 @@ impl God {
         };
 
         if !Character::is_sane_character(co) {
-            gs.do_character_log(
+            do_character_log(
+                characters,
+                outbox,
                 cn,
                 core::types::FontColor::Red,
                 &format!("Invalid character number: {}\n", co),
@@ -3137,7 +3627,9 @@ impl God {
         }
 
         if value < 0 {
-            gs.do_character_log(
+            do_character_log(
+                characters,
+                outbox,
                 cn,
                 core::types::FontColor::Red,
                 &format!("Invalid lower value - must be positive: {}\n", value),
@@ -3145,12 +3637,14 @@ impl God {
             return;
         }
 
-        gs.characters[co].points -= value;
-        gs.characters[co].points_tot -= value;
+        characters[co].points -= value;
+        characters[co].points_tot -= value;
 
         chlog!(cn, "Lowered character {} experience by {}\n", name, value);
 
-        gs.do_character_log(
+        do_character_log(
+            characters,
+            outbox,
             co,
             core::types::FontColor::Red,
             format!(
@@ -3166,11 +3660,20 @@ impl God {
     /// `value` is the gold amount; `silver` can add extra silver pieces.
     ///
     /// # Arguments
+    /// * `characters` - Character table.
+    /// * `outbox` - Queue for outgoing player chat and sounds.
     /// * `cn` - Requesting character
     /// * `arg` - Recipient character or empty (if self)
     /// * `value` - Gold amount
     /// * `silver` - Silver amount
-    pub fn gold_char(gs: &mut GameState, cn: usize, arg: &str, gold: u32, silver: u32) {
+    pub fn gold_char(
+        characters: &mut [core::types::Character],
+        outbox: &mut crate::outbox::Outbox,
+        cn: usize,
+        arg: &str,
+        gold: u32,
+        silver: u32,
+    ) {
         log::debug!(
             "gold_char() called with arg='{}', gold='{}', silver='{}'",
             arg,
@@ -3197,15 +3700,18 @@ impl God {
             arg
         };
 
-        let Some(co) = gs.resolve_char_target(cn, target_arg, CharTargetKind::Any) else {
+        let Some(co) = resolve_char_target(characters, outbox, cn, target_arg, CharTargetKind::Any)
+        else {
             return;
         };
-        let name = gs.characters[co].get_name().to_owned();
+        let name = characters[co].get_name().to_owned();
 
-        let target = &mut gs.characters[co];
+        let target = &mut characters[co];
         target.gold = (target.gold + total_silver as i32).max(0);
         target.set_do_update_flags();
-        gs.do_character_log(
+        do_character_log(
+            characters,
+            outbox,
             cn,
             core::types::FontColor::Green,
             &format!("Gave {} silver to character {}\n", total_silver, name),
@@ -3223,13 +3729,21 @@ impl God {
     /// * `erase_player` - If non-zero, allow player erasure
     pub fn erase(gs: &mut GameState, cn: usize, co: usize, erase_player: i32) {
         if co == 0 {
-            gs.do_character_log(cn, core::types::FontColor::Red, "No such character.\n");
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
+                cn,
+                core::types::FontColor::Red,
+                "No such character.\n",
+            );
             return;
         }
 
         // Check if character is sane
         if !Character::is_sane_character(co) {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Red,
                 &format!("Bad character number: {}\n", co),
@@ -3245,7 +3759,9 @@ impl God {
         let character_name = gs.characters[co].name;
 
         if !is_used {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Red,
                 &format!("Character {} is unused anyway.\n", co),
@@ -3256,7 +3772,9 @@ impl God {
         // Check if player/QM but erase_player is false
         if is_player_or_usurp && erase_player == 0 {
             let name_str = c_string_to_str(&character_name);
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Red,
                 &format!(
@@ -3270,7 +3788,9 @@ impl God {
         // Check if erase_player is true but character is not player/usurp
         if erase_player != 0 && !is_player_or_usurp {
             let name_str = c_string_to_str(&character_name);
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Red,
                 &format!("{} is not a player; use #ERASE for NPCs.\n", name_str),
@@ -3290,7 +3810,9 @@ impl God {
 
             chlog!(cn, "IMP: Erased player {} ({}).", co, name_str);
 
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Yellow,
                 &format!("Player {} ({}) is no more.\n", co, name_str),
@@ -3302,7 +3824,9 @@ impl God {
             // Call do_char_killed(0, co)
             gs.do_character_killed(co, 0, false);
 
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Yellow,
                 &format!("NPC {} ({}) is no more.\n", co, name_str),
@@ -3321,13 +3845,21 @@ impl God {
     pub fn kick(gs: &mut GameState, cn: usize, co: usize) {
         // Check co == 0
         if co == 0 {
-            gs.do_character_log(cn, core::types::FontColor::Red, "No such character.\n");
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
+                cn,
+                core::types::FontColor::Red,
+                "No such character.\n",
+            );
             return;
         }
 
         // Check if character is sane and used
         if !Character::is_sane_character(co) {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Red,
                 &format!("Bad character number: {}\n", co),
@@ -3339,7 +3871,9 @@ impl God {
         let character_name = gs.characters[co].name;
 
         if !is_used {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Red,
                 &format!("Character {} is unused anyway.\n", co),
@@ -3352,7 +3886,9 @@ impl God {
 
         player::connection::plr_logout(gs, co, player_id, LogoutReason::IdleTooLong);
 
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Yellow,
             &format!("Kicked {}.\n", name_str),
@@ -3379,7 +3915,9 @@ impl God {
         }
 
         if !(0..core::skills::MAX_SKILLS as i32).contains(&n) {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Red,
                 &format!("Invalid skill number: {}\n", n),
@@ -3396,7 +3934,9 @@ impl God {
         target.skill[n as usize][0] = val as u16;
         target.skill[n as usize][1] = val as u16;
         target.set_do_update_flags();
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Green,
             &format!(
@@ -3412,9 +3952,24 @@ impl God {
     /// which temple to use.
     ///
     /// # Arguments
+    /// * `map` - World map tiles.
+    /// * `items` - Item table.
+    /// * `characters` - Character table.
+    /// * `globals` - Global server state.
+    /// * `see_map` - Per-character visibility caches.
+    /// * `vis` - Global visibility scratch state.
     /// * `item_id` - Item instance index
     /// * `place` - Donation site selector
-    pub fn donate_item(gs: &mut GameState, item_id: usize, place: i32) {
+    pub fn donate_item(
+        map: &mut [core::types::Map],
+        items: &mut [core::types::Item],
+        characters: &[core::types::Character],
+        globals: &core::types::Global,
+        see_map: &mut [core::types::SeeMap],
+        vis: &mut crate::state::visibility::VisScratch,
+        item_id: usize,
+        place: i32,
+    ) {
         // Donation locations:
         // Temple of Skua: (497, 512)
         // Temple of the Purple One: (560, 542)
@@ -3437,13 +3992,13 @@ impl God {
         let y = DON_Y[(place - 1) as usize];
 
         // Try to drop the item at the donation location
-        if !Self::drop_item_fuzzy(gs, item_id, x, y) {
+        if !Self::drop_item_fuzzy(map, items, characters, globals, see_map, vis, item_id, x, y) {
             // If drop fails, destroy the item. Clear carried field to prevent
             // stale references (though drop_item_fuzzy should have already done this).
-            gs.items[item_id].carried = 0;
-            gs.items[item_id].x = 0;
-            gs.items[item_id].y = 0;
-            gs.items[item_id].used = core::constants::USE_EMPTY;
+            items[item_id].carried = 0;
+            items[item_id].x = 0;
+            items[item_id].y = 0;
+            items[item_id].used = core::constants::USE_EMPTY;
         }
     }
 
@@ -3455,11 +4010,20 @@ impl God {
     ///
     /// # Arguments
     ///
-    /// * `gs` - Active game state used by this function.
+    /// * `characters` - Character table.
+    /// * `effects` - Effect table.
+    /// * `outbox` - Queue for outgoing player chat and sounds.
     /// * `cn` - Character index used by this function.
     /// * `arg1` - Value passed to `set_flag`.
     /// * `flag` - Value passed to `set_flag`.
-    pub fn set_flag(gs: &mut GameState, cn: usize, arg1: &str, flag: u64) {
+    pub fn set_flag(
+        characters: &mut [core::types::Character],
+        effects: &mut [core::types::Effect],
+        outbox: &mut crate::outbox::Outbox,
+        cn: usize,
+        arg1: &str,
+        flag: u64,
+    ) {
         log::debug!(
             "god_set_flag() called with arg1='{}', flag={:x}",
             arg1,
@@ -3477,12 +4041,14 @@ impl God {
             arg1.to_owned()
         };
 
-        if let Some(co) = gs.resolve_char_target(cn, &query, CharTargetKind::Any) {
-            let name = gs.characters[co].get_name().to_owned();
+        if let Some(co) = resolve_char_target(characters, outbox, cn, &query, CharTargetKind::Any) {
+            let name = characters[co].get_name().to_owned();
             // Toggle the flag
-            if gs.characters[co].flags & flag != 0 {
-                gs.characters[co].flags &= !flag;
-                gs.do_character_log(
+            if characters[co].flags & flag != 0 {
+                characters[co].flags &= !flag;
+                do_character_log(
+                    characters,
+                    outbox,
                     cn,
                     core::types::FontColor::Green,
                     &format!(
@@ -3493,8 +4059,10 @@ impl God {
                     ),
                 );
             } else {
-                gs.characters[co].flags |= flag;
-                gs.do_character_log(
+                characters[co].flags |= flag;
+                do_character_log(
+                    characters,
+                    outbox,
                     cn,
                     core::types::FontColor::Green,
                     &format!(
@@ -3506,12 +4074,12 @@ impl God {
                 );
             }
 
-            gs.characters[co].set_do_update_flags();
+            characters[co].set_do_update_flags();
 
             if flag == CharacterFlags::Invisible.bits() {
-                let x = i32::from(gs.characters[co].x);
-                let y = i32::from(gs.characters[co].y);
-                EffectManager::fx_add_effect(gs, 12, 0, x, y, 0);
+                let x = i32::from(characters[co].x);
+                let y = i32::from(characters[co].y);
+                EffectManager::fx_add_effect(effects, 12, 0, x, y, 0);
             }
         }
     }
@@ -3522,10 +4090,16 @@ impl God {
     ///
     /// # Arguments
     ///
-    /// * `gs` - Active game state used by this function.
+    /// * `characters` - Character table.
+    /// * `outbox` - Queue for outgoing player chat and sounds.
     /// * `cn` - Character index used by this function.
     /// * `co` - Target or counterpart character index used by this function.
-    pub fn set_purple(gs: &mut GameState, cn: usize, co: usize) {
+    pub fn set_purple(
+        characters: &mut [core::types::Character],
+        outbox: &mut crate::outbox::Outbox,
+        cn: usize,
+        co: usize,
+    ) {
         if !Character::is_sane_character(cn) || !Character::is_sane_character(co) {
             return;
         }
@@ -3533,25 +4107,29 @@ impl God {
         // Toggle purple (PK) status
         // Assuming there's a PK flag in constants
         let pk_flag = 0x1000000u64; // Example PK flag
-        let target_name = gs.characters[co].get_name().to_owned();
+        let target_name = characters[co].get_name().to_owned();
 
-        if gs.characters[co].flags & pk_flag != 0 {
-            gs.characters[co].flags &= !pk_flag;
-            gs.do_character_log(
+        if characters[co].flags & pk_flag != 0 {
+            characters[co].flags &= !pk_flag;
+            do_character_log(
+                characters,
+                outbox,
                 cn,
                 core::types::FontColor::Green,
                 &format!("Removed PK status from character {}\n", target_name),
             );
         } else {
-            gs.characters[co].flags |= pk_flag;
-            gs.do_character_log(
+            characters[co].flags |= pk_flag;
+            do_character_log(
+                characters,
+                outbox,
                 cn,
                 core::types::FontColor::Green,
                 &format!("Added PK status to character {}\n", target_name),
             );
         }
 
-        gs.characters[co].set_do_update_flags();
+        characters[co].set_do_update_flags();
     }
 
     /// Change the race/template of character `co` to `temp`.
@@ -3577,7 +4155,9 @@ impl God {
         }
 
         if temp < 0 || temp >= core::constants::MAXTCHARS as i32 {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 co,
                 core::types::FontColor::Red,
                 &format!("Invalid character template: {}\n", temp),
@@ -3589,7 +4169,9 @@ impl God {
         let template = gs.character_templates[temp as usize];
 
         if template.used == core::constants::USE_EMPTY {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 co,
                 core::types::FontColor::Red,
                 &format!("Template {} is not in use\n", temp),
@@ -3599,13 +4181,17 @@ impl God {
         }
 
         // First destroy all items
-        Self::destroy_items(gs, co);
+        Self::destroy_items(&mut gs.items, &mut gs.characters, co);
 
         // A full race change rebuilds the character from scratch, so every
         // talent effect, talent-granted skill and talent point is erased with
         // no experience or point payback. Must run while `kindred` still
         // names the *old* class so the right talent tree is consulted.
-        player::talent_trees::wipe_talents(gs, co);
+        player::talent_trees::wipe_talents(
+            &mut gs.characters,
+            &mut gs.talent_primary_hit_counts,
+            co,
+        );
 
         {
             let character = &mut gs.characters[co];
@@ -3755,7 +4341,7 @@ impl God {
             );
         }
 
-        gs.do_update_char(co);
+        do_update_char(&mut gs.characters, co);
 
         // The talent snapshot is otherwise only pushed on login and rank-up,
         // so without this the client would keep rendering the talents the
@@ -3788,7 +4374,9 @@ impl God {
         }
 
         if !gs.characters[co].is_player() {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Red,
                 "Cannot save non-player character\n",
@@ -3797,7 +4385,9 @@ impl God {
         }
 
         let target_name = gs.characters[co].get_name().to_owned();
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Green,
             &format!("Saving character {}\n", target_name),
@@ -3811,16 +4401,22 @@ impl God {
     ///
     /// # Arguments
     ///
-    /// * `gs` - Active game state used by this function.
+    /// * `characters` - Character table.
+    /// * `outbox` - Queue for outgoing player chat and sounds.
     /// * `cn` - Character index used by this function.
     /// * `co` - Target or counterpart character index used by this function.
-    pub fn slap(gs: &mut GameState, cn: usize, co: usize) {
+    pub fn slap(
+        characters: &mut [core::types::Character],
+        outbox: &mut crate::outbox::Outbox,
+        cn: usize,
+        co: usize,
+    ) {
         if !Character::is_sane_character(cn) || !Character::is_sane_character(co) {
             return;
         }
 
         let (damage, target_name) = {
-            let target = &mut gs.characters[co];
+            let target = &mut characters[co];
 
             let damage = (target.hp[0] / 10).max(1);
             target.hp[5] = (i32::from(target.hp[5]) - i32::from(damage)).max(1) as u16;
@@ -3829,7 +4425,9 @@ impl God {
             (damage, target.get_name().to_owned())
         };
 
-        gs.do_character_log(
+        do_character_log(
+            characters,
+            outbox,
             cn,
             core::types::FontColor::Green,
             &format!("Slapped character {} for {} damage\n", target_name, damage),
@@ -3842,17 +4440,26 @@ impl God {
     ///
     /// # Arguments
     ///
-    /// * `gs` - Active game state used by this function.
+    /// * `characters` - Character table.
+    /// * `outbox` - Queue for outgoing player chat and sounds.
     /// * `cn` - Character index used by this function.
     /// * `co` - Target or counterpart character index used by this function.
     /// * `sprite` - Value passed to `spritechange`.
-    pub fn spritechange(gs: &mut GameState, cn: usize, co: usize, sprite: i32) {
+    pub fn spritechange(
+        characters: &mut [core::types::Character],
+        outbox: &mut crate::outbox::Outbox,
+        cn: usize,
+        co: usize,
+        sprite: i32,
+    ) {
         if !Character::is_sane_character(cn) || !Character::is_sane_character(co) {
             return;
         }
 
         if !(0..=10000).contains(&sprite) {
-            gs.do_character_log(
+            do_character_log(
+                characters,
+                outbox,
                 cn,
                 core::types::FontColor::Red,
                 &format!("Invalid sprite number: {}\n", sprite),
@@ -3861,13 +4468,15 @@ impl God {
         }
 
         let target_name = {
-            let target = &mut gs.characters[co];
+            let target = &mut characters[co];
             target.sprite = sprite as u16;
             target.set_do_update_flags();
             target.get_name().to_owned()
         };
 
-        gs.do_character_log(
+        do_character_log(
+            characters,
+            outbox,
             cn,
             core::types::FontColor::Green,
             &format!(
@@ -3899,7 +4508,9 @@ impl God {
             target.get_name().to_owned()
         };
 
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Green,
             &format!("Set luck of character {} to {}\n", target_name, value),
@@ -3910,16 +4521,22 @@ impl God {
     ///
     /// # Arguments
     ///
-    /// * `gs` - Active game state used by this function.
+    /// * `characters` - Character table.
+    /// * `outbox` - Queue for outgoing player chat and sounds.
     /// * `cn` - Character index used by this function.
     /// * `co` - Target or counterpart character index used by this function.
-    pub fn reset_description(gs: &mut GameState, cn: usize, co: usize) {
+    pub fn reset_description(
+        characters: &mut [core::types::Character],
+        outbox: &mut crate::outbox::Outbox,
+        cn: usize,
+        co: usize,
+    ) {
         if !Character::is_sane_character(cn) || !Character::is_sane_character(co) {
             return;
         }
 
         let target_name = {
-            let target = &mut gs.characters[co];
+            let target = &mut characters[co];
 
             let default_desc = format!(
                 "{} is a character. They look somewhat nondescript.",
@@ -3935,7 +4552,9 @@ impl God {
             target.get_name().to_owned()
         };
 
-        gs.do_character_log(
+        do_character_log(
+            characters,
+            outbox,
             cn,
             core::types::FontColor::Green,
             &format!("Reset description for character {}\n", target_name),
@@ -3948,17 +4567,26 @@ impl God {
     ///
     /// # Arguments
     ///
-    /// * `gs` - Active game state used by this function.
+    /// * `characters` - Character table.
+    /// * `outbox` - Queue for outgoing player chat and sounds.
     /// * `cn` - Character index used by this function.
     /// * `co` - Target or counterpart character index used by this function.
     /// * `name` - Name used by this function.
-    pub fn set_name(gs: &mut GameState, cn: usize, co: usize, name: &str) {
+    pub fn set_name(
+        characters: &mut [core::types::Character],
+        outbox: &mut crate::outbox::Outbox,
+        cn: usize,
+        co: usize,
+        name: &str,
+    ) {
         if !Character::is_sane_character(cn) || !Character::is_sane_character(co) {
             return;
         }
 
         if name.len() > 16 || name.is_empty() {
-            gs.do_character_log(
+            do_character_log(
+                characters,
+                outbox,
                 cn,
                 core::types::FontColor::Red,
                 &format!("Invalid name length: {}\n", name.len()),
@@ -3967,7 +4595,7 @@ impl God {
         }
 
         let old_name = {
-            let target = &mut gs.characters[co];
+            let target = &mut characters[co];
             let old_name = target.get_name().to_owned();
             target.name = name
                 .bytes()
@@ -3979,7 +4607,9 @@ impl God {
             old_name
         };
 
-        gs.do_character_log(
+        do_character_log(
+            characters,
+            outbox,
             cn,
             core::types::FontColor::Green,
             &format!("Changed name of character from {} to {}\n", old_name, name),
@@ -3996,13 +4626,21 @@ impl God {
     pub fn usurp(gs: &mut GameState, cn: usize, co: usize) {
         // Check co == 0
         if co == 0 {
-            gs.do_character_log(cn, core::types::FontColor::Red, "No such character.\n");
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
+                cn,
+                core::types::FontColor::Red,
+                "No such character.\n",
+            );
             return;
         }
 
         // Check if character is sane
         if !Character::is_sane_character(co) {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Red,
                 &format!("Bad character number: {}\n", co),
@@ -4019,7 +4657,9 @@ impl God {
         let co_temp = gs.characters[co].temp;
 
         if !is_used || is_player_or_usurp {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Red,
                 &format!("Character {} is not an NPC.\n", co),
@@ -4059,7 +4699,7 @@ impl God {
             gs.characters[cn].tavern_y = gs.characters[cn].y as u16;
             God::transfer_char(gs, cn, 10, 10);
             if should_set_afk {
-                gs.do_afk(cn, "");
+                do_afk(&mut gs.characters, &mut gs.outbox, cn, "");
             }
         }
 
@@ -4094,7 +4734,7 @@ impl God {
             }
 
             God::transfer_char(gs, co, 512, 512);
-            gs.do_afk(co, "");
+            do_afk(&mut gs.characters, &mut gs.outbox, co, "");
             gs.characters[cn].set_do_update_flags();
         }
     }
@@ -4126,9 +4766,16 @@ impl God {
     ///
     /// # Arguments
     ///
-    /// * `gs` - Active game state used by this function.
+    /// * `characters` - Character table.
+    /// * `globals` - Global server state.
+    /// * `outbox` - Queue for outgoing player chat and sounds.
     /// * `cn` - Character index used by this function.
-    pub fn grolm_info(gs: &mut GameState, cn: usize) {
+    pub fn grolm_info(
+        characters: &[core::types::Character],
+        globals: &core::types::Global,
+        outbox: &mut crate::outbox::Outbox,
+        cn: usize,
+    ) {
         if !Character::is_sane_character(cn) {
             return;
         }
@@ -4137,7 +4784,7 @@ impl God {
         let co = {
             let mut found = core::constants::MAXCHARS;
             for idx in 1..core::constants::MAXCHARS {
-                if gs.characters[idx].temp == 498 {
+                if characters[idx].temp == 498 {
                     found = idx;
                     break;
                 }
@@ -4149,7 +4796,7 @@ impl God {
         let (is_valid, data_22, data_40, data_23) = if co == core::constants::MAXCHARS {
             (false, 0, 0, 0)
         } else {
-            let character = &gs.characters[co];
+            let character = &characters[co];
             let is_valid = character.used == core::constants::USE_ACTIVE
                 && (character.flags & CharacterFlags::Body.bits()) == 0;
             (
@@ -4161,7 +4808,13 @@ impl God {
         };
 
         if !is_valid || co == core::constants::MAXCHARS {
-            gs.do_character_log(cn, core::types::FontColor::Yellow, "Grolmy is dead.\n");
+            do_character_log(
+                characters,
+                outbox,
+                cn,
+                core::types::FontColor::Yellow,
+                "Grolmy is dead.\n",
+            );
             return;
         }
 
@@ -4173,11 +4826,13 @@ impl God {
             _ => "unknown",
         };
 
-        let ticker = gs.globals.ticker;
+        let ticker = globals.ticker;
         let timer_minutes =
             f64::from(ticker - data_23) / (f64::from(core::constants::TICKS) * 60.0);
 
-        gs.do_character_log(
+        do_character_log(
+            characters,
+            outbox,
             cn,
             core::types::FontColor::Green,
             &format!(
@@ -4191,9 +4846,14 @@ impl God {
     ///
     /// # Arguments
     ///
-    /// * `gs` - Active game state used by this function.
+    /// * `characters` - Character table.
+    /// * `outbox` - Queue for outgoing player chat and sounds.
     /// * `cn` - Character index used by this function.
-    pub fn grolm_start(gs: &mut GameState, cn: usize) {
+    pub fn grolm_start(
+        characters: &mut [core::types::Character],
+        outbox: &mut crate::outbox::Outbox,
+        cn: usize,
+    ) {
         if !Character::is_sane_character(cn) {
             return;
         }
@@ -4202,7 +4862,7 @@ impl God {
         let co = {
             let mut found = core::constants::MAXCHARS;
             for idx in 1..core::constants::MAXCHARS {
-                if gs.characters[idx].temp == 498 {
+                if characters[idx].temp == 498 {
                     found = idx;
                     break;
                 }
@@ -4214,20 +4874,28 @@ impl God {
         let (is_valid, data_22) = if co == core::constants::MAXCHARS {
             (false, 0)
         } else {
-            let character = &gs.characters[co];
+            let character = &characters[co];
             let is_valid = character.used == core::constants::USE_ACTIVE
                 && (character.flags & CharacterFlags::Body.bits()) == 0;
             (is_valid, character.data[22])
         };
 
         if !is_valid || co == core::constants::MAXCHARS {
-            gs.do_character_log(cn, core::types::FontColor::Yellow, "Grolmy is dead.\n");
+            do_character_log(
+                characters,
+                outbox,
+                cn,
+                core::types::FontColor::Yellow,
+                "Grolmy is dead.\n",
+            );
             return;
         }
 
         // Check if already moving
         if data_22 != 0 {
-            gs.do_character_log(
+            do_character_log(
+                characters,
+                outbox,
                 cn,
                 core::types::FontColor::Yellow,
                 "Grolmy is already moving.\n",
@@ -4236,7 +4904,7 @@ impl God {
         }
 
         // Start movement
-        gs.characters[co].data[22] = 1;
+        characters[co].data[22] = 1;
     }
 
     /// Spawn a Gargoyle NPC near the caller for testing or event purposes.
@@ -4347,12 +5015,24 @@ impl God {
 
         // Check if whom is empty
         if whom.is_empty() {
-            gs.do_character_log(cn, core::types::FontColor::Red, "#FORCE whom?\n");
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
+                cn,
+                core::types::FontColor::Red,
+                "#FORCE whom?\n",
+            );
             return;
         }
 
         // Find the character
-        let Some(co_usize) = gs.resolve_char_target(cn, whom, CharTargetKind::Any) else {
+        let Some(co_usize) = resolve_char_target(
+            &gs.characters,
+            &mut gs.outbox,
+            cn,
+            whom,
+            CharTargetKind::Any,
+        ) else {
             return;
         };
 
@@ -4362,7 +5042,9 @@ impl God {
         let character_name = gs.characters[co_usize].name;
 
         if !is_used {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Red,
                 "Character is not active.\n",
@@ -4374,7 +5056,9 @@ impl God {
         let is_cn_god = gs.characters[cn].flags & CharacterFlags::God.bits() != 0;
 
         if is_player && !is_cn_god {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Red,
                 "Not allowed to #FORCE players.\n",
@@ -4386,7 +5070,9 @@ impl God {
         if text.is_empty() {
             let name_str = c_string_to_str(&character_name);
 
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Red,
                 &format!("#FORCE {} to what?\n", name_str),
@@ -4405,10 +5091,12 @@ impl God {
         );
 
         // Make the character say the text
-        gs.do_sayx(co_usize, text);
+        do_sayx(&gs.map, &mut gs.characters, &mut gs.outbox, co_usize, text);
 
         // Show success message
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Green,
             &format!("{} was forced.\n", name_str),
@@ -4418,15 +5106,16 @@ impl God {
     /// Check whether an IP address is present in the ban list.
     ///
     /// # Arguments
+    /// * `ban_list` - Runtime ban list.
     /// * `addr` - IPv4 address as integer
     ///
     /// # Returns
     ///
     /// * `true` when `is_banned` succeeds or the condition is met, otherwise `false`.
-    pub fn is_banned(gs: &mut GameState, addr: i32) -> bool {
+    pub fn is_banned(ban_list: &[core::types::Ban], addr: i32) -> bool {
         let addr = addr as u32;
 
-        for ban in gs.ban_list.iter() {
+        for ban in ban_list.iter() {
             if ban.address() == addr {
                 return true;
             }
@@ -4441,20 +5130,35 @@ impl God {
     ///
     /// # Arguments
     ///
-    /// * `gs` - Active game state used by this function.
+    /// * `characters` - Character table.
+    /// * `ban_list` - Runtime ban list.
+    /// * `outbox` - Queue for outgoing player chat and sounds.
     /// * `cn` - Character index used by this function.
     /// * `co` - Target or counterpart character index used by this function.
     /// * `addr` - Value passed to `add_single_ban`.
-    pub fn add_single_ban(gs: &mut GameState, cn: usize, co: usize, addr: u32) {
+    pub fn add_single_ban(
+        characters: &[core::types::Character],
+        ban_list: &mut Vec<core::types::Ban>,
+        outbox: &mut crate::outbox::Outbox,
+        cn: usize,
+        co: usize,
+        addr: u32,
+    ) {
         if !Character::is_sane_character(cn) || !Character::is_sane_character(co) {
             return;
         }
 
-        let creator_name = gs.characters[cn].get_name().to_owned();
-        let victim_name = gs.characters[co].get_name().to_owned();
+        let creator_name = characters[cn].get_name().to_owned();
+        let victim_name = characters[co].get_name().to_owned();
 
-        if gs.ban_list.len() >= 250 {
-            gs.do_character_log(cn, core::types::FontColor::Red, "Ban list is full\n");
+        if ban_list.len() >= 250 {
+            do_character_log(
+                characters,
+                outbox,
+                cn,
+                core::types::FontColor::Red,
+                "Ban list is full\n",
+            );
             return;
         }
 
@@ -4463,9 +5167,11 @@ impl God {
         ban.set_creator(&creator_name);
         ban.set_victim(&victim_name);
 
-        gs.ban_list.push(ban);
+        ban_list.push(ban);
 
-        gs.do_character_log(
+        do_character_log(
+            characters,
+            outbox,
             cn,
             core::types::FontColor::Green,
             &format!("Added ban for address {} by {}\n", addr, creator_name),
@@ -4484,12 +5190,25 @@ impl God {
             return;
         }
 
-        let Some(addr) = Self::online_ip_for_character(gs, co) else {
-            gs.do_character_log(cn, core::types::FontColor::Red, "Target is not online.\n");
+        let Some(addr) = Self::online_ip_for_character(&gs.characters, &gs.players, co) else {
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
+                cn,
+                core::types::FontColor::Red,
+                "Target is not online.\n",
+            );
             return;
         };
 
-        Self::add_single_ban(gs, cn, co, addr);
+        Self::add_single_ban(
+            &gs.characters,
+            &mut gs.ban_list,
+            &mut gs.outbox,
+            cn,
+            co,
+            addr,
+        );
         Self::persist_ban_and_kick(gs, cn, BanTarget::Ipv4 { address: addr }, None);
     }
 
@@ -4507,8 +5226,17 @@ impl God {
             return;
         }
 
-        let Some(target) = Self::parse_ban_target(gs, cn, scope, target) else {
-            gs.do_character_log(
+        let Some(target) = Self::parse_ban_target(
+            &gs.characters,
+            &gs.players,
+            &mut gs.outbox,
+            cn,
+            scope,
+            target,
+        ) else {
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Red,
                 "Usage: /ban <account|character|ip> <id|online character|ipv4> [reason]\n",
@@ -4538,8 +5266,17 @@ impl God {
             return;
         }
 
-        let Some(target) = Self::parse_ban_target(gs, cn, scope, target) else {
-            gs.do_character_log(
+        let Some(target) = Self::parse_ban_target(
+            &gs.characters,
+            &gs.players,
+            &mut gs.outbox,
+            cn,
+            scope,
+            target,
+        ) else {
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Red,
                 "Usage: /unban <account|character|ip> <id|online character|ipv4>\n",
@@ -4552,7 +5289,9 @@ impl God {
             action: BanWriteAction::Remove(target.clone()),
         };
         if gs.submit_ban_write(request).is_ok() {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Yellow,
                 &format!(
@@ -4562,7 +5301,9 @@ impl God {
                 ),
             );
         } else {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Red,
                 "Unable to queue ban removal: Valkey worker unavailable.\n",
@@ -4570,8 +5311,15 @@ impl God {
         }
     }
 
+    /// # Arguments
+    ///
+    /// * `characters` - Character table.
+    /// * `players` - Network player slots.
+    /// * `outbox` - Queue for outgoing player chat and sounds.
     fn parse_ban_target(
-        gs: &mut GameState,
+        characters: &[core::types::Character],
+        players: &[crate::server::ServerPlayer],
+        outbox: &mut crate::outbox::Outbox,
         cn: usize,
         scope: &str,
         target: &str,
@@ -4587,20 +5335,26 @@ impl God {
         } else if parse_ipv4(target).is_ok() {
             None
         } else {
-            Some(gs.resolve_char_target(cn, target, CharTargetKind::Player)?)
+            Some(resolve_char_target(
+                characters,
+                outbox,
+                cn,
+                target,
+                CharTargetKind::Player,
+            )?)
         };
 
         match scope.as_str() {
             "account" | "acct" => co
-                .and_then(|co| Self::online_account_for_character(gs, co))
+                .and_then(|co| Self::online_account_for_character(characters, players, co))
                 .or_else(|| target.parse::<u64>().ok())
                 .map(|account_id| BanTarget::Account { account_id }),
             "character" | "char" => co
-                .and_then(|co| Self::online_api_character_for_character(gs, co))
+                .and_then(|co| Self::online_api_character_for_character(characters, players, co))
                 .or_else(|| target.parse::<u64>().ok())
                 .map(|character_id| BanTarget::Character { character_id }),
             "ip" | "ipv4" | "addr" | "address" => co
-                .and_then(|co| Self::online_ip_for_character(gs, co))
+                .and_then(|co| Self::online_ip_for_character(characters, players, co))
                 .or_else(|| parse_ipv4(target).ok())
                 .map(|address| BanTarget::Ipv4 { address }),
             _ => None,
@@ -4614,33 +5368,65 @@ impl God {
             .filter(|co| Character::is_sane_character(*co))
     }
 
-    fn online_player_id_for_character(gs: &GameState, co: usize) -> Option<usize> {
+    /// # Arguments
+    ///
+    /// * `characters` - Character table.
+    /// * `players` - Network player slots.
+    fn online_player_id_for_character(
+        characters: &[core::types::Character],
+        players: &[crate::server::ServerPlayer],
+        co: usize,
+    ) -> Option<usize> {
         if !Character::is_sane_character(co) {
             return None;
         }
-        let player_id = gs.characters[co].player;
+        let player_id = characters[co].player;
         if player_id <= 0 {
             return None;
         }
         let player_id = player_id as usize;
-        (player_id < gs.players.len() && gs.players[player_id].sock.is_some()).then_some(player_id)
+        (player_id < players.len() && players[player_id].sock.is_some()).then_some(player_id)
     }
 
-    fn online_account_for_character(gs: &GameState, co: usize) -> Option<u64> {
-        let player_id = Self::online_player_id_for_character(gs, co)?;
-        let account_id = gs.players[player_id].api_account_id;
+    /// # Arguments
+    ///
+    /// * `characters` - Character table.
+    /// * `players` - Network player slots.
+    fn online_account_for_character(
+        characters: &[core::types::Character],
+        players: &[crate::server::ServerPlayer],
+        co: usize,
+    ) -> Option<u64> {
+        let player_id = Self::online_player_id_for_character(characters, players, co)?;
+        let account_id = players[player_id].api_account_id;
         (account_id > 0).then_some(account_id)
     }
 
-    fn online_api_character_for_character(gs: &GameState, co: usize) -> Option<u64> {
-        let player_id = Self::online_player_id_for_character(gs, co)?;
-        let character_id = gs.players[player_id].api_character_id;
+    /// # Arguments
+    ///
+    /// * `characters` - Character table.
+    /// * `players` - Network player slots.
+    fn online_api_character_for_character(
+        characters: &[core::types::Character],
+        players: &[crate::server::ServerPlayer],
+        co: usize,
+    ) -> Option<u64> {
+        let player_id = Self::online_player_id_for_character(characters, players, co)?;
+        let character_id = players[player_id].api_character_id;
         (character_id > 0).then_some(character_id)
     }
 
-    fn online_ip_for_character(gs: &GameState, co: usize) -> Option<u32> {
-        let player_id = Self::online_player_id_for_character(gs, co)?;
-        let addr = gs.players[player_id].addr;
+    /// # Arguments
+    ///
+    /// * `characters` - Character table.
+    /// * `players` - Network player slots.
+    fn online_ip_for_character(
+        characters: &[core::types::Character],
+        players: &[crate::server::ServerPlayer],
+        co: usize,
+    ) -> Option<u32> {
+        let player_id = Self::online_player_id_for_character(characters, players, co)?;
+        let addr = players[player_id].addr;
         (addr != 0).then_some(addr)
     }
 
@@ -4671,13 +5457,17 @@ impl God {
                 BanTarget::Ipv4 { address } => ipv4_to_string(*address),
                 _ => target.value(),
             };
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Yellow,
                 &format!("Adding {} ban for {}...\n", target.scope(), target_value),
             );
         } else {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Red,
                 "Unable to queue ban: Valkey worker unavailable.\n",
@@ -4689,16 +5479,26 @@ impl God {
     ///
     /// # Arguments
     ///
-    /// * `gs` - Active game state used by this function.
+    /// * `characters` - Character table.
+    /// * `ban_list` - Runtime ban list.
+    /// * `outbox` - Queue for outgoing player chat and sounds.
     /// * `cn` - Character index used by this function.
     /// * `nr` - Numeric identifier used by this function.
-    pub fn del_ban(gs: &mut GameState, cn: usize, nr: usize) {
+    pub fn del_ban(
+        characters: &[core::types::Character],
+        ban_list: &mut Vec<core::types::Ban>,
+        outbox: &mut crate::outbox::Outbox,
+        cn: usize,
+        nr: usize,
+    ) {
         if !Character::is_sane_character(cn) {
             return;
         }
 
-        if nr >= gs.ban_list.len() {
-            gs.do_character_log(
+        if nr >= ban_list.len() {
+            do_character_log(
+                characters,
+                outbox,
                 cn,
                 core::types::FontColor::Red,
                 &format!("Invalid ban number: {}\n", nr),
@@ -4706,9 +5506,11 @@ impl God {
             return;
         }
 
-        gs.ban_list.remove(nr);
+        ban_list.remove(nr);
 
-        gs.do_character_log(
+        do_character_log(
+            characters,
+            outbox,
             cn,
             core::types::FontColor::Green,
             &format!("Removed ban entry {}\n", nr),
@@ -4719,20 +5521,28 @@ impl God {
     ///
     /// # Arguments
     ///
-    /// * `gs` - Active game state used by this function.
+    /// * `characters` - Character table.
+    /// * `ban_list` - Runtime ban list.
+    /// * `outbox` - Queue for outgoing player chat and sounds.
     /// * `cn` - Character index used by this function.
-    pub fn list_ban(gs: &mut GameState, cn: usize) {
+    pub fn list_ban(
+        characters: &[core::types::Character],
+        ban_list: &[core::types::Ban],
+        outbox: &mut crate::outbox::Outbox,
+        cn: usize,
+    ) {
         if !Character::is_sane_character(cn) {
             return;
         }
 
-        gs.do_character_log(
+        do_character_log(
+            characters,
+            outbox,
             cn,
             core::types::FontColor::Green,
-            &format!("Ban list ({} entries):\n", gs.ban_list.len()),
+            &format!("Ban list ({} entries):\n", ban_list.len()),
         );
-        let entries: Vec<String> = gs
-            .ban_list
+        let entries: Vec<String> = ban_list
             .iter()
             .enumerate()
             .map(|(i, ban)| {
@@ -4747,7 +5557,13 @@ impl God {
             .collect();
 
         for entry in entries {
-            gs.do_character_log(cn, core::types::FontColor::Green, &entry);
+            do_character_log(
+                characters,
+                outbox,
+                cn,
+                core::types::FontColor::Green,
+                &entry,
+            );
         }
     }
 
@@ -4755,16 +5571,22 @@ impl God {
     ///
     /// # Arguments
     ///
-    /// * `gs` - Active game state used by this function.
+    /// * `characters` - Character table.
+    /// * `outbox` - Queue for outgoing player chat and sounds.
     /// * `cn` - Character index used by this function.
     /// * `co` - Target or counterpart character index used by this function.
-    pub fn shutup(gs: &mut GameState, cn: usize, co: usize) {
+    pub fn shutup(
+        characters: &mut [core::types::Character],
+        outbox: &mut crate::outbox::Outbox,
+        cn: usize,
+        co: usize,
+    ) {
         if !Character::is_sane_character(cn) || !Character::is_sane_character(co) {
             return;
         }
 
         let (target_name, was_shut_up) = {
-            let target = &mut gs.characters[co];
+            let target = &mut characters[co];
             let was_shut_up = target.flags & CharacterFlags::ShutUp.bits() != 0;
             if was_shut_up {
                 target.flags &= !CharacterFlags::ShutUp.bits();
@@ -4780,7 +5602,7 @@ impl God {
         } else {
             format!("Added shutup to character {}\n", target_name)
         };
-        gs.do_character_log(cn, core::types::FontColor::Green, &msg);
+        do_character_log(characters, outbox, cn, core::types::FontColor::Green, &msg);
     }
 
     /// Display basic network timing for a character.
@@ -4794,10 +5616,18 @@ impl God {
     ///
     /// # Arguments
     ///
-    /// * `gs` - Active game state used by this function.
+    /// * `characters` - Character table.
+    /// * `players` - Network player slots.
+    /// * `outbox` - Queue for outgoing player chat and sounds.
     /// * `cn` - Character index used by this function.
     /// * `target` - Value passed to `show_network_info`.
-    pub fn show_network_info(gs: &mut GameState, cn: usize, target: &str) {
+    pub fn show_network_info(
+        characters: &[core::types::Character],
+        players: &[crate::server::ServerPlayer],
+        outbox: &mut crate::outbox::Outbox,
+        cn: usize,
+        target: &str,
+    ) {
         if !Character::is_sane_character(cn) {
             return;
         }
@@ -4806,18 +5636,20 @@ impl God {
         let target_cn = if target.is_empty() {
             cn
         } else {
-            match gs.resolve_char_target(cn, target, CharTargetKind::Player) {
+            match resolve_char_target(characters, outbox, cn, target, CharTargetKind::Player) {
                 Some(co) => co,
                 None => return,
             }
         };
 
-        let target_name = gs.characters[target_cn].get_name().to_owned();
-        let player_id = gs.characters[target_cn].player;
-        let is_player = (gs.characters[target_cn].flags & CharacterFlags::Player.bits()) != 0;
+        let target_name = characters[target_cn].get_name().to_owned();
+        let player_id = characters[target_cn].player;
+        let is_player = (characters[target_cn].flags & CharacterFlags::Player.bits()) != 0;
 
         if !is_player {
-            gs.do_character_log(
+            do_character_log(
+                characters,
+                outbox,
                 cn,
                 core::types::FontColor::Red,
                 "Target is not a player character.\n",
@@ -4826,7 +5658,9 @@ impl God {
         }
 
         if player_id <= 0 || player_id >= core::constants::MAXPLAYER as i32 {
-            gs.do_character_log(
+            do_character_log(
+                characters,
+                outbox,
                 cn,
                 core::types::FontColor::Red,
                 "Character has no active player connection.\n",
@@ -4839,7 +5673,7 @@ impl God {
         // Get timing counters from the player slot.
         // - `ltick` is server-maintained (increments each server tick)
         // - `rtick` is client-maintained (sent via CL_CMD_CTICK)
-        let (ltick, rtick) = (gs.players[player_id].ltick, gs.players[player_id].rtick);
+        let (ltick, rtick) = (players[player_id].ltick, players[player_id].rtick);
 
         // `rtick` starts at 0 and only updates when we receive CTICK.
         // Until then, we can't compute a meaningful lag.
@@ -4850,12 +5684,16 @@ impl God {
             Some((f64::from(lag_ticks) * 1000.0) / f64::from(core::constants::TICKS))
         };
 
-        gs.do_character_log(
+        do_character_log(
+            characters,
+            outbox,
             cn,
             core::types::FontColor::Yellow,
             "Name               Lag(ms)\n",
         );
-        gs.do_character_log(
+        do_character_log(
+            characters,
+            outbox,
             cn,
             core::types::FontColor::Yellow,
             "-------------------------\n",
@@ -4866,7 +5704,9 @@ impl God {
             None => "   n/a".to_owned(),
         };
 
-        gs.do_character_log(
+        do_character_log(
+            characters,
+            outbox,
             cn,
             core::types::FontColor::Yellow,
             &format!("{:<18} {}\n", target_name, lag_str),
@@ -4880,9 +5720,16 @@ impl God {
     ///
     /// # Arguments
     ///
-    /// * `gs` - Active game state used by this function.
+    /// * `characters` - Character table.
+    /// * `players` - Network player slots.
+    /// * `outbox` - Queue for outgoing player chat and sounds.
     /// * `cn` - Character index used by this function.
-    pub fn show_network_info_all(gs: &mut GameState, cn: usize) {
+    pub fn show_network_info_all(
+        characters: &[core::types::Character],
+        players: &[crate::server::ServerPlayer],
+        outbox: &mut crate::outbox::Outbox,
+        cn: usize,
+    ) {
         if !Character::is_sane_character(cn) {
             return;
         }
@@ -4893,18 +5740,18 @@ impl God {
         let connected: Vec<(usize, usize, u32, u32)> = {
             let mut v = Vec::new();
             for player_id in 1..core::constants::MAXPLAYER {
-                if gs.players[player_id].sock.is_none() {
+                if players[player_id].sock.is_none() {
                     continue;
                 }
-                let usnr = gs.players[player_id].usnr;
+                let usnr = players[player_id].usnr;
                 if usnr == 0 || !Character::is_sane_character(usnr) {
                     continue;
                 }
                 v.push((
                     player_id,
                     usnr,
-                    gs.players[player_id].ltick,
-                    gs.players[player_id].rtick,
+                    players[player_id].ltick,
+                    players[player_id].rtick,
                 ));
             }
             v
@@ -4913,10 +5760,10 @@ impl God {
         let rows: Vec<(String, Option<f64>)> = {
             let mut out = Vec::new();
             for (_player_id, usnr, ltick, rtick) in connected.iter().copied() {
-                if gs.characters[usnr].used == core::constants::USE_EMPTY {
+                if characters[usnr].used == core::constants::USE_EMPTY {
                     continue;
                 }
-                if (gs.characters[usnr].flags & CharacterFlags::Player.bits()) == 0 {
+                if (characters[usnr].flags & CharacterFlags::Player.bits()) == 0 {
                     continue;
                 }
 
@@ -4927,17 +5774,21 @@ impl God {
                     Some((f64::from(lag_ticks) * 1000.0) / f64::from(core::constants::TICKS))
                 };
 
-                out.push((gs.characters[usnr].get_name().to_owned(), lag_ms));
+                out.push((characters[usnr].get_name().to_owned(), lag_ms));
             }
             out
         };
 
-        gs.do_character_log(
+        do_character_log(
+            characters,
+            outbox,
             cn,
             core::types::FontColor::Yellow,
             "Name               Lag(ms)\n",
         );
-        gs.do_character_log(
+        do_character_log(
+            characters,
+            outbox,
             cn,
             core::types::FontColor::Yellow,
             "-------------------------\n",
@@ -4948,7 +5799,9 @@ impl God {
                 Some(ms) => format!("{ms:>7.0}"),
                 None => "   n/a".to_owned(),
             };
-            gs.do_character_log(
+            do_character_log(
+                characters,
+                outbox,
                 cn,
                 core::types::FontColor::Yellow,
                 &format!("{:<18} {}\n", name, lag_str),
@@ -4987,7 +5840,9 @@ impl God {
         }
 
         if kind_arg.is_empty() {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Red,
                 "Usage: weather <kind> [intensity=128] [duration_secs=60] [target=self]\n",
@@ -4998,7 +5853,9 @@ impl God {
         let kind = match core::weather::parse_weather_name(kind_arg) {
             Some(k) => k,
             None => {
-                gs.do_character_log(
+                do_character_log(
+                    &gs.characters,
+                    &mut gs.outbox,
                     cn,
                     core::types::FontColor::Red,
                     &format!("Unknown weather kind '{}'.\n", kind_arg),
@@ -5047,14 +5904,22 @@ impl God {
                 }
             }
             other => {
-                let Some(co) = gs.resolve_char_target(cn, other, CharTargetKind::Player) else {
+                let Some(co) = resolve_char_target(
+                    &gs.characters,
+                    &mut gs.outbox,
+                    cn,
+                    other,
+                    CharTargetKind::Player,
+                ) else {
                     return;
                 };
                 let pid = gs.characters[co].player as usize;
                 if pid != 0 {
                     targets.push(pid);
                 } else {
-                    gs.do_character_log(
+                    do_character_log(
+                        &gs.characters,
+                        &mut gs.outbox,
                         cn,
                         core::types::FontColor::Red,
                         &format!("Target '{}' has no player connection.\n", other),
@@ -5076,7 +5941,9 @@ impl God {
             );
         }
 
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Green,
             &format!(
@@ -5102,7 +5969,7 @@ mod tests {
             gs.characters[cn].x = 90;
             gs.characters[cn].y = 110;
 
-            let target = God::goto_cardinal_length(gs, cn, "n", "100");
+            let target = God::goto_cardinal_length(&gs.characters, &mut gs.outbox, cn, "n", "100");
             assert_eq!(target, Some((1, 110)));
         });
     }
@@ -5114,7 +5981,8 @@ mod tests {
             gs.characters[cn].x = 90;
             gs.characters[cn].y = 110;
 
-            let target = God::goto_cardinal_length(gs, cn, "s", "2147483647");
+            let target =
+                God::goto_cardinal_length(&gs.characters, &mut gs.outbox, cn, "s", "2147483647");
             assert_eq!(
                 target,
                 Some(((core::constants::SERVER_MAPX - 2) as usize, 110))
@@ -5129,7 +5997,8 @@ mod tests {
             gs.characters[cn].x = 90;
             gs.characters[cn].y = 110;
 
-            let target = God::goto_cardinal_length(gs, cn, "e", "2147483647");
+            let target =
+                God::goto_cardinal_length(&gs.characters, &mut gs.outbox, cn, "e", "2147483647");
             assert_eq!(
                 target,
                 Some((90, (core::constants::SERVER_MAPY - 2) as usize))
@@ -5144,7 +6013,8 @@ mod tests {
             gs.characters[cn].x = 90;
             gs.characters[cn].y = 110;
 
-            let target = God::goto_cardinal_length(gs, cn, "w", "2147483647");
+            let target =
+                God::goto_cardinal_length(&gs.characters, &mut gs.outbox, cn, "w", "2147483647");
             assert_eq!(target, Some((90, 1)));
         });
     }
@@ -5186,7 +6056,15 @@ mod tests {
                 0,
             ];
 
-            let cn = God::create_char(gs, template_id, false).expect("create_char") as usize;
+            let cn = God::create_char(
+                &mut gs.items,
+                &gs.item_templates,
+                &mut gs.characters,
+                &gs.character_templates,
+                template_id,
+                false,
+            )
+            .expect("create_char") as usize;
 
             assert_eq!(gs.characters[cn].future3, [0; 12]);
         });

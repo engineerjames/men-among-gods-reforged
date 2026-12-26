@@ -6,7 +6,6 @@
 //! type maintain a single instance on each target; the strongest aura wins,
 //! and equal-strength auras do not fight.
 
-use crate::game_state::GameState;
 use core::constants::{CharacterFlags, ItemFlags, USE_ACTIVE};
 use core::skills::SkillIndex;
 
@@ -72,10 +71,15 @@ impl AuraTemplate {
     ///
     /// # Arguments
     ///
-    /// * `gs` - Active game state.
+    /// * `characters` - Character table.
     /// * `source_cn` - Character index emitting the aura.
     /// * `target_cn` - Character index being considered.
-    pub fn is_valid_target(&self, gs: &GameState, source_cn: usize, target_cn: usize) -> bool {
+    pub fn is_valid_target(
+        &self,
+        characters: &[core::types::Character],
+        source_cn: usize,
+        target_cn: usize,
+    ) -> bool {
         if target_cn == 0 || target_cn >= core::constants::MAXCHARS {
             log::error!(
                 "AuraTemplate::is_valid_target: invalid target_cn {}",
@@ -89,7 +93,7 @@ impl AuraTemplate {
             return matches!(self.kind, AuraKind::Buff);
         }
 
-        let target = &gs.characters[target_cn];
+        let target = &characters[target_cn];
         if target.used != USE_ACTIVE {
             return false;
         }
@@ -100,7 +104,7 @@ impl AuraTemplate {
             return false;
         }
 
-        let same_group = gs.characters[source_cn].data[core::constants::CHD_GROUP]
+        let same_group = characters[source_cn].data[core::constants::CHD_GROUP]
             == target.data[core::constants::CHD_GROUP];
         match self.kind {
             AuraKind::Buff => same_group,
@@ -115,16 +119,15 @@ impl AuraTemplate {
     ///
     /// # Arguments
     ///
-    /// * `gs` - Active game state.
+    /// * `characters` - Character table.
     /// * `source_cn` - Character index emitting the aura.
     ///
     /// # Returns
     ///
     /// * Effective power, always at least 1.
-    pub fn aura_power(&self, gs: &GameState, source_cn: usize) -> u32 {
+    pub fn aura_power(&self, characters: &[core::types::Character], source_cn: usize) -> u32 {
         let skill_idx = self.temp as usize;
-        let skill_total =
-            gs.characters[source_cn].skill[skill_idx][SkillIndex::TotalValue as usize];
+        let skill_total = characters[source_cn].skill[skill_idx][SkillIndex::TotalValue as usize];
         (self.power + u32::from(skill_total) / 2).max(1)
     }
 
@@ -132,11 +135,11 @@ impl AuraTemplate {
     ///
     /// # Arguments
     ///
-    /// * `gs` - Active game state.
+    /// * `items` - Item table.
     /// * `item_idx` - Index of the spell item to modify.
-    pub fn apply_modifiers(&self, gs: &mut GameState, item_idx: usize) {
-        let power = gs.items[item_idx].power as i16;
-        let item = &mut gs.items[item_idx];
+    pub fn apply_modifiers(&self, items: &mut [core::types::Item], item_idx: usize) {
+        let power = items[item_idx].power as i16;
+        let item = &mut items[item_idx];
         match self.id {
             AuraId::CurseAura => {
                 // Mirror the attribute penalty from spell_curse at reduced power.
@@ -157,21 +160,29 @@ impl AuraTemplate {
     ///
     /// # Arguments
     ///
-    /// * `gs` - Active game state.
+    /// * `items` - Item table.
+    /// * `item_templates` - Item template table.
+    /// * `characters` - Character table.
     /// * `source_cn` - Character index emitting the aura.
     ///
     /// # Returns
     ///
     /// * `Some(item_idx)` when creation succeeds, otherwise `None`.
-    pub fn create_spell_item(&self, gs: &mut GameState, source_cn: usize) -> Option<usize> {
-        let in_opt = crate::god::God::create_item(gs, 1);
+    pub fn create_spell_item(
+        &self,
+        items: &mut [core::types::Item],
+        item_templates: &[core::types::Item],
+        characters: &mut [core::types::Character],
+        source_cn: usize,
+    ) -> Option<usize> {
+        let in_opt = crate::god::God::create_item(items, item_templates, characters, 1);
         if in_opt.is_none() {
             log::error!("god_create_item failed for aura {:?}", self.id);
             return None;
         }
         let in_idx = in_opt.unwrap();
-        let power = self.aura_power(gs, source_cn);
-        let item = &mut gs.items[in_idx];
+        let power = self.aura_power(characters, source_cn);
+        let item = &mut items[in_idx];
 
         // The template's name field is longer than most aura names; clear it
         // first so a shorter name doesn't leave a leftover suffix visible.
@@ -186,7 +197,7 @@ impl AuraTemplate {
         item.power = power;
         item.data[0] = source_cn as u32;
 
-        self.apply_modifiers(gs, in_idx);
+        self.apply_modifiers(items, in_idx);
 
         Some(in_idx)
     }

@@ -1,3 +1,12 @@
+use crate::state::combat::{may_attack_msg, remember_pvp};
+use crate::state::inventory::{do_maygive, do_sort, do_trash_citem};
+use crate::state::logging::{do_area_log, do_character_log};
+use crate::state::player_actions::do_swap_item;
+use crate::state::stacking::{merge_item_stack, split_item_stack};
+use crate::state::stats::{
+    do_raise_attrib, do_raise_end, do_raise_hp, do_raise_mana, do_raise_skill,
+};
+use crate::state::visibility::do_add_light;
 use core::{
     constants::CharacterFlags, logout_reasons::LogoutReason, server_commands::ServerCommandType,
     string_operations::c_string_to_str,
@@ -65,23 +74,23 @@ pub fn plr_cmd_stat(gs: &mut GameState, _nr: usize) {
     let points_before = gs.characters[cn].points;
     if n < 5 {
         for _ in 0..v {
-            let _ = gs.do_raise_attrib(cn, n as i32);
+            let _ = do_raise_attrib(&mut gs.characters, cn, n as i32);
         }
     } else if n == 5 {
         for _ in 0..v {
-            let _ = gs.do_raise_hp(cn);
+            let _ = do_raise_hp(&mut gs.characters, cn);
         }
     } else if n == 6 {
         for _ in 0..v {
-            let _ = gs.do_raise_end(cn);
+            let _ = do_raise_end(&mut gs.characters, cn);
         }
     } else if n == 7 {
         for _ in 0..v {
-            let _ = gs.do_raise_mana(cn);
+            let _ = do_raise_mana(&mut gs.characters, cn);
         }
     } else {
         for _ in 0..v {
-            let _ = gs.do_raise_skill(cn, (n - 8) as i32);
+            let _ = do_raise_skill(&mut gs.characters, cn, (n - 8) as i32);
         }
     }
     if gs.characters[cn].points < points_before {
@@ -89,7 +98,7 @@ pub fn plr_cmd_stat(gs: &mut GameState, _nr: usize) {
     }
 
     // request character update
-    gs.do_update_char(cn);
+    crate::state::stats::do_update_char(&mut gs.characters, cn);
 }
 
 /// Handle text input commands (1-8)
@@ -129,17 +138,23 @@ pub fn plr_cmd_input(gs: &mut GameState, nr: usize, part: u8) {
 /// player's `lasttick` timeout to avoid idle/disconnect handling.
 ///
 /// # Arguments
+/// * `globals` - Global server state.
+/// * `players` - Network player slots.
 /// * `nr` - Player slot index sending the tick
-pub fn plr_cmd_ctick(gs: &mut GameState, nr: usize) {
-    let ticker = gs.globals.ticker as u32;
+pub fn plr_cmd_ctick(
+    globals: &core::types::Global,
+    players: &mut [crate::server::ServerPlayer],
+    nr: usize,
+) {
+    let ticker = globals.ticker as u32;
     let rtick = u32::from_le_bytes([
-        gs.players[nr].inbuf[1],
-        gs.players[nr].inbuf[2],
-        gs.players[nr].inbuf[3],
-        gs.players[nr].inbuf[4],
+        players[nr].inbuf[1],
+        players[nr].inbuf[2],
+        players[nr].inbuf[3],
+        players[nr].inbuf[4],
     ]);
-    gs.players[nr].rtick = rtick;
-    gs.players[nr].lasttick = ticker;
+    players[nr].rtick = rtick;
+    players[nr].lasttick = ticker;
 }
 
 /// Handle client ping request.
@@ -211,13 +226,21 @@ pub fn plr_cmd_look_item(gs: &mut GameState, nr: usize) {
 /// perform a give in the next tick.
 ///
 /// # Arguments
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
+/// * `players` - Network player slots.
 /// * `nr` - Player slot index issuing the give
-pub fn plr_cmd_give(gs: &mut GameState, nr: usize) {
+pub fn plr_cmd_give(
+    characters: &mut [core::types::Character],
+    globals: &core::types::Global,
+    players: &[crate::server::ServerPlayer],
+    nr: usize,
+) {
     let co = u32::from_le_bytes([
-        gs.players[nr].inbuf[1],
-        gs.players[nr].inbuf[2],
-        gs.players[nr].inbuf[3],
-        gs.players[nr].inbuf[4],
+        players[nr].inbuf[1],
+        players[nr].inbuf[2],
+        players[nr].inbuf[3],
+        players[nr].inbuf[4],
     ]) as usize;
 
     if co >= core::constants::MAXCHARS {
@@ -225,14 +248,14 @@ pub fn plr_cmd_give(gs: &mut GameState, nr: usize) {
         return;
     }
 
-    let cn = gs.players[nr].usnr;
-    let ticker = gs.globals.ticker;
-    gs.characters[cn].attack_cn = 0;
-    gs.characters[cn].goto_x = 0;
-    gs.characters[cn].misc_action = core::constants::DR_GIVE as u16;
-    gs.characters[cn].misc_target1 = co as u16;
-    gs.characters[cn].cerrno = 0;
-    gs.characters[cn].data[12] = ticker;
+    let cn = players[nr].usnr;
+    let ticker = globals.ticker;
+    characters[cn].attack_cn = 0;
+    characters[cn].goto_x = 0;
+    characters[cn].misc_action = core::constants::DR_GIVE as u16;
+    characters[cn].misc_target1 = co as u16;
+    characters[cn].cerrno = 0;
+    characters[cn].data[12] = ticker;
 }
 
 /// Handle turn command
@@ -242,29 +265,37 @@ pub fn plr_cmd_give(gs: &mut GameState, nr: usize) {
 /// its next action tick. Ignored if the character is in building mode.
 ///
 /// # Arguments
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
+/// * `players` - Network player slots.
 /// * `nr` - Player slot index issuing the turn
-pub fn plr_cmd_turn(gs: &mut GameState, nr: usize) {
+pub fn plr_cmd_turn(
+    characters: &mut [core::types::Character],
+    globals: &core::types::Global,
+    players: &[crate::server::ServerPlayer],
+    nr: usize,
+) {
     let x = i32::from(u16::from_le_bytes([
-        gs.players[nr].inbuf[1],
-        gs.players[nr].inbuf[2],
+        players[nr].inbuf[1],
+        players[nr].inbuf[2],
     ]));
     let y = i32::from(u16::from_le_bytes([
-        gs.players[nr].inbuf[3],
-        gs.players[nr].inbuf[4],
+        players[nr].inbuf[3],
+        players[nr].inbuf[4],
     ]));
-    let cn = gs.players[nr].usnr;
+    let cn = players[nr].usnr;
 
     log::info!("plr_cmd_turn: cn={} turning to {},{}", cn, x, y);
 
-    let ticker = gs.globals.ticker;
-    gs.characters[cn].attack_cn = 0;
-    gs.characters[cn].goto_x = 0;
-    gs.characters[cn].goto_y = 0;
-    gs.characters[cn].misc_action = core::constants::DR_TURN as u16;
-    gs.characters[cn].misc_target1 = x as u16;
-    gs.characters[cn].misc_target2 = y as u16;
-    gs.characters[cn].cerrno = 0;
-    gs.characters[cn].data[12] = ticker;
+    let ticker = globals.ticker;
+    characters[cn].attack_cn = 0;
+    characters[cn].goto_x = 0;
+    characters[cn].goto_y = 0;
+    characters[cn].misc_action = core::constants::DR_TURN as u16;
+    characters[cn].misc_target1 = x as u16;
+    characters[cn].misc_target2 = y as u16;
+    characters[cn].cerrno = 0;
+    characters[cn].data[12] = ticker;
 }
 
 /// Handle drop item command
@@ -274,26 +305,34 @@ pub fn plr_cmd_turn(gs: &mut GameState, nr: usize) {
 /// `misc_target1/2`. Supports special behavior when in building mode.
 ///
 /// # Arguments
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
+/// * `players` - Network player slots.
 /// * `nr` - Player slot index performing the drop
-pub fn plr_cmd_drop(gs: &mut GameState, nr: usize) {
+pub fn plr_cmd_drop(
+    characters: &mut [core::types::Character],
+    globals: &core::types::Global,
+    players: &[crate::server::ServerPlayer],
+    nr: usize,
+) {
     let x = i32::from(u16::from_le_bytes([
-        gs.players[nr].inbuf[1],
-        gs.players[nr].inbuf[2],
+        players[nr].inbuf[1],
+        players[nr].inbuf[2],
     ]));
     let y = i32::from(u16::from_le_bytes([
-        gs.players[nr].inbuf[3],
-        gs.players[nr].inbuf[4],
+        players[nr].inbuf[3],
+        players[nr].inbuf[4],
     ]));
-    let cn = gs.players[nr].usnr;
+    let cn = players[nr].usnr;
 
-    let ticker = gs.globals.ticker;
-    gs.characters[cn].attack_cn = 0;
-    gs.characters[cn].goto_x = 0;
-    gs.characters[cn].misc_action = core::constants::DR_DROP as u16;
-    gs.characters[cn].misc_target1 = x as u16;
-    gs.characters[cn].misc_target2 = y as u16;
-    gs.characters[cn].cerrno = 0;
-    gs.characters[cn].data[12] = ticker;
+    let ticker = globals.ticker;
+    characters[cn].attack_cn = 0;
+    characters[cn].goto_x = 0;
+    characters[cn].misc_action = core::constants::DR_DROP as u16;
+    characters[cn].misc_target1 = x as u16;
+    characters[cn].misc_target2 = y as u16;
+    characters[cn].cerrno = 0;
+    characters[cn].data[12] = ticker;
 }
 
 /// Handle pickup item command
@@ -303,26 +342,34 @@ pub fn plr_cmd_drop(gs: &mut GameState, nr: usize) {
 /// processing. Building-mode special cases are respected.
 ///
 /// # Arguments
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
+/// * `players` - Network player slots.
 /// * `nr` - Player slot index issuing the pickup
-pub fn plr_cmd_pickup(gs: &mut GameState, nr: usize) {
+pub fn plr_cmd_pickup(
+    characters: &mut [core::types::Character],
+    globals: &core::types::Global,
+    players: &[crate::server::ServerPlayer],
+    nr: usize,
+) {
     let x = i32::from(u16::from_le_bytes([
-        gs.players[nr].inbuf[1],
-        gs.players[nr].inbuf[2],
+        players[nr].inbuf[1],
+        players[nr].inbuf[2],
     ]));
     let y = i32::from(u16::from_le_bytes([
-        gs.players[nr].inbuf[3],
-        gs.players[nr].inbuf[4],
+        players[nr].inbuf[3],
+        players[nr].inbuf[4],
     ]));
-    let cn = gs.players[nr].usnr;
+    let cn = players[nr].usnr;
 
-    let ticker = gs.globals.ticker;
-    gs.characters[cn].attack_cn = 0;
-    gs.characters[cn].goto_x = 0;
-    gs.characters[cn].misc_action = core::constants::DR_PICKUP as u16;
-    gs.characters[cn].misc_target1 = x as u16;
-    gs.characters[cn].misc_target2 = y as u16;
-    gs.characters[cn].cerrno = 0;
-    gs.characters[cn].data[12] = ticker;
+    let ticker = globals.ticker;
+    characters[cn].attack_cn = 0;
+    characters[cn].goto_x = 0;
+    characters[cn].misc_action = core::constants::DR_PICKUP as u16;
+    characters[cn].misc_target1 = x as u16;
+    characters[cn].misc_target2 = y as u16;
+    characters[cn].cerrno = 0;
+    characters[cn].data[12] = ticker;
 }
 
 /// Handle attack command
@@ -333,37 +380,47 @@ pub fn plr_cmd_pickup(gs: &mut GameState, nr: usize) {
 /// remembers PvP context.
 ///
 /// # Arguments
+/// * `map` - World map tiles.
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
+/// * `players` - Network player slots.
 /// * `nr` - Player slot index issuing the attack
-pub fn plr_cmd_attack(gs: &mut GameState, nr: usize) {
+pub fn plr_cmd_attack(
+    map: &[core::types::Map],
+    characters: &mut [core::types::Character],
+    globals: &core::types::Global,
+    players: &[crate::server::ServerPlayer],
+    nr: usize,
+) {
     let co = u32::from_le_bytes([
-        gs.players[nr].inbuf[1],
-        gs.players[nr].inbuf[2],
-        gs.players[nr].inbuf[3],
-        gs.players[nr].inbuf[4],
+        players[nr].inbuf[1],
+        players[nr].inbuf[2],
+        players[nr].inbuf[3],
+        players[nr].inbuf[4],
     ]);
 
     if co as usize >= core::constants::MAXCHARS {
         return;
     }
 
-    let cn = gs.players[nr].usnr;
-    let ticker = gs.globals.ticker;
+    let cn = players[nr].usnr;
+    let ticker = globals.ticker;
 
-    gs.characters[cn].attack_cn = co as u16;
-    gs.characters[cn].goto_x = 0;
-    gs.characters[cn].misc_action = 0;
-    gs.characters[cn].cerrno = 0;
-    gs.characters[cn].data[12] = ticker;
+    characters[cn].attack_cn = co as u16;
+    characters[cn].goto_x = 0;
+    characters[cn].misc_action = 0;
+    characters[cn].cerrno = 0;
+    characters[cn].data[12] = ticker;
 
-    if (co as usize) < gs.characters.len() {
+    if (co as usize) < characters.len() {
         log::info!(
             "Trying to attack {} ({})",
-            gs.characters[co as usize].get_name(),
+            characters[co as usize].get_name(),
             co
         );
     }
 
-    gs.remember_pvp(cn, co as usize);
+    remember_pvp(map, characters, globals, cn, co as usize);
 }
 
 /// Handle speed mode command
@@ -373,20 +430,26 @@ pub fn plr_cmd_attack(gs: &mut GameState, nr: usize) {
 /// clients via `do_update_char`.
 ///
 /// # Arguments
+/// * `characters` - Character table.
+/// * `players` - Network player slots.
 /// * `nr` - Player slot index setting the mode
-pub fn plr_cmd_mode(gs: &mut GameState, nr: usize) {
-    let mode = u16::from_le_bytes([gs.players[nr].inbuf[1], gs.players[nr].inbuf[2]]);
+pub fn plr_cmd_mode(
+    characters: &mut [core::types::Character],
+    players: &[crate::server::ServerPlayer],
+    nr: usize,
+) {
+    let mode = u16::from_le_bytes([players[nr].inbuf[1], players[nr].inbuf[2]]);
 
     if mode > 2 {
         log::error!("plr_cmd_mode: invalid mode {}", mode);
         return;
     }
 
-    let cn = gs.players[nr].usnr;
+    let cn = players[nr].usnr;
 
-    gs.characters[cn].mode = mode as u8;
+    characters[cn].mode = mode as u8;
 
-    gs.do_update_char(cn);
+    crate::state::stats::do_update_char(characters, cn);
 
     log::info!("Player {} set speed mode to {}", cn, mode);
 }
@@ -398,26 +461,34 @@ pub fn plr_cmd_mode(gs: &mut GameState, nr: usize) {
 /// to move the character towards that target in subsequent ticks.
 ///
 /// # Arguments
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
+/// * `players` - Network player slots.
 /// * `nr` - Player slot index sending the movement target
-pub fn plr_cmd_move(gs: &mut GameState, nr: usize) {
-    let x = u16::from_le_bytes([gs.players[nr].inbuf[1], gs.players[nr].inbuf[2]]);
-    let y = u16::from_le_bytes([gs.players[nr].inbuf[3], gs.players[nr].inbuf[4]]);
-    let cn = gs.players[nr].usnr;
+pub fn plr_cmd_move(
+    characters: &mut [core::types::Character],
+    globals: &core::types::Global,
+    players: &[crate::server::ServerPlayer],
+    nr: usize,
+) {
+    let x = u16::from_le_bytes([players[nr].inbuf[1], players[nr].inbuf[2]]);
+    let y = u16::from_le_bytes([players[nr].inbuf[3], players[nr].inbuf[4]]);
+    let cn = players[nr].usnr;
 
-    let ticker = gs.globals.ticker;
+    let ticker = globals.ticker;
 
     // Set to debug because otherwise this is incredibly noisy
     log::debug!(
         "plr_cmd_move: current_position = ({},{})",
-        gs.characters[cn].x,
-        gs.characters[cn].y,
+        characters[cn].x,
+        characters[cn].y,
     );
-    gs.characters[cn].attack_cn = 0;
-    gs.characters[cn].goto_x = x;
-    gs.characters[cn].goto_y = y;
-    gs.characters[cn].misc_action = 0;
-    gs.characters[cn].cerrno = 0;
-    gs.characters[cn].data[12] = ticker;
+    characters[cn].attack_cn = 0;
+    characters[cn].goto_x = x;
+    characters[cn].goto_y = y;
+    characters[cn].misc_action = 0;
+    characters[cn].cerrno = 0;
+    characters[cn].data[12] = ticker;
 }
 
 /// Handle reset command
@@ -427,18 +498,26 @@ pub fn plr_cmd_move(gs: &mut GameState, nr: usize) {
 /// ongoing activity.
 ///
 /// # Arguments
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
+/// * `players` - Network player slots.
 /// * `nr` - Player slot index requesting the reset
-pub fn plr_cmd_reset(gs: &mut GameState, nr: usize) {
-    let cn = gs.players[nr].usnr;
-    let ticker = gs.globals.ticker;
-    gs.characters[cn].use_nr = 0;
-    gs.characters[cn].skill_nr = 0;
-    gs.characters[cn].attack_cn = 0;
-    gs.characters[cn].goto_x = 0;
-    gs.characters[cn].goto_y = 0;
-    gs.characters[cn].misc_action = 0;
-    gs.characters[cn].cerrno = 0;
-    gs.characters[cn].data[12] = ticker;
+pub fn plr_cmd_reset(
+    characters: &mut [core::types::Character],
+    globals: &core::types::Global,
+    players: &[crate::server::ServerPlayer],
+    nr: usize,
+) {
+    let cn = players[nr].usnr;
+    let ticker = globals.ticker;
+    characters[cn].use_nr = 0;
+    characters[cn].skill_nr = 0;
+    characters[cn].attack_cn = 0;
+    characters[cn].goto_x = 0;
+    characters[cn].goto_y = 0;
+    characters[cn].misc_action = 0;
+    characters[cn].cerrno = 0;
+    characters[cn].data[12] = ticker;
 }
 
 /// Handle skill use command
@@ -448,22 +527,28 @@ pub fn plr_cmd_reset(gs: &mut GameState, nr: usize) {
 /// initiating character. Validates indices and existence of the skill.
 ///
 /// # Arguments
+/// * `characters` - Character table.
+/// * `players` - Network player slots.
 /// * `nr` - Player slot index invoking the skill
-pub fn plr_cmd_skill(gs: &mut GameState, nr: usize) {
+pub fn plr_cmd_skill(
+    characters: &mut [core::types::Character],
+    players: &[crate::server::ServerPlayer],
+    nr: usize,
+) {
     let (n, co, cn) = {
         let n = u32::from_le_bytes([
-            gs.players[nr].inbuf[1],
-            gs.players[nr].inbuf[2],
-            gs.players[nr].inbuf[3],
-            gs.players[nr].inbuf[4],
+            players[nr].inbuf[1],
+            players[nr].inbuf[2],
+            players[nr].inbuf[3],
+            players[nr].inbuf[4],
         ]) as usize;
         let co = u32::from_le_bytes([
-            gs.players[nr].inbuf[5],
-            gs.players[nr].inbuf[6],
-            gs.players[nr].inbuf[7],
-            gs.players[nr].inbuf[8],
+            players[nr].inbuf[5],
+            players[nr].inbuf[6],
+            players[nr].inbuf[7],
+            players[nr].inbuf[8],
         ]) as usize;
-        (n, co, gs.players[nr].usnr)
+        (n, co, players[nr].usnr)
     };
 
     // sanity checks: skill index must be within available skill table
@@ -487,7 +572,7 @@ pub fn plr_cmd_skill(gs: &mut GameState, nr: usize) {
     }
 
     // ensure skill exists for this character
-    let has_skill = gs.characters[cn].skill[n][0] != 0;
+    let has_skill = characters[cn].skill[n][0] != 0;
     if !has_skill {
         player_logging::log_event(
             cn,
@@ -498,8 +583,8 @@ pub fn plr_cmd_skill(gs: &mut GameState, nr: usize) {
         return;
     }
 
-    gs.characters[cn].skill_nr = n as u16;
-    gs.characters[cn].skill_target1 = co as u16;
+    characters[cn].skill_nr = n as u16;
+    characters[cn].skill_target1 = co as u16;
 }
 
 /// Handle inventory look command
@@ -531,26 +616,34 @@ pub fn plr_cmd_inv_look(gs: &mut GameState, nr: usize) {
 /// the next tick.
 ///
 /// # Arguments
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
+/// * `players` - Network player slots.
 /// * `nr` - Player slot index issuing the use
-pub fn plr_cmd_use(gs: &mut GameState, nr: usize) {
+pub fn plr_cmd_use(
+    characters: &mut [core::types::Character],
+    globals: &core::types::Global,
+    players: &[crate::server::ServerPlayer],
+    nr: usize,
+) {
     let x = i32::from(u16::from_le_bytes([
-        gs.players[nr].inbuf[1],
-        gs.players[nr].inbuf[2],
+        players[nr].inbuf[1],
+        players[nr].inbuf[2],
     ]));
     let y = i32::from(u16::from_le_bytes([
-        gs.players[nr].inbuf[3],
-        gs.players[nr].inbuf[4],
+        players[nr].inbuf[3],
+        players[nr].inbuf[4],
     ]));
-    let cn = gs.players[nr].usnr;
+    let cn = players[nr].usnr;
 
-    let ticker = gs.globals.ticker;
-    gs.characters[cn].attack_cn = 0;
-    gs.characters[cn].goto_x = 0;
-    gs.characters[cn].misc_action = core::constants::DR_USE as u16;
-    gs.characters[cn].misc_target1 = x as u16;
-    gs.characters[cn].misc_target2 = y as u16;
-    gs.characters[cn].cerrno = 0;
-    gs.characters[cn].data[12] = ticker;
+    let ticker = globals.ticker;
+    characters[cn].attack_cn = 0;
+    characters[cn].goto_x = 0;
+    characters[cn].misc_action = core::constants::DR_USE as u16;
+    characters[cn].misc_target1 = x as u16;
+    characters[cn].misc_target2 = y as u16;
+    characters[cn].cerrno = 0;
+    characters[cn].data[12] = ticker;
 }
 
 /// Handle an auto-loot graves command.
@@ -612,7 +705,7 @@ pub fn plr_cmd_autoloot(gs: &mut GameState, nr: usize) {
     // Ownership check (mirrors use_bag).
     let owner = gs.characters[co].data[core::constants::CHD_CORPSEOWNER] as usize;
     if owner != 0 && owner != cn {
-        let may_attack = gs.may_attack_msg(cn, owner, false);
+        let may_attack = may_attack_msg(&gs.map, &gs.characters, &mut gs.outbox, cn, owner, false);
         let allowed_cn = gs.characters[owner].data[core::constants::CHD_ALLOW] as usize;
         if !may_attack && allowed_cn != cn {
             return;
@@ -657,14 +750,14 @@ pub fn plr_cmd_autoloot(gs: &mut GameState, nr: usize) {
 ///
 /// # Arguments
 ///
-/// * `gs` - Mutable reference to the full game state.
+/// * `players` - Network player slots.
 /// * `nr` - Player slot index issuing the command.
-pub fn plr_cmd_autoloot_config(gs: &mut GameState, nr: usize) {
-    let Some(config) = core::autoloot::AutolootConfig::from_wire_bytes(&gs.players[nr].inbuf[1..])
+pub fn plr_cmd_autoloot_config(players: &mut [crate::server::ServerPlayer], nr: usize) {
+    let Some(config) = core::autoloot::AutolootConfig::from_wire_bytes(&players[nr].inbuf[1..])
     else {
         return;
     };
-    gs.players[nr].autoloot = config;
+    players[nr].autoloot = config;
 }
 
 /// Handle inventory manipulation command
@@ -727,7 +820,7 @@ pub fn plr_cmd_inv(gs: &mut GameState, nr: usize) {
             return;
         }
 
-        gs.do_update_char(cn);
+        crate::state::stats::do_update_char(&mut gs.characters, cn);
 
         // Now handle citem/gold swap or placing citem into slot
         if (gs.characters[cn].citem & 0x80000000) != 0 {
@@ -736,7 +829,14 @@ pub fn plr_cmd_inv(gs: &mut GameState, nr: usize) {
                 gs.characters[cn].gold += tmpval as i32;
             }
             gs.characters[cn].citem = 0;
-        } else if gs.merge_item_stack(gs.characters[cn].citem as usize, tmp, 0) > 0 {
+        } else if merge_item_stack(
+            &mut gs.items,
+            &gs.item_templates,
+            gs.characters[cn].citem as usize,
+            tmp,
+            0,
+        ) > 0
+        {
             // Dropping a stack onto a matching one tops it up; leftovers stay on the cursor.
             let citem = gs.characters[cn].citem as usize;
             if gs.items[citem].used == core::constants::USE_EMPTY {
@@ -754,14 +854,16 @@ pub fn plr_cmd_inv(gs: &mut GameState, nr: usize) {
     if what == 1 {
         let stunned = gs.characters[cn].stunned > 0;
         if stunned {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Red,
                 "You have been stunned. You cannot swap items.\n",
             );
             return;
         }
-        let _ = gs.do_swap_item(cn, n);
+        let _ = do_swap_item(&mut gs.items, &mut gs.characters, &mut gs.outbox, cn, n);
         return;
     }
 
@@ -783,7 +885,7 @@ pub fn plr_cmd_inv(gs: &mut GameState, nr: usize) {
         }
         gs.characters[cn].citem = 0x80000000 | (n as u32);
         gs.characters[cn].gold -= n as i32;
-        gs.do_update_char(cn);
+        crate::state::stats::do_update_char(&mut gs.characters, cn);
         return;
     }
 
@@ -835,12 +937,18 @@ pub fn plr_cmd_inv(gs: &mut GameState, nr: usize) {
     }
 
     if what == core::constants::INV_DESTROY_CITEM as usize {
-        gs.do_trash_citem(cn);
+        do_trash_citem(&mut gs.items, &mut gs.characters, &mut gs.outbox, cn);
         return;
     }
 
     if what == core::constants::INV_SORT as usize {
-        gs.do_sort(cn, "");
+        do_sort(
+            &mut gs.items,
+            &gs.item_templates,
+            &mut gs.characters,
+            cn,
+            "",
+        );
         return;
     }
 
@@ -856,10 +964,15 @@ pub fn plr_cmd_inv(gs: &mut GameState, nr: usize) {
         if have < 2 {
             return;
         }
-        if let Some(split) = gs.split_item_stack(in_idx, split_amount.clamp(1, have - 1)) {
+        if let Some(split) = split_item_stack(
+            &mut gs.items,
+            &mut gs.characters,
+            in_idx,
+            split_amount.clamp(1, have - 1),
+        ) {
             gs.items[split].carried = cn as u16;
             gs.characters[cn].citem = split as u32;
-            gs.do_update_char(cn);
+            crate::state::stats::do_update_char(&mut gs.characters, cn);
         }
         return;
     }
@@ -925,7 +1038,9 @@ fn plr_move_by(gs: &mut GameState, cn: usize, dx: i16, dy: i16) {
             }
         }
         if blocked {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Red,
                 "Your feet are anchored by the earth!\n",
@@ -935,7 +1050,15 @@ fn plr_move_by(gs: &mut GameState, cn: usize, dx: i16, dy: i16) {
         }
     }
 
-    plr_map_remove(gs, cn);
+    plr_map_remove(
+        &mut gs.map,
+        &mut gs.items,
+        &mut gs.characters,
+        &gs.globals,
+        &mut gs.see_map,
+        &mut gs.vis,
+        cn,
+    );
 
     let ch = &mut gs.characters[cn];
     ch.frx = ch.x;
@@ -964,18 +1087,22 @@ fn plr_turn(gs: &mut GameState, cn: usize, dir: u8) {
 /// Compute the map tile directly in front of the character.
 ///
 /// # Arguments
-/// * `gs` - Active game state used to inspect character position.
+/// * `characters` - Character table.
 /// * `cn` - Character index performing the action.
 /// * `action` - Action name used for logging invalid directions.
 ///
 /// # Returns
 /// * `Some((map_index, x, y))` if the facing direction is valid.
 /// * `None` if the direction is invalid and `cerrno` was set.
-fn plr_front_tile(gs: &mut GameState, cn: usize, action: &str) -> Option<(usize, i32, i32)> {
+fn plr_front_tile(
+    characters: &mut [core::types::Character],
+    cn: usize,
+    action: &str,
+) -> Option<(usize, i32, i32)> {
     let (mut x, mut y, dir) = (
-        i32::from(gs.characters[cn].x),
-        i32::from(gs.characters[cn].y),
-        gs.characters[cn].dir,
+        i32::from(characters[cn].x),
+        i32::from(characters[cn].y),
+        characters[cn].dir,
     );
 
     match dir {
@@ -985,7 +1112,7 @@ fn plr_front_tile(gs: &mut GameState, cn: usize, action: &str) -> Option<(usize,
         core::constants::DX_RIGHT => x += 1,
         _ => {
             log::error!("{}: unknown dir {} for char {}", action, dir, cn);
-            gs.characters[cn].cerrno = core::constants::ERR_FAILED as u16;
+            characters[cn].cerrno = core::constants::ERR_FAILED as u16;
             return None;
         }
     }
@@ -997,14 +1124,17 @@ fn plr_front_tile(gs: &mut GameState, cn: usize, action: &str) -> Option<(usize,
 /// Compute the adjacent cardinal tile in front of the character, with bounds checks.
 ///
 /// # Arguments
-/// * `gs` - Active game state used to inspect character position.
+/// * `characters` - Character table.
 /// * `cn` - Character index performing the action.
 ///
 /// # Returns
 /// * `Some((map_index, x, y))` when the facing tile is on the map.
 /// * `None` if the facing direction is diagonal or would leave the map.
-fn plr_cardinal_front_tile(gs: &mut GameState, cn: usize) -> Option<(usize, i16, i16)> {
-    let ch = gs.characters[cn];
+fn plr_cardinal_front_tile(
+    characters: &[core::types::Character],
+    cn: usize,
+) -> Option<(usize, i16, i16)> {
+    let ch = characters[cn];
 
     match ch.dir {
         core::constants::DX_UP if ch.y > 0 => {
@@ -1219,7 +1349,7 @@ pub fn plr_turn_right(gs: &mut GameState, cn: usize) {
 pub fn plr_attack(gs: &mut GameState, cn: usize, is_surround: bool) {
     notify_character_tile(gs, cn);
 
-    let Some((m, x, y)) = plr_front_tile(gs, cn, "plr_attack") else {
+    let Some((m, x, y)) = plr_front_tile(&mut gs.characters, cn, "plr_attack") else {
         return;
     };
 
@@ -1240,7 +1370,13 @@ pub fn plr_attack(gs: &mut GameState, cn: usize, is_surround: bool) {
     }
 
     if co == 0 {
-        gs.do_character_log(cn, core::types::FontColor::Red, "Your target moved away!\n");
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
+            cn,
+            core::types::FontColor::Red,
+            "Your target moved away!\n",
+        );
         return;
     }
 
@@ -1263,7 +1399,7 @@ pub fn plr_attack(gs: &mut GameState, cn: usize, is_surround: bool) {
 pub fn plr_give(gs: &mut GameState, cn: usize) {
     notify_character_tile(gs, cn);
 
-    let Some((m, _, _)) = plr_front_tile(gs, cn, "plr_give") else {
+    let Some((m, _, _)) = plr_front_tile(&mut gs.characters, cn, "plr_give") else {
         return;
     };
 
@@ -1274,7 +1410,13 @@ pub fn plr_give(gs: &mut GameState, cn: usize) {
     }
 
     if co == 0 {
-        gs.do_character_log(cn, core::types::FontColor::Red, "Your target moved away!\n");
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
+            cn,
+            core::types::FontColor::Red,
+            "Your target moved away!\n",
+        );
         return;
     }
 
@@ -1300,8 +1442,17 @@ fn plr_social_action(
     let reference = ch.get_reference();
     let area_message = area_text.replace("{}", reference);
     notify_character_tile(gs, cn);
-    gs.do_character_log(cn, core::types::FontColor::Red, self_text);
-    gs.do_area_log(
+    do_character_log(
+        &gs.characters,
+        &mut gs.outbox,
+        cn,
+        core::types::FontColor::Red,
+        self_text,
+    );
+    do_area_log(
+        &gs.map,
+        &gs.characters,
+        &mut gs.outbox,
         cn,
         0,
         i32::from(ch.x),
@@ -1377,7 +1528,7 @@ pub fn plr_pickup(gs: &mut GameState, cn: usize) {
 
     gs.characters[cn].cerrno = core::constants::ERR_SUCCESS as u16;
 
-    gs.do_update_char(cn);
+    crate::state::stats::do_update_char(&mut gs.characters, cn);
 
     // Check if it's money
     let is_money =
@@ -1389,7 +1540,13 @@ pub fn plr_pickup(gs: &mut GameState, cn: usize) {
         gs.characters[cn].gold += value as i32;
 
         let message = format!("You got {}G {}S\n", value / 100, value % 100);
-        gs.do_character_log(cn, core::types::FontColor::Red, &message);
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
+            cn,
+            core::types::FontColor::Red,
+            &message,
+        );
 
         log::info!("Character {} took {}G {}S", cn, value / 100, value % 100);
 
@@ -1404,9 +1561,29 @@ pub fn plr_pickup(gs: &mut GameState, cn: usize) {
         gs.items[in_id as usize].y = 0;
 
         if active != 0 && light_active != 0 {
-            gs.do_add_light(i32::from(x), i32::from(y), -i32::from(light_active));
+            do_add_light(
+                &mut gs.map,
+                &gs.items,
+                &gs.characters,
+                &gs.globals,
+                &mut gs.see_map,
+                &mut gs.vis,
+                i32::from(x),
+                i32::from(y),
+                -i32::from(light_active),
+            );
         } else if light_inactive != 0 {
-            gs.do_add_light(i32::from(x), i32::from(y), -i32::from(light_inactive));
+            do_add_light(
+                &mut gs.map,
+                &gs.items,
+                &gs.characters,
+                &gs.globals,
+                &mut gs.see_map,
+                &mut gs.vis,
+                i32::from(x),
+                i32::from(y),
+                -i32::from(light_inactive),
+            );
         }
 
         return;
@@ -1447,9 +1624,29 @@ pub fn plr_pickup(gs: &mut GameState, cn: usize) {
     gs.items[in_id as usize].carried = cn as u16;
 
     if active != 0 && light_active != 0 {
-        gs.do_add_light(i32::from(x), i32::from(y), -i32::from(light_active));
+        do_add_light(
+            &mut gs.map,
+            &gs.items,
+            &gs.characters,
+            &gs.globals,
+            &mut gs.see_map,
+            &mut gs.vis,
+            i32::from(x),
+            i32::from(y),
+            -i32::from(light_active),
+        );
     } else if light_inactive != 0 {
-        gs.do_add_light(i32::from(x), i32::from(y), -i32::from(light_inactive));
+        do_add_light(
+            &mut gs.map,
+            &gs.items,
+            &gs.characters,
+            &gs.globals,
+            &mut gs.see_map,
+            &mut gs.vis,
+            i32::from(x),
+            i32::from(y),
+            -i32::from(light_inactive),
+        );
     }
 }
 
@@ -1495,7 +1692,7 @@ pub fn plr_wave(gs: &mut GameState, cn: usize) {
 pub fn plr_use(gs: &mut GameState, cn: usize) {
     notify_character_tile(gs, cn);
 
-    let Some((m, _, _)) = plr_cardinal_front_tile(gs, cn) else {
+    let Some((m, _, _)) = plr_cardinal_front_tile(&gs.characters, cn) else {
         gs.characters[cn].cerrno = core::constants::ERR_FAILED as u16;
         return;
     };
@@ -1552,7 +1749,7 @@ pub fn plr_drop(gs: &mut GameState, cn: usize) {
         return;
     }
 
-    let Some((m, x, y)) = plr_cardinal_front_tile(gs, cn) else {
+    let Some((m, x, y)) = plr_cardinal_front_tile(&gs.characters, cn) else {
         gs.characters[cn].cerrno = core::constants::ERR_FAILED as u16;
         return;
     };
@@ -1584,12 +1781,12 @@ pub fn plr_drop(gs: &mut GameState, cn: usize) {
     gs.characters[cn].citem = 0;
     gs.characters[cn].cerrno = core::constants::ERR_SUCCESS as u16;
 
-    gs.do_update_char(cn);
+    crate::state::stats::do_update_char(&mut gs.characters, cn);
 
     // Handle money
     let final_in_id = if in_id & 0x80000000 != 0 {
         let tmp = in_id & 0x7FFFFFFF;
-        let new_in = God::create_item(gs, 1); // blank template
+        let new_in = God::create_item(&mut gs.items, &gs.item_templates, &mut gs.characters, 1); // blank template
 
         if new_in.is_none() {
             gs.characters[cn].cerrno = core::constants::ERR_FAILED as u16;
@@ -1640,12 +1837,14 @@ pub fn plr_drop(gs: &mut GameState, cn: usize) {
         new_in as u32
     } else {
         // Check whether the item is allowed to be given/dropped
-        let may_drop = gs.do_maygive(cn, 0, in_id as usize);
+        let may_drop = do_maygive(&gs.items, cn, 0, in_id as usize);
         if !may_drop {
             // Restore cursor item and indicate failure
             gs.characters[cn].citem = in_id;
             gs.characters[cn].cerrno = core::constants::ERR_FAILED as u16;
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Red,
                 "You are not allowed to do that!\n",
@@ -1669,9 +1868,29 @@ pub fn plr_drop(gs: &mut GameState, cn: usize) {
     gs.items[final_in_id as usize].carried = 0;
 
     if active != 0 && light_active != 0 {
-        gs.do_add_light(i32::from(x), i32::from(y), i32::from(light_active));
+        do_add_light(
+            &mut gs.map,
+            &gs.items,
+            &gs.characters,
+            &gs.globals,
+            &mut gs.see_map,
+            &mut gs.vis,
+            i32::from(x),
+            i32::from(y),
+            i32::from(light_active),
+        );
     } else if light_inactive != 0 {
-        gs.do_add_light(i32::from(x), i32::from(y), i32::from(light_inactive));
+        do_add_light(
+            &mut gs.map,
+            &gs.items,
+            &gs.characters,
+            &gs.globals,
+            &mut gs.see_map,
+            &mut gs.vis,
+            i32::from(x),
+            i32::from(y),
+            i32::from(light_inactive),
+        );
     }
 }
 
@@ -1764,10 +1983,10 @@ pub fn plr_misc(gs: &mut GameState, cn: usize) {
 /// Reset a character's animation status using an explicit game state.
 ///
 /// # Arguments
-/// * `gs` - Active game state used to mutate the character.
+/// * `characters` - Character table.
 /// * `cn` - Character index whose status should be reset.
-pub fn plr_reset_status(gs: &mut GameState, cn: usize) {
-    gs.characters[cn].status = match gs.characters[cn].dir {
+pub fn plr_reset_status(characters: &mut [core::types::Character], cn: usize) {
+    characters[cn].status = match characters[cn].dir {
         core::constants::DX_UP => 0,
         core::constants::DX_DOWN => 1,
         core::constants::DX_LEFT => 2,
@@ -1779,10 +1998,10 @@ pub fn plr_reset_status(gs: &mut GameState, cn: usize) {
         _ => {
             log::error!(
                 "plr_reset_status: illegal value for dir: {} for char {}",
-                gs.characters[cn].dir,
+                characters[cn].dir,
                 cn
             );
-            gs.characters[cn].dir = core::constants::DX_UP;
+            characters[cn].dir = core::constants::DX_UP;
             0
         }
     };
@@ -1796,22 +2015,24 @@ pub fn plr_reset_status(gs: &mut GameState, cn: usize) {
 /// movement-blocking either.
 ///
 /// # Arguments
+/// * `map` - World map tiles.
+/// * `items` - Item table.
 /// * `m` - Map index to inspect
 ///
 /// # Returns
 /// `true` if tile is a valid empty target, `false` otherwise
-pub fn plr_check_target(gs: &mut GameState, m: usize) -> bool {
-    if gs.map[m].ch != 0 || gs.map[m].to_ch != 0 {
+pub fn plr_check_target(map: &[core::types::Map], items: &[core::types::Item], m: usize) -> bool {
+    if map[m].ch != 0 || map[m].to_ch != 0 {
         return false;
     }
 
-    if (gs.map[m].flags & u64::from(core::constants::MF_MOVEBLOCK)) != 0 {
+    if (map[m].flags & u64::from(core::constants::MF_MOVEBLOCK)) != 0 {
         return false;
     }
 
-    let it_id = gs.map[m].it;
+    let it_id = map[m].it;
     if it_id != 0 {
-        (gs.items[it_id as usize].flags & core::constants::ItemFlags::IF_MOVEBLOCK.bits()) == 0
+        (items[it_id as usize].flags & core::constants::ItemFlags::IF_MOVEBLOCK.bits()) == 0
     } else {
         true
     }
@@ -1823,17 +2044,24 @@ pub fn plr_check_target(gs: &mut GameState, m: usize) -> bool {
 /// `to_ch`. Uses `plr_check_target` to validate the tile first.
 ///
 /// # Arguments
+/// * `map` - World map tiles.
+/// * `items` - Item table.
 /// * `m` - Map index to set as target
 /// * `cn` - Character index that will be the target occupant
 ///
 /// # Returns
 /// `true` on success, `false` if tile is not a valid target
-pub fn plr_set_target(gs: &mut GameState, m: usize, cn: usize) -> bool {
-    if !plr_check_target(gs, m) {
+pub fn plr_set_target(
+    map: &mut [core::types::Map],
+    items: &[core::types::Item],
+    m: usize,
+    cn: usize,
+) -> bool {
+    if !plr_check_target(map, items, m) {
         return false;
     }
 
-    gs.map[m].to_ch = cn as u32;
+    map[m].to_ch = cn as u32;
 
     true
 }
@@ -1847,7 +2075,7 @@ pub fn plr_set_target(gs: &mut GameState, m: usize, cn: usize) -> bool {
 /// # Arguments
 /// * `cn` - Character index to perform driver actions for
 pub fn plr_doact(gs: &mut GameState, cn: usize) {
-    plr_reset_status(gs, cn);
+    plr_reset_status(&mut gs.characters, cn);
     // The action that just finished may have killed the character (trap,
     // deathtrap); a corpse must not get a driver tick.
     if gs.characters[cn].group_active()
@@ -1885,7 +2113,8 @@ pub fn send_set_char_talents(gs: &mut GameState, nr: usize) {
 /// * `nr` - Player slot index.
 pub fn send_set_char_rune_state(gs: &mut GameState, nr: usize) {
     let cn = gs.players[nr].usnr;
-    let (active_rune, cooldown_remaining_ticks) = crate::player::seyan_runes::rune_state(gs, cn);
+    let (active_rune, cooldown_remaining_ticks) =
+        crate::player::seyan_runes::rune_state(&gs.characters, &gs.globals, cn);
     let mut buf: [u8; 4] = [0; 4];
     buf[0] = ServerCommandType::SetCharRuneState as u8;
     buf[1] = active_rune;
@@ -2007,7 +2236,7 @@ pub fn plr_cmd_learn_talent(gs: &mut GameState, nr: usize) {
         }
     };
     let cn = gs.players[nr].usnr;
-    match crate::player::talent_trees::learn_talent(gs, cn, slot) {
+    match crate::player::talent_trees::learn_talent(&mut gs.characters, cn, slot) {
         Ok(()) => {
             log::info!(
                 "Player {} (cn={}) learned talent slot {:?}",
@@ -2043,7 +2272,14 @@ pub fn plr_cmd_learn_talent(gs: &mut GameState, nr: usize) {
 /// * `nr` - Player slot index issuing the command.
 pub fn plr_cmd_reset_talents(gs: &mut GameState, nr: usize) {
     let cn = gs.players[nr].usnr;
-    crate::player::talent_trees::reset_talents(gs, cn);
+    crate::player::talent_trees::reset_talents(
+        &mut gs.items,
+        &mut gs.characters,
+        &gs.character_templates,
+        &mut gs.outbox,
+        &mut gs.talent_primary_hit_counts,
+        cn,
+    );
     log::info!(
         "Player {} (cn={}) reset all talent points",
         c_string_to_str(&gs.characters[cn].name),
@@ -2064,7 +2300,8 @@ pub fn plr_cmd_reset_talents(gs: &mut GameState, nr: usize) {
 pub fn plr_cmd_set_active_rune(gs: &mut GameState, nr: usize) {
     let rune_idx = gs.players[nr].inbuf[1];
     let cn = gs.players[nr].usnr;
-    match crate::player::seyan_runes::set_active_rune(gs, cn, rune_idx) {
+    match crate::player::seyan_runes::set_active_rune(&mut gs.characters, &gs.globals, cn, rune_idx)
+    {
         Ok(()) => {
             log::info!(
                 "Player {} (cn={}) activated rune {}",
@@ -2300,7 +2537,7 @@ mod tests {
             let mut packet = [0u8; 5];
             packet[1..5].copy_from_slice(&123_456u32.to_le_bytes());
             write_inbuf(gs, nr, &packet);
-            plr_cmd_ctick(gs, nr);
+            plr_cmd_ctick(&gs.globals, &mut gs.players, nr);
             assert_eq!(gs.players[nr].rtick, 123_456);
             assert_eq!(gs.players[nr].lasttick, 777);
         });
@@ -2373,7 +2610,7 @@ mod tests {
             gs.characters[cn].attack_cn = 9;
             let packet = build_u32_packet(2);
             write_inbuf(gs, nr, &packet);
-            plr_cmd_give(gs, nr);
+            plr_cmd_give(&mut gs.characters, &gs.globals, &gs.players, nr);
             assert_eq!(gs.characters[cn].attack_cn, 0);
             assert_eq!(
                 gs.characters[cn].misc_action,
@@ -2393,7 +2630,7 @@ mod tests {
             packet[1..3].copy_from_slice(&(13u16).to_le_bytes());
             packet[3..5].copy_from_slice(&(17u16).to_le_bytes());
             write_inbuf(gs, nr, &packet);
-            plr_cmd_turn(gs, nr);
+            plr_cmd_turn(&mut gs.characters, &gs.globals, &gs.players, nr);
             assert_eq!(
                 gs.characters[cn].misc_action,
                 core::constants::DR_TURN as u16
@@ -2404,7 +2641,7 @@ mod tests {
 
             gs.characters[cn].flags |= CharacterFlags::BuildMode.bits();
             gs.characters[cn].misc_action = 0;
-            plr_cmd_turn(gs, nr);
+            plr_cmd_turn(&mut gs.characters, &gs.globals, &gs.players, nr);
             assert_eq!(
                 gs.characters[cn].misc_action,
                 core::constants::DR_TURN as u16
@@ -2424,7 +2661,7 @@ mod tests {
             packet[3..5].copy_from_slice(&(14u16).to_le_bytes());
             write_inbuf(gs, nr, &packet);
 
-            plr_cmd_drop(gs, nr);
+            plr_cmd_drop(&mut gs.characters, &gs.globals, &gs.players, nr);
             assert_eq!(
                 gs.characters[cn].misc_action,
                 core::constants::DR_DROP as u16
@@ -2435,7 +2672,7 @@ mod tests {
 
             gs.characters[cn].flags |= CharacterFlags::BuildMode.bits();
             gs.characters[cn].misc_action = 0;
-            plr_cmd_drop(gs, nr);
+            plr_cmd_drop(&mut gs.characters, &gs.globals, &gs.players, nr);
             assert_eq!(
                 gs.characters[cn].misc_action,
                 core::constants::DR_DROP as u16
@@ -2444,7 +2681,7 @@ mod tests {
             assert_eq!(gs.characters[cn].misc_target2, 14);
 
             gs.characters[cn].misc_action = 0;
-            plr_cmd_drop(gs, nr);
+            plr_cmd_drop(&mut gs.characters, &gs.globals, &gs.players, nr);
             assert_eq!(
                 gs.characters[cn].misc_action,
                 core::constants::DR_DROP as u16
@@ -2477,7 +2714,7 @@ mod tests {
             write_inbuf(gs, nr, &packet);
 
             gs.characters[cn].flags |= CharacterFlags::BuildMode.bits();
-            plr_cmd_pickup(gs, nr);
+            plr_cmd_pickup(&mut gs.characters, &gs.globals, &gs.players, nr);
             assert_eq!(
                 gs.characters[cn].misc_action,
                 core::constants::DR_PICKUP as u16
@@ -2489,7 +2726,7 @@ mod tests {
 
             gs.characters[cn].flags &= !CharacterFlags::BuildMode.bits();
             gs.globals.ticker = 90;
-            plr_cmd_pickup(gs, nr);
+            plr_cmd_pickup(&mut gs.characters, &gs.globals, &gs.players, nr);
             assert_eq!(
                 gs.characters[cn].misc_action,
                 core::constants::DR_PICKUP as u16
@@ -2518,7 +2755,7 @@ mod tests {
             gs.globals.ticker = 314;
 
             write_inbuf(gs, nr, &build_u32_packet(target as u32));
-            plr_cmd_attack(gs, nr);
+            plr_cmd_attack(&gs.map, &mut gs.characters, &gs.globals, &gs.players, nr);
 
             assert_eq!(gs.characters[cn].attack_cn, target as u16);
             assert_eq!(gs.characters[cn].goto_x, 0);
@@ -2536,11 +2773,11 @@ mod tests {
         with_test_gs(|gs| {
             let (cn, nr) = add_test_player(gs);
             write_inbuf(gs, nr, &build_u16_packet(2));
-            plr_cmd_mode(gs, nr);
+            plr_cmd_mode(&mut gs.characters, &gs.players, nr);
             assert_eq!(gs.characters[cn].mode, 2);
 
             write_inbuf(gs, nr, &build_u16_packet(3));
-            plr_cmd_mode(gs, nr);
+            plr_cmd_mode(&mut gs.characters, &gs.players, nr);
             assert_eq!(gs.characters[cn].mode, 2);
         });
     }
@@ -2554,7 +2791,7 @@ mod tests {
             move_packet[1..3].copy_from_slice(&(15u16).to_le_bytes());
             move_packet[3..5].copy_from_slice(&(18u16).to_le_bytes());
             write_inbuf(gs, nr, &move_packet);
-            plr_cmd_move(gs, nr);
+            plr_cmd_move(&mut gs.characters, &gs.globals, &gs.players, nr);
             assert_eq!(gs.characters[cn].goto_x, 15);
             assert_eq!(gs.characters[cn].goto_y, 18);
             assert_eq!(gs.characters[cn].data[12], 5150);
@@ -2563,7 +2800,7 @@ mod tests {
             gs.characters[cn].skill_nr = 9;
             gs.characters[cn].attack_cn = 5;
             gs.characters[cn].misc_action = 8;
-            plr_cmd_reset(gs, nr);
+            plr_cmd_reset(&mut gs.characters, &gs.globals, &gs.players, nr);
             assert_eq!(gs.characters[cn].use_nr, 0);
             assert_eq!(gs.characters[cn].skill_nr, 0);
             assert_eq!(gs.characters[cn].attack_cn, 0);
@@ -2584,11 +2821,11 @@ mod tests {
             packet[1..5].copy_from_slice(&(skills::SK_LIGHT as u32).to_le_bytes());
             packet[5..9].copy_from_slice(&(target as u32).to_le_bytes());
             write_inbuf(gs, nr, &packet);
-            plr_cmd_skill(gs, nr);
+            plr_cmd_skill(&mut gs.characters, &gs.players, nr);
             assert_eq!(gs.characters[cn].skill_nr, 0);
 
             gs.characters[cn].skill[skills::SK_LIGHT][0] = 1;
-            plr_cmd_skill(gs, nr);
+            plr_cmd_skill(&mut gs.characters, &gs.players, nr);
             assert_eq!(gs.characters[cn].skill_nr, skills::SK_LIGHT as u16);
             assert_eq!(gs.characters[cn].skill_target1, target as u16);
         });
@@ -2625,7 +2862,7 @@ mod tests {
             packet[1..3].copy_from_slice(&(14u16).to_le_bytes());
             packet[3..5].copy_from_slice(&(9u16).to_le_bytes());
             write_inbuf(gs, nr, &packet);
-            plr_cmd_use(gs, nr);
+            plr_cmd_use(&mut gs.characters, &gs.globals, &gs.players, nr);
             assert_eq!(
                 gs.characters[cn].misc_action,
                 core::constants::DR_USE as u16
@@ -2707,7 +2944,7 @@ mod tests {
             let mut packet = [0u8; 5];
             packet[1..5].copy_from_slice(&cfg.to_wire_bytes());
             write_inbuf(gs, nr, &packet);
-            plr_cmd_autoloot_config(gs, nr);
+            plr_cmd_autoloot_config(&mut gs.players, nr);
             assert_eq!(gs.players[nr].autoloot, cfg);
 
             let corpse = 2;
@@ -3215,20 +3452,20 @@ mod tests {
             gs.characters[cn].y = 10;
             gs.characters[cn].dir = core::constants::DX_UP;
             assert_eq!(
-                plr_front_tile(gs, cn, "test"),
+                plr_front_tile(&mut gs.characters, cn, "test"),
                 Some((map_index(10, 9), 10, 9))
             );
             assert_eq!(
-                plr_cardinal_front_tile(gs, cn),
+                plr_cardinal_front_tile(&gs.characters, cn),
                 Some((map_index(10, 9), 10, 9))
             );
 
             gs.characters[cn].dir = 99;
-            assert_eq!(plr_front_tile(gs, cn, "bad"), None);
+            assert_eq!(plr_front_tile(&mut gs.characters, cn, "bad"), None);
             assert_eq!(gs.characters[cn].cerrno, core::constants::ERR_FAILED as u16);
 
             gs.characters[cn].dir = core::constants::DX_LEFTUP;
-            assert_eq!(plr_cardinal_front_tile(gs, cn), None);
+            assert_eq!(plr_cardinal_front_tile(&gs.characters, cn), None);
         });
     }
 
@@ -3415,11 +3652,11 @@ mod tests {
             assert_eq!(gs.characters[cn].cerrno, core::constants::ERR_FAILED as u16);
 
             gs.characters[cn].dir = core::constants::DX_LEFTDOWN;
-            plr_reset_status(gs, cn);
+            plr_reset_status(&mut gs.characters, cn);
             assert_eq!(gs.characters[cn].status, 5);
 
             gs.characters[cn].dir = 255;
-            plr_reset_status(gs, cn);
+            plr_reset_status(&mut gs.characters, cn);
             assert_eq!(gs.characters[cn].dir, core::constants::DX_UP);
             assert_eq!(gs.characters[cn].status, 0);
         });
@@ -3431,13 +3668,13 @@ mod tests {
             let (cn, _) = add_test_player(gs);
             let target_tile = map_index(11, 10);
 
-            assert!(plr_check_target(gs, target_tile));
-            assert!(plr_set_target(gs, target_tile, cn));
+            assert!(plr_check_target(&gs.map, &gs.items, target_tile));
+            assert!(plr_set_target(&mut gs.map, &gs.items, target_tile, cn));
             assert_eq!(gs.map[target_tile].to_ch, cn as u32);
 
             gs.map[target_tile].to_ch = 0;
             gs.map[target_tile].ch = 3;
-            assert!(!plr_check_target(gs, target_tile));
+            assert!(!plr_check_target(&gs.map, &gs.items, target_tile));
             gs.map[target_tile].ch = 0;
 
             configure_item(
@@ -3450,7 +3687,7 @@ mod tests {
                 10,
                 Some((11, 10)),
             );
-            assert!(!plr_check_target(gs, target_tile));
+            assert!(!plr_check_target(&gs.map, &gs.items, target_tile));
 
             gs.characters[cn].dir = core::constants::DX_RIGHTDOWN;
             gs.characters[cn].status = 99;

@@ -5,6 +5,8 @@
 // `helpers.rs` and other modules; keep this file as a container for any
 // direct ports from the original `lab9.cpp`/`lab9.h` if they are added.
 
+use crate::state::logging::{do_area_sound, do_character_log, do_sayx};
+use crate::state::visibility::{add_lights, do_char_can_see, remove_lights, reset_go};
 use core::{constants::ItemFlags, types::Character};
 
 use crate::{game_state::GameState, god::God, helpers};
@@ -654,7 +656,7 @@ pub fn lab9_initialize(gs: &mut GameState) {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state containing Labyrinth 9 state.
+/// * `lab9` - Labyrinth 9 state.
 /// * `idx` - Riddle giver slot index.
 ///
 /// # Returns
@@ -664,22 +666,29 @@ pub fn lab9_initialize(gs: &mut GameState) {
 /// # Panics
 ///
 /// * Panics if `idx` is not a valid riddle giver slot.
-pub fn lab9_get_guesser(gs: &GameState, idx: usize) -> i32 {
-    gs.lab9.guesser[idx]
+pub fn lab9_get_guesser(lab9: &crate::lab9::Labyrinth9, idx: usize) -> i32 {
+    lab9.guesser[idx]
 }
 
 /// Ticks down the active riddle timeout for a Labyrinth 9 riddle giver.
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state containing characters and Labyrinth 9 state.
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
+/// * `lab9` - Labyrinth 9 state.
 /// * `riddler_id` - Character index of the riddle giver.
 ///
 /// # Panics
 ///
 /// * Panics if `riddler_id` is not a valid character index.
-pub fn lab9_tick_riddle_timeout(gs: &mut GameState, riddler_id: usize) {
-    let area_of_knowledge = gs.characters[riddler_id].data[72];
+pub fn lab9_tick_riddle_timeout(
+    characters: &mut [core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    lab9: &mut crate::lab9::Labyrinth9,
+    riddler_id: usize,
+) {
+    let area_of_knowledge = characters[riddler_id].data[72];
     if !(core::constants::RIDDLE_MIN_AREA..=core::constants::RIDDLE_MAX_AREA)
         .contains(&area_of_knowledge)
     {
@@ -687,20 +696,22 @@ pub fn lab9_tick_riddle_timeout(gs: &mut GameState, riddler_id: usize) {
     }
 
     let guesser_index = (area_of_knowledge - core::constants::RIDDLE_MIN_AREA) as usize;
-    if gs.lab9.riddle_timeout[guesser_index] > 0 {
-        gs.lab9.riddle_timeout[guesser_index] -= 1;
-        if gs.lab9.riddle_timeout[guesser_index] <= 0 {
-            let guesser_id = gs.lab9.guesser[guesser_index];
+    if lab9.riddle_timeout[guesser_index] > 0 {
+        lab9.riddle_timeout[guesser_index] -= 1;
+        if lab9.riddle_timeout[guesser_index] <= 0 {
+            let guesser_id = lab9.guesser[guesser_index];
             if guesser_id > 0 {
                 let guesser_usize = guesser_id as usize;
-                if guesser_usize < gs.characters.len() && gs.characters[guesser_usize].is_player() {
-                    gs.characters[guesser_usize].data[core::constants::CHD_RIDDLER] = 0;
+                if guesser_usize < characters.len() && characters[guesser_usize].is_player() {
+                    characters[guesser_usize].data[core::constants::CHD_RIDDLER] = 0;
                 }
             }
-            gs.lab9.guesser[guesser_index] = 0;
+            lab9.guesser[guesser_index] = 0;
 
-            let riddler_name = gs.characters[riddler_id].get_name().to_owned();
-            gs.do_character_log(
+            let riddler_name = characters[riddler_id].get_name().to_owned();
+            do_character_log(
+                characters,
+                outbox,
                 riddler_id,
                 core::types::FontColor::Yellow,
                 &format!(
@@ -769,7 +780,16 @@ pub fn lab9_guesser_says(gs: &mut GameState, character_id: usize, text: &str) ->
         return false;
     }
 
-    let can_see_riddler = gs.do_char_can_see(character_id, riddler_usize);
+    let can_see_riddler = do_char_can_see(
+        &gs.map,
+        &gs.items,
+        &gs.characters,
+        &gs.globals,
+        &mut gs.see_map,
+        &mut gs.vis,
+        character_id,
+        riddler_usize,
+    );
 
     if can_see_riddler == 0 {
         return false;
@@ -811,14 +831,11 @@ pub fn lab9_guesser_says(gs: &mut GameState, character_id: usize, text: &str) ->
 
     if found {
         let char_name = gs.characters[character_id].get_name().to_owned();
-        gs.do_sayx(
-            riddler as usize,
-            format!(
+        do_sayx(&gs.map, &mut gs.characters, &mut gs.outbox, riddler as usize, format!(
                 "That's absolutely correct, {}! \nFor solving my riddle, I will advance you in your quest. \nClose your eyes and...\n",
                 char_name
             )
-            .as_str(),
-        );
+            .as_str());
 
         if God::transfer_char(
             gs,
@@ -833,7 +850,10 @@ pub fn lab9_guesser_says(gs: &mut GameState, character_id: usize, text: &str) ->
                 "Failed to transfer character {} to destination after solving riddle.",
                 character_id
             );
-            gs.do_sayx(
+            do_sayx(
+                &gs.map,
+                &mut gs.characters,
+                &mut gs.outbox,
                 riddler as usize,
                 "Oops! Something went wrong. Please try again a bit later.\n",
             );
@@ -847,7 +867,10 @@ pub fn lab9_guesser_says(gs: &mut GameState, character_id: usize, text: &str) ->
     };
 
     if riddle_attempts > 0 {
-        gs.do_sayx(
+        do_sayx(
+            &gs.map,
+            &mut gs.characters,
+            &mut gs.outbox,
             riddler as usize,
             format!(
                 "Sorry, that's not right. You have {} more attempt{}!\n",
@@ -857,7 +880,10 @@ pub fn lab9_guesser_says(gs: &mut GameState, character_id: usize, text: &str) ->
             .as_str(),
         );
     } else {
-        gs.do_sayx(
+        do_sayx(
+            &gs.map,
+            &mut gs.characters,
+            &mut gs.outbox,
             riddler as usize,
             "Sorry, that's not right. Now you'll have to bring me the book again to start over!\n",
         );
@@ -872,34 +898,47 @@ pub fn lab9_guesser_says(gs: &mut GameState, character_id: usize, text: &str) ->
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state containing characters and Labyrinth 9 state.
+/// * `map` - World map tiles.
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
+/// * `lab9` - Labyrinth 9 state.
 /// * `riddler_id` - Riddle giver character index.
 /// * `character_id` - Character index receiving the riddle.
 ///
 /// # Panics
 ///
 /// * Panics if either character index or the riddler's riddle area is invalid.
-pub fn lab9_pose_riddle(gs: &mut GameState, riddler_id: usize, character_id: usize) {
+pub fn lab9_pose_riddle(
+    map: &[core::types::Map],
+    characters: &mut [core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    lab9: &mut crate::lab9::Labyrinth9,
+    riddler_id: usize,
+    character_id: usize,
+) {
     let riddle_index =
-        (gs.characters[riddler_id].data[72] - core::constants::RIDDLE_MIN_AREA) as usize;
+        (characters[riddler_id].data[72] - core::constants::RIDDLE_MIN_AREA) as usize;
 
     let riddle_number = 1 + helpers::random_mod(core::constants::MAX_RIDDLES as u32);
     let question = RIDDLES[riddle_index][riddle_number as usize - 1].question;
-    gs.lab9.guesser[riddle_index] = character_id as i32;
-    gs.lab9.riddleno[riddle_index] = riddle_number as i32;
-    gs.lab9.riddle_timeout[riddle_index] = core::constants::RIDDLE_TIMEOUT;
-    gs.lab9.riddle_attempts[riddle_index] = core::constants::RIDDLE_ATTEMPTS;
-    gs.do_sayx(
+    lab9.guesser[riddle_index] = character_id as i32;
+    lab9.riddleno[riddle_index] = riddle_number as i32;
+    lab9.riddle_timeout[riddle_index] = core::constants::RIDDLE_TIMEOUT;
+    lab9.riddle_attempts[riddle_index] = core::constants::RIDDLE_ATTEMPTS;
+    do_sayx(
+        map,
+        characters,
+        outbox,
         riddler_id,
         format!(
             "Here is a riddle. You have 3 minutes and {} attempts to say the correct answer.\n",
-            gs.lab9.riddle_attempts[riddle_index],
+            lab9.riddle_attempts[riddle_index],
         )
         .as_str(),
     );
-    gs.do_sayx(riddler_id, question);
+    do_sayx(map, characters, outbox, riddler_id, question);
 
-    gs.characters[character_id].data[core::constants::CHD_RIDDLER] = riddler_id as i32;
+    characters[character_id].data[core::constants::CHD_RIDDLER] = riddler_id as i32;
 }
 
 fn lab9_check_door(gs: &mut GameState, bankno: i32) -> bool {
@@ -961,9 +1000,18 @@ fn lab9_check_door(gs: &mut GameState, bankno: i32) -> bool {
                 i32::from(gs.items[item_idx].x),
                 i32::from(gs.items[item_idx].y),
             );
-            gs.do_area_sound(0, 0, ix, iy, 10);
-            gs.reset_go(ix, iy);
-            gs.add_lights(ix, iy);
+            do_area_sound(&gs.map, &gs.characters, &mut gs.outbox, 0, 0, ix, iy, 10);
+            reset_go(&gs.map, &mut gs.see_map, &mut gs.vis, ix, iy);
+            add_lights(
+                &mut gs.map,
+                &mut gs.items,
+                &gs.characters,
+                &gs.globals,
+                &mut gs.see_map,
+                &mut gs.vis,
+                ix,
+                iy,
+            );
         }
         true
     } else {
@@ -979,9 +1027,18 @@ fn lab9_check_door(gs: &mut GameState, bankno: i32) -> bool {
                 i32::from(gs.items[item_idx].x),
                 i32::from(gs.items[item_idx].y),
             );
-            gs.do_area_sound(0, 0, ix, iy, 10);
-            gs.reset_go(ix, iy);
-            gs.add_lights(ix, iy);
+            do_area_sound(&gs.map, &gs.characters, &mut gs.outbox, 0, 0, ix, iy, 10);
+            reset_go(&gs.map, &mut gs.see_map, &mut gs.vis, ix, iy);
+            add_lights(
+                &mut gs.map,
+                &mut gs.items,
+                &gs.characters,
+                &gs.globals,
+                &mut gs.see_map,
+                &mut gs.vis,
+                ix,
+                iy,
+            );
         }
         false
     }
@@ -1083,10 +1140,12 @@ pub fn lab9_use_switch(gs: &mut GameState, cn: usize, item_id: i32) -> bool {
     let iy = i32::from(gs.items[item_id as usize].y);
     let bank_no = gs.items[item_id as usize].data[0] as i32;
 
-    gs.do_area_sound(0, 0, ix, iy, 10);
+    do_area_sound(&gs.map, &gs.characters, &mut gs.outbox, 0, 0, ix, iy, 10);
 
     if lab9_check_door(gs, bank_no) {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Green,
             "You hear a door open nearby.\n",
@@ -1132,7 +1191,9 @@ pub fn lab9_use_door(gs: &mut GameState, cn: usize, item_id: i32) -> bool {
             && (i32::from(character_x) > i32::from(item_x)
                 || i32::from(character_y) < i32::from(item_y))
         {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Red,
                 "It's locked and no key will open it.\n",
@@ -1141,10 +1202,34 @@ pub fn lab9_use_door(gs: &mut GameState, cn: usize, item_id: i32) -> bool {
         }
     }
 
-    gs.reset_go(i32::from(item_x), i32::from(item_y));
-    gs.remove_lights(i32::from(item_x), i32::from(item_y));
+    reset_go(
+        &gs.map,
+        &mut gs.see_map,
+        &mut gs.vis,
+        i32::from(item_x),
+        i32::from(item_y),
+    );
+    remove_lights(
+        &mut gs.map,
+        &mut gs.items,
+        &gs.characters,
+        &gs.globals,
+        &mut gs.see_map,
+        &mut gs.vis,
+        i32::from(item_x),
+        i32::from(item_y),
+    );
 
-    gs.do_area_sound(0, 0, i32::from(item_x), i32::from(item_y), 10);
+    do_area_sound(
+        &gs.map,
+        &gs.characters,
+        &mut gs.outbox,
+        0,
+        0,
+        i32::from(item_x),
+        i32::from(item_y),
+        10,
+    );
 
     let is_active = gs.items[item_id as usize].active;
 
@@ -1162,8 +1247,23 @@ pub fn lab9_use_door(gs: &mut GameState, cn: usize, item_id: i32) -> bool {
         lab9_reset_bank(gs, bank_no, false);
     }
 
-    gs.reset_go(i32::from(item_x), i32::from(item_y));
-    gs.add_lights(i32::from(item_x), i32::from(item_y));
+    reset_go(
+        &gs.map,
+        &mut gs.see_map,
+        &mut gs.vis,
+        i32::from(item_x),
+        i32::from(item_y),
+    );
+    add_lights(
+        &mut gs.map,
+        &mut gs.items,
+        &gs.characters,
+        &gs.globals,
+        &mut gs.see_map,
+        &mut gs.vis,
+        i32::from(item_x),
+        i32::from(item_y),
+    );
 
     if cn != 0 {
         let character_position = (

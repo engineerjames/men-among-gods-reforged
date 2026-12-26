@@ -1,3 +1,21 @@
+use crate::state::admin::{
+    do_look_player_depot, do_look_player_equipment, do_look_player_inventory,
+};
+use crate::state::combat::{do_enemy, do_spellignore};
+use crate::state::communication::{
+    do_gtell, do_itell, do_noshout, do_nostaff, do_notell, do_shout, do_stell, do_tell,
+    resolve_char_target,
+};
+use crate::state::economy::{
+    do_balance, do_check_pent_count, do_deposit, do_gold, do_lag, do_view_exp_to_rank, do_withdraw,
+};
+use crate::state::inventory::{do_sort, do_trash_citem};
+use crate::state::logging::{do_announce, do_area_log, do_caution, do_character_log};
+use crate::state::player_actions::{
+    do_afk, do_allow, do_fightback, do_follow, do_group, do_help, do_ignore, do_mark, do_seen,
+    resolve_allow_target,
+};
+use crate::state::stats::do_update_char;
 use core::constants::CharacterFlags;
 use core::string_operations::c_string_to_str;
 use core::talent_trees::{TalentStatBonuses, talent_stat_bonuses};
@@ -433,156 +451,16 @@ fn format_talent_bonus_lines(bonuses: &TalentStatBonuses) -> Vec<String> {
 }
 
 impl GameState {
-    /// Creates a note item with custom text for the character.
-    ///
-    /// # Arguments
-    ///
-    /// * `cn` - Character number (index)
-    /// * `text` - The note text to create
-    pub(crate) fn do_create_note(&mut self, cn: usize, text: &str) {
-        if text.is_empty() {
-            return;
-        }
-        if text.len() >= 199 {
-            return;
-        }
-
-        log::info!("created note: {}.", text);
-
-        for m in 0..40 {
-            let slot = self.characters[cn].item[m];
-            if slot == 0
-                && let Some(in_idx) = God::create_item(self, 132)
-            {
-                self.items[in_idx].temp = 0;
-                self.items[in_idx].description = [0; 200];
-                let bytes = text.as_bytes();
-                let length_to_copy =
-                    std::cmp::min(bytes.len(), self.items[in_idx].description.len());
-                self.items[in_idx].description[..length_to_copy]
-                    .copy_from_slice(&bytes[..length_to_copy]);
-
-                self.items[in_idx].flags |= core::constants::ItemFlags::IF_NOEXPIRE.bits();
-                self.items[in_idx].carried = cn as u16;
-
-                self.characters[cn].item[m] = in_idx as u32;
-                self.characters[cn].set_do_update_flags();
-
-                self.do_update_char(cn);
-                return;
-            }
-        }
-
-        self.do_character_log(
-            cn,
-            core::types::FontColor::Red,
-            "You failed to create a note. Inventory is full!\n",
-        );
-    }
-
-    /// Performs an emote action for the character, broadcasting to the area.
-    ///
-    /// # Arguments
-    ///
-    /// * `cn` - Character number (index)
-    /// * `text` - The emote text
-    pub(crate) fn do_emote(&mut self, cn: usize, text: &str) {
-        if text.is_empty() {
-            return;
-        }
-        if text.contains('%') {
-            return;
-        }
-
-        let shutup = (self.characters[cn].flags & CharacterFlags::ShutUp.bits()) != 0;
-        let invis = (self.characters[cn].flags & CharacterFlags::Invisible.bits()) != 0;
-
-        if shutup {
-            self.do_character_log(cn, core::types::FontColor::Red, "You feel guilty.\n");
-            log::info!("emote: feels guilty ({})", text);
-        } else if invis {
-            self.do_area_log(
-                0,
-                0,
-                i32::from(self.characters[cn].x),
-                i32::from(self.characters[cn].y),
-                core::types::FontColor::Green,
-                &format!("Somebody {}.\n", text),
-            );
-            log::info!("emote(inv): {}", text);
-        } else {
-            let name = self.characters[cn].get_name().to_owned();
-            self.do_area_log(
-                0,
-                0,
-                i32::from(self.characters[cn].x),
-                i32::from(self.characters[cn].y),
-                core::types::FontColor::Green,
-                &format!("{} {}.\n", name, text),
-            );
-            log::info!("emote: {}", text);
-        }
-    }
-
-    /// Port of `do_become_skua(int cn)` from `svr_do.cpp`
-    ///
-    /// Transform character into a Skua.
-    pub(crate) fn do_become_skua(&mut self, cn: usize) {
-        // Ported from svr_do.cpp
-        let is_purple = (self.characters[cn].kindred & traits::KIN_PURPLE as i32) != 0;
-
-        if !is_purple {
-            self.do_character_log(cn, FontColor::Red, "Hmm. Nothing happened.\n");
-            return;
-        }
-
-        let ticker = self.globals.ticker;
-        let attack_time = self.characters[cn].data[core::constants::CHD_ATTACKTIME];
-
-        let days = (ticker - attack_time) / (60 * core::constants::TICKS) / 60 / 24;
-        if days < 30 {
-            self.do_character_log(
-                cn,
-                FontColor::Red,
-                &format!("You have {} days of penance left.\n", 30 - days),
-            );
-            return;
-        }
-
-        self.do_character_log(cn, FontColor::Red, " \n");
-        self.do_character_log(
-            cn,
-            FontColor::Red,
-            "You feel the presence of a god again. You feel protected.  Your desire to kill subsides.\n",
-        );
-        self.do_character_log(cn, FontColor::Red, " \n");
-        self.do_character_log(
-            cn,
-            FontColor::Red,
-            "\"THE GOD SKUA WELCOMES YOU, MORTAL! YOUR BONDS OF SLAVERY ARE BROKEN!\"\n",
-        );
-        self.do_character_log(cn, FontColor::Red, " \n");
-        self.do_character_log(cn, FontColor::Green, "Player killing flag cleared.\n");
-        self.do_character_log(cn, FontColor::Red, " \n");
-
-        let (x, y) = (self.characters[cn].x, self.characters[cn].y);
-
-        self.characters[cn].kindred &= !(traits::KIN_PURPLE as i32);
-        self.characters[cn].data[core::constants::CHD_ATTACKTIME] = 0;
-        self.characters[cn].data[core::constants::CHD_ATTACKVICT] = 0;
-        self.characters[cn].temple_x = 512;
-        self.characters[cn].temple_y = 512;
-
-        chlog!(cn, "Converted to skua. ({} days elapsed)", days);
-
-        EffectManager::fx_add_effect(self, 5, 0, i32::from(x), i32::from(y), 0);
-    }
-
     /// Port of `do_make_soulstone(int cn, int cexp)` from `svr_do.cpp`
     ///
     /// Create a soulstone item.
     pub(crate) fn do_make_soulstone(&mut self, cn: usize, cexp: i32) {
-        if let Some(in_idx) = God::create_item(self, 1146) {
+        if let Some(in_idx) = God::create_item(
+            &mut self.items,
+            &self.item_templates,
+            &mut self.characters,
+            1146,
+        ) {
             let rank = core::ranks::points2rank(cexp as u32);
 
             let it = &mut self.items[in_idx];
@@ -615,104 +493,6 @@ impl GameState {
         }
     }
 
-    /// Port of `do_list_all_flags(int cn, u64 flag)` from `svr_do.cpp`
-    ///
-    /// List all characters with a specific flag.
-    pub(crate) fn do_list_all_flags(&mut self, cn: usize, flag: u64) {
-        for n in 1..core::constants::MAXCHARS {
-            let ch = &mut self.characters[n];
-            let show = {
-                if ch.used == core::constants::USE_EMPTY
-                    || (ch.flags & CharacterFlags::Player.bits()) == 0
-                {
-                    false
-                } else {
-                    (ch.flags & flag) != 0
-                }
-            };
-
-            if show {
-                let name = self.characters[n].get_name().to_owned();
-                self.do_character_log(
-                    cn,
-                    core::types::FontColor::Yellow,
-                    &format!("{:04} {}\n", n, name),
-                );
-            }
-        }
-    }
-
-    /// Port of `do_list_net(int cn, int co)` from `svr_do.cpp`
-    ///
-    /// List network information for a character.
-    pub(crate) fn do_list_net(&mut self, cn: usize, co: usize) {
-        let header = format!(
-            "{} is know to log on from the following addresses:\n",
-            self.characters[co].get_name()
-        );
-        self.do_character_log(cn, core::types::FontColor::Yellow, &header);
-
-        for n in 80..90 {
-            let ip = self.characters[co].data[n];
-            let a = (ip & 255) as u8;
-            let b = ((ip >> 8) & 255) as u8;
-            let c = ((ip >> 16) & 255) as u8;
-            let d = ((ip >> 24) & 255) as u8;
-            self.do_character_log(
-                cn,
-                core::types::FontColor::Yellow,
-                &format!("{}.{}.{}.{}\n", a, b, c, d),
-            );
-        }
-    }
-
-    /// Shows the caller's currently active talent-derived bonuses.
-    ///
-    /// # Arguments
-    ///
-    /// * `cn` - Character number requesting the talent bonus report.
-    pub(crate) fn do_talents(&mut self, cn: usize) {
-        let character = &self.characters[cn];
-
-        if (character.flags & CharacterFlags::Player.bits()) == 0 {
-            self.do_character_log(cn, FontColor::Red, "Only players have talents, dude.\n");
-            return;
-        }
-
-        let bonuses = talent_stat_bonuses(
-            character.kindred,
-            &character.future1,
-            &character.attrib,
-            &character.skill,
-        );
-        let lines = format_talent_bonus_lines(&bonuses);
-
-        if lines.is_empty() {
-            self.do_character_log(cn, FontColor::Green, "You have no active talent bonuses.\n");
-            return;
-        }
-
-        self.do_character_log(cn, FontColor::Green, "Active talent bonuses:\n");
-        for line in lines {
-            self.do_character_log(cn, FontColor::Green, &format!("{}\n", line));
-        }
-    }
-
-    /// Port of `do_respawn(int cn, int co)` from `svr_do.cpp`
-    ///
-    /// Admin command to respawn a character.
-    pub(crate) fn do_respawn(&mut self, cn: usize, co: usize) {
-        if !(1..core::constants::MAXTCHARS).contains(&co) {
-            self.do_character_log(
-                cn,
-                core::types::FontColor::Red,
-                "That template number is a bit strange, don't you think so, dude?\n",
-            );
-            return;
-        }
-        self.globals.reset_char = co as i32;
-    }
-
     /// Creator command: immediately resets one character template and its instances.
     ///
     /// # Arguments
@@ -721,7 +501,13 @@ impl GameState {
     /// * `template_id` - Character template id to reset.
     pub(crate) fn do_reset_char_template(&mut self, cn: usize, template_id: usize) {
         if !(1..core::constants::MAXTCHARS).contains(&template_id) {
-            self.do_character_log(cn, FontColor::Red, "Usage: /resetchar <template id>\n");
+            do_character_log(
+                &self.characters,
+                &mut self.outbox,
+                cn,
+                FontColor::Red,
+                "Usage: /resetchar <template id>\n",
+            );
             return;
         }
 
@@ -729,7 +515,9 @@ impl GameState {
         let resettable = template.used != core::constants::USE_EMPTY
             && (template.flags & CharacterFlags::Respawn.bits()) != 0;
         if !resettable {
-            self.do_character_log(
+            do_character_log(
+                &self.characters,
+                &mut self.outbox,
                 cn,
                 FontColor::Red,
                 &format!("Template {} is unused or not respawnable.\n", template_id),
@@ -738,7 +526,9 @@ impl GameState {
         }
 
         crate::populate::reset_char(self, template_id);
-        self.do_character_log(
+        do_character_log(
+            &self.characters,
+            &mut self.outbox,
             cn,
             FontColor::Green,
             &format!("Character template {} reset.\n", template_id),
@@ -751,11 +541,20 @@ impl GameState {
     ///
     /// * `cn` - Character number of the caller (receives feedback).
     pub(crate) fn do_reset_all_char_templates(&mut self, cn: usize) {
-        if !self.confirm_creator_command(cn, "resetallchars") {
+        if !confirm_creator_command(
+            &self.characters,
+            &self.globals,
+            &mut self.outbox,
+            &mut self.pending_creator_confirm,
+            cn,
+            "resetallchars",
+        ) {
             return;
         }
         let count = crate::populate::reset_all_char_templates(self);
-        self.do_character_log(
+        do_character_log(
+            &self.characters,
+            &mut self.outbox,
             cn,
             FontColor::Green,
             &format!("Reset {} character templates.\n", count),
@@ -768,260 +567,31 @@ impl GameState {
     ///
     /// * `cn` - Character number of the caller (receives feedback).
     pub(crate) fn do_reset_lights(&mut self, cn: usize) {
-        if !self.confirm_creator_command(cn, "resetlights") {
+        if !confirm_creator_command(
+            &self.characters,
+            &self.globals,
+            &mut self.outbox,
+            &mut self.pending_creator_confirm,
+            cn,
+            "resetlights",
+        ) {
             return;
         }
-        crate::populate::init_lights(self);
-        self.do_character_log(cn, FontColor::Green, "Map lighting rebuilt.\n");
-    }
-
-    /// Requires a destructive creator command to be issued twice in quick succession.
-    ///
-    /// # Arguments
-    ///
-    /// * `cn` - Character number issuing the command.
-    /// * `action` - Command name, used to match the repeat and in the prompt.
-    ///
-    /// # Returns
-    ///
-    /// * `true` when this is the confirming repeat and the action should run.
-    fn confirm_creator_command(&mut self, cn: usize, action: &'static str) -> bool {
-        let now = self.globals.ticker as u32;
-        if take_creator_confirmation(&mut self.pending_creator_confirm, cn, action, now) {
-            return true;
-        }
-        self.do_character_log(
-            cn,
-            FontColor::Yellow,
-            &format!(
-                "/{} is a serious command. Type it again within {} seconds to confirm.\n",
-                action, CREATOR_CONFIRM_SECONDS
-            ),
+        crate::populate::init_lights(
+            &mut self.map,
+            &self.items,
+            &self.characters,
+            &self.globals,
+            &mut self.see_map,
+            &mut self.vis,
         );
-        false
-    }
-
-    /// Port of `do_npclist(int cn, char* name)` from `svr_do.cpp`
-    ///
-    /// List NPCs matching a name pattern.
-    pub(crate) fn do_npclist(&mut self, cn: usize, name: &str) {
-        if name.is_empty() {
-            self.do_character_log(
-                cn,
-                core::types::FontColor::Red,
-                "Gimme a name to work with, dude!\n",
-            );
-            return;
-        }
-        if name.len() < 3 || name.len() > 35 {
-            self.do_character_log(
-                cn,
-                core::types::FontColor::Red,
-                "What kind of name is that, dude?\n",
-            );
-            return;
-        }
-
-        let mut foundalive = 0;
-        let mut foundtemp = 0;
-
-        for n in 1..core::constants::MAXCHARS {
-            let ch = &mut self.characters[n];
-            let matched = {
-                if ch.used == core::constants::USE_EMPTY
-                    || (ch.flags & CharacterFlags::Player.bits()) != 0
-                {
-                    false
-                } else {
-                    ch.get_name().to_lowercase().contains(&name.to_lowercase())
-                }
-            };
-
-            if matched {
-                foundalive += 1;
-                let n_name = self.characters[n].get_name().to_owned();
-                let n_desc = c_string_to_str(&self.characters[n].description).to_owned();
-                self.do_character_log(
-                    cn,
-                    core::types::FontColor::Yellow,
-                    &format!("C{:4} {:20.20} {:.20}\n", n, n_name, n_desc),
-                );
-            }
-        }
-
-        for n in 1..core::constants::MAXTCHARS {
-            let matched = {
-                if self.character_templates[n].used == core::constants::USE_EMPTY
-                    || (self.character_templates[n].flags & CharacterFlags::Player.bits()) != 0
-                {
-                    false
-                } else {
-                    let name_s = c_string_to_str(&self.character_templates[n].name);
-                    name_s.to_lowercase().contains(&name.to_lowercase())
-                }
-            };
-
-            if matched {
-                foundtemp += 1;
-                let t_name = self.character_templates[n].get_name().to_owned();
-                let t_desc = c_string_to_str(&self.character_templates[n].description).to_owned();
-                self.do_character_log(
-                    cn,
-                    core::types::FontColor::Yellow,
-                    &format!("T{:4} {:20.20} {:.20}\n", n, t_name, t_desc),
-                );
-            }
-        }
-
-        if foundalive != 0 || foundtemp != 0 {
-            self.do_character_log(cn, core::types::FontColor::Yellow, " \n");
-        }
-        self.do_character_log(
+        do_character_log(
+            &self.characters,
+            &mut self.outbox,
             cn,
-            core::types::FontColor::Yellow,
-            &format!(
-                "{} characters, {} templates by that name\n",
-                foundalive, foundtemp
-            ),
+            FontColor::Green,
+            "Map lighting rebuilt.\n",
         );
-    }
-
-    /// Port of `do_leave(int cn)` from `svr_do.cpp`
-    ///
-    /// Make character leave current location/mode.
-    pub(crate) fn do_leave(&mut self, cn: usize) {
-        let name = self.characters[cn].get_name().to_owned();
-        self.do_announce(cn, 0, &format!("{} left the game.\n", name));
-        self.characters[cn].flags |=
-            CharacterFlags::NoWho.bits() | CharacterFlags::Invisible.bits();
-    }
-
-    /// Port of `do_enter(int cn)` from `svr_do.cpp`
-    ///
-    /// Make character enter a location/mode.
-    pub(crate) fn do_enter(&mut self, cn: usize) {
-        self.characters[cn].flags &=
-            !(CharacterFlags::NoWho.bits() | CharacterFlags::Invisible.bits());
-        let name = self.characters[cn].get_name().to_owned();
-        self.do_announce(cn, 0, &format!("{} entered the game.\n", name));
-    }
-
-    /// Port of `do_stat(int cn)` from `svr_do.cpp`
-    ///
-    /// Display character statistics.
-    pub(crate) fn do_stat(&mut self, cn: usize) {
-        self.do_character_log(
-            cn,
-            core::types::FontColor::Blue,
-            &format!(
-                "items: {}/{}\n",
-                self.globals.item_cnt,
-                core::constants::MAXITEM
-            ),
-        );
-        self.do_character_log(
-            cn,
-            core::types::FontColor::Blue,
-            &format!(
-                "chars: {}/{}\n",
-                self.globals.character_cnt,
-                core::constants::MAXCHARS
-            ),
-        );
-        self.do_character_log(
-            cn,
-            core::types::FontColor::Blue,
-            &format!(
-                "effes: {}/{}\n",
-                self.globals.effect_cnt,
-                core::constants::MAXEFFECT
-            ),
-        );
-
-        self.do_character_log(
-            cn,
-            core::types::FontColor::Blue,
-            &format!("newmoon={}\n", self.globals.newmoon),
-        );
-        self.do_character_log(
-            cn,
-            core::types::FontColor::Blue,
-            &format!("fullmoon={}\n", self.globals.fullmoon),
-        );
-        self.do_character_log(
-            cn,
-            core::types::FontColor::Blue,
-            &format!(
-                "mdday={} (%28={})\n",
-                self.globals.mdday,
-                self.globals.mdday % 28
-            ),
-        );
-
-        self.do_character_log(
-            cn,
-            core::types::FontColor::Blue,
-            &format!(
-                "cap={}\n",
-                if (self.globals.flags & core::constants::GF_CAP) != 0 {
-                    "yes"
-                } else {
-                    "no"
-                }
-            ),
-        );
-    }
-
-    /// Port of `do_become_purple(int cn)` from `svr_do.cpp`
-    ///
-    /// Transform character into Purple faction.
-    pub(crate) fn do_become_purple(&mut self, cn: usize) {
-        // Ported from svr_do.cpp
-        let ticker = self.globals.ticker;
-        let last = self.characters[cn].data[core::constants::CHD_RIDDLER];
-        let is_purple = (self.characters[cn].kindred & traits::KIN_PURPLE as i32) != 0;
-
-        if ticker - last < core::constants::TICKS * 60 && !is_purple {
-            self.do_character_log(cn, FontColor::Red, " \n");
-            self.do_character_log(
-                cn,
-                FontColor::Red,
-                "You feel a god leave you. You feel alone. Scared. Unprotected.\n",
-            );
-            self.do_character_log(cn, FontColor::Red, " \n");
-            self.do_character_log(
-                cn,
-                FontColor::Red,
-                "Another presence enters your mind. You feel hate. Lust. Rage. A Purple Cloud engulfs you.\n",
-            );
-            self.do_character_log(cn, FontColor::Red, " \n");
-            self.do_character_log(
-                cn,
-                FontColor::Red,
-                "\"THE GOD OF THE PURPLE WELCOMES YOU, MORTAL! MAY YOU BE A GOOD SLAVE!\"\n",
-            );
-            self.do_character_log(cn, FontColor::Red, " \n");
-            self.do_character_log(
-                cn,
-                FontColor::Green,
-                "Player killing flag set. May you enjoy the killing.\n",
-            );
-            self.do_character_log(cn, FontColor::Red, " \n");
-
-            let (x, y) = (self.characters[cn].x, self.characters[cn].y);
-
-            self.characters[cn].kindred |= traits::KIN_PURPLE as i32;
-            self.characters[cn].temple_x = 558;
-            self.characters[cn].temple_y = 542;
-
-            self.do_update_char(cn);
-
-            chlog!(cn, "Converted to purple. ({} days elapsed)", 0);
-
-            EffectManager::fx_add_effect(self, 5, 0, i32::from(x), i32::from(y), 0);
-        } else {
-            self.do_character_log(cn, FontColor::Red, "Hmm. Nothing happened.\n");
-        }
     }
 
     /// Port of `do_command(int cn, char* ptr)` from `svr_do.cpp`
@@ -1122,14 +692,16 @@ impl GameState {
         match matched_cmd {
             Some("afk") if f_p => {
                 log::debug!("Processing afk command for {}", cn);
-                self.do_afk(cn, args_get(0));
+                do_afk(&mut self.characters, &mut self.outbox, cn, args_get(0));
                 return;
             }
             Some("allow") if f_p => {
                 log::debug!("Processing allow command for {}", cn);
-                match self.resolve_allow_target(cn, arg_get(1)) {
-                    Some(co) => self.do_allow(cn, co),
-                    None => self.do_character_log(
+                match resolve_allow_target(&self.characters, cn, arg_get(1)) {
+                    Some(co) => do_allow(&mut self.characters, &mut self.outbox, cn, co),
+                    None => do_character_log(
+                        &self.characters,
+                        &mut self.outbox,
                         cn,
                         core::types::FontColor::Red,
                         &format!("Sorry, I cannot find {}.\n", arg_get(1)),
@@ -1139,12 +711,18 @@ impl GameState {
             }
             Some("announce") if f_gius => {
                 log::debug!("Processing announce command for {}", cn);
-                self.do_announce(cn, cn, args_get(0));
+                do_announce(&self.characters, &mut self.outbox, cn, cn, args_get(0));
                 return;
             }
             Some("addban") if f_gi => {
                 log::debug!("Processing addban command for {}", cn);
-                if let Some(co) = self.resolve_char_target(cn, arg_get(1), CharTargetKind::Player) {
+                if let Some(co) = resolve_char_target(
+                    &self.characters,
+                    &mut self.outbox,
+                    cn,
+                    arg_get(1),
+                    CharTargetKind::Player,
+                ) {
                     God::add_ban(self, cn, co);
                 }
                 return;
@@ -1156,7 +734,7 @@ impl GameState {
             }
             Some("bans") if f_giu => {
                 log::debug!("Processing bans command for {}", cn);
-                God::list_ban(self, cn);
+                God::list_ban(&self.characters, &self.ban_list, &mut self.outbox, cn);
                 return;
             }
             Some("bow") if !f_sh => {
@@ -1166,12 +744,19 @@ impl GameState {
             }
             Some("balance") if !f_m => {
                 log::debug!("Processing balance command for {}", cn);
-                self.do_balance(cn);
+                do_balance(&self.map, &mut self.characters, &mut self.outbox, cn);
                 return;
             }
             Some("black") if f_g => {
                 log::debug!("Processing black command for {}", cn);
-                God::set_flag(self, cn, arg_get(1), CharacterFlags::Black.bits());
+                God::set_flag(
+                    &mut self.characters,
+                    &mut self.effects,
+                    &mut self.outbox,
+                    cn,
+                    arg_get(1),
+                    CharacterFlags::Black.bits(),
+                );
                 return;
             }
             Some("cap") if f_g => {
@@ -1179,18 +764,26 @@ impl GameState {
                 // Original call: set_cap(cn, atoi(arg[1]));
                 // Not implemented elsewhere in Rust yet; preserve as TODO.
                 log::warn!("TODO: set_cap not implemented - call set_cap({}, arg1)", cn);
-                self.do_character_log(cn, FontColor::Red, "cap command not implemented\n");
+                do_character_log(
+                    &self.characters,
+                    &mut self.outbox,
+                    cn,
+                    FontColor::Red,
+                    "cap command not implemented\n",
+                );
                 return;
             }
             Some("caution") if f_gius => {
                 log::debug!("Processing caution command for {}", cn);
-                self.do_caution(cn, cn, args_get(0));
+                do_caution(&self.characters, &mut self.outbox, cn, cn, args_get(0));
                 return;
             }
             Some("ccp") if f_i => {
                 log::debug!("Processing ccp command for {}", cn);
                 God::set_flag(
-                    self,
+                    &mut self.characters,
+                    &mut self.effects,
+                    &mut self.outbox,
                     cn,
                     arg_get(1),
                     CharacterFlags::ComputerControlledPlayer.bits(),
@@ -1209,12 +802,26 @@ impl GameState {
             }
             Some("creator") if f_gg => {
                 log::debug!("Processing creator command for {}", cn);
-                God::set_flag(self, cn, arg_get(1), CharacterFlags::Creator.bits());
+                God::set_flag(
+                    &mut self.characters,
+                    &mut self.effects,
+                    &mut self.outbox,
+                    cn,
+                    arg_get(1),
+                    CharacterFlags::Creator.bits(),
+                );
                 return;
             }
             Some("deposit") if !f_m => {
                 log::debug!("Processing deposit command for {}", cn);
-                self.do_deposit(cn, parse_i32(arg_get(1)), parse_i32(arg_get(2)));
+                do_deposit(
+                    &self.map,
+                    &mut self.characters,
+                    &mut self.outbox,
+                    cn,
+                    parse_i32(arg_get(1)),
+                    parse_i32(arg_get(2)),
+                );
                 return;
             }
             Some("depot") if !f_m => {
@@ -1224,22 +831,42 @@ impl GameState {
             }
             Some("delban") if f_giu => {
                 log::debug!("Processing delban command for {}", cn);
-                God::del_ban(self, cn, parse_usize(arg_get(1)));
+                God::del_ban(
+                    &self.characters,
+                    &mut self.ban_list,
+                    &mut self.outbox,
+                    cn,
+                    parse_usize(arg_get(1)),
+                );
                 return;
             }
             Some("emote") => {
                 log::debug!("Processing emote command for {}", cn);
-                self.do_emote(cn, args_get(0));
+                do_emote(
+                    &self.map,
+                    &self.characters,
+                    &mut self.outbox,
+                    cn,
+                    args_get(0),
+                );
                 return;
             }
             Some("enemy") if f_giu => {
                 log::debug!("Processing enemy command for {}", cn);
-                self.do_enemy(cn, arg_get(1), arg_get(2));
+                do_enemy(
+                    &self.map,
+                    &mut self.characters,
+                    &self.globals,
+                    &mut self.outbox,
+                    cn,
+                    arg_get(1),
+                    arg_get(2),
+                );
                 return;
             }
             Some("enter") if f_gi => {
                 log::debug!("Processing enter command for {}", cn);
-                self.do_enter(cn);
+                do_enter(&mut self.characters, &mut self.outbox, cn);
                 return;
             }
             Some("equip") if f_p && self.playtest_mode => {
@@ -1249,7 +876,7 @@ impl GameState {
             }
             Some("bling") if f_p && self.playtest_mode => {
                 log::debug!("Processing bling command for {}", cn);
-                self.do_playtest_bling(cn);
+                do_playtest_bling(&mut self.characters, &mut self.outbox, cn);
                 return;
             }
             Some("quest") if f_p && self.playtest_mode => {
@@ -1277,19 +904,25 @@ impl GameState {
             }
             Some("erase") if f_g => {
                 log::debug!("Processing erase command for {}", cn);
-                if let Some(co) = self.resolve_char_target(cn, arg_get(1), CharTargetKind::Any) {
+                if let Some(co) = resolve_char_target(
+                    &self.characters,
+                    &mut self.outbox,
+                    cn,
+                    arg_get(1),
+                    CharTargetKind::Any,
+                ) {
                     God::erase(self, cn, co, 0);
                 }
                 return;
             }
             Some("fightback") => {
                 log::debug!("Processing fightback command for {}", cn);
-                self.do_fightback(cn);
+                do_fightback(&mut self.characters, &mut self.outbox, cn);
                 return;
             }
             Some("follow") if !f_m => {
                 log::debug!("Processing follow command for {}", cn);
-                self.do_follow(cn, args_get(0));
+                do_follow(&mut self.characters, &mut self.outbox, cn, args_get(0));
                 return;
             }
             Some("force") if f_giu => {
@@ -1299,22 +932,40 @@ impl GameState {
             }
             Some("gtell") if !f_m => {
                 log::debug!("Processing gtell command for {}", cn);
-                self.do_gtell(cn, args_get(0));
+                do_gtell(
+                    &mut self.characters,
+                    &mut self.outbox,
+                    &self.god_password,
+                    cn,
+                    args_get(0),
+                );
                 return;
             }
             Some("gold") => {
                 log::debug!("Processing gold command for {}", cn);
-                self.do_gold(cn, parse_i32(arg_get(1)));
+                do_gold(
+                    &mut self.characters,
+                    &mut self.outbox,
+                    cn,
+                    parse_i32(arg_get(1)),
+                );
                 return;
             }
             Some("golden") if f_g => {
                 log::debug!("Processing golden command for {}", cn);
-                God::set_flag(self, cn, arg_get(1), CharacterFlags::Golden.bits());
+                God::set_flag(
+                    &mut self.characters,
+                    &mut self.effects,
+                    &mut self.outbox,
+                    cn,
+                    arg_get(1),
+                    CharacterFlags::Golden.bits(),
+                );
                 return;
             }
             Some("group") if !f_m => {
                 log::debug!("Processing group command for {}", cn);
-                self.do_group(cn, args_get(0));
+                do_group(&mut self.characters, &mut self.outbox, cn, args_get(0));
                 return;
             }
             Some("gargoyle") if f_gi => {
@@ -1325,7 +976,8 @@ impl GameState {
             Some("ggold") if f_g => {
                 log::debug!("Processing ggold command for {}", cn);
                 God::gold_char(
-                    self,
+                    &mut self.characters,
+                    &mut self.outbox,
                     cn,
                     arg_get(1),
                     parse_u32(arg_get(2)),
@@ -1335,7 +987,13 @@ impl GameState {
             }
             Some("give") if f_giu => {
                 log::debug!("Processing give command for {}", cn);
-                if let Some(co) = self.resolve_char_target(cn, arg_get(1), CharTargetKind::Any) {
+                if let Some(co) = resolve_char_target(
+                    &self.characters,
+                    &mut self.outbox,
+                    cn,
+                    arg_get(1),
+                    CharTargetKind::Any,
+                ) {
                     self.do_god_give(cn, co);
                 }
                 return;
@@ -1347,17 +1005,38 @@ impl GameState {
             }
             Some("god") if f_g => {
                 log::debug!("Processing god command for {}", cn);
-                God::set_flag(self, cn, arg_get(1), CharacterFlags::God.bits());
+                God::set_flag(
+                    &mut self.characters,
+                    &mut self.effects,
+                    &mut self.outbox,
+                    cn,
+                    arg_get(1),
+                    CharacterFlags::God.bits(),
+                );
                 return;
             }
             Some("greatergod") if f_gg => {
                 log::debug!("Processing greatergod command for {}", cn);
-                God::set_flag(self, cn, arg_get(1), CharacterFlags::GreaterGod.bits());
+                God::set_flag(
+                    &mut self.characters,
+                    &mut self.effects,
+                    &mut self.outbox,
+                    cn,
+                    arg_get(1),
+                    CharacterFlags::GreaterGod.bits(),
+                );
                 return;
             }
             Some("greaterinv") if f_gg => {
                 log::debug!("Processing greaterinv command for {}", cn);
-                God::set_flag(self, cn, arg_get(1), CharacterFlags::GreaterInv.bits());
+                God::set_flag(
+                    &mut self.characters,
+                    &mut self.effects,
+                    &mut self.outbox,
+                    cn,
+                    arg_get(1),
+                    CharacterFlags::GreaterInv.bits(),
+                );
                 return;
             }
             Some("grolm") if f_gi => {
@@ -1367,42 +1046,62 @@ impl GameState {
             }
             Some("grolminfo") if f_gi => {
                 log::debug!("Processing grolminfo command for {}", cn);
-                God::grolm_info(self, cn);
+                God::grolm_info(&self.characters, &self.globals, &mut self.outbox, cn);
                 return;
             }
             Some("grolmstart") if f_g => {
                 log::debug!("Processing grolmstart command for {}", cn);
-                God::grolm_start(self, cn);
+                God::grolm_start(&mut self.characters, &mut self.outbox, cn);
                 return;
             }
             Some("help") => {
                 log::debug!("Processing help command for {}", cn);
-                self.do_help(cn, arg_get(1));
+                do_help(&self.characters, &mut self.outbox, cn, arg_get(1));
                 return;
             }
             Some("ignore") if !f_m => {
                 log::debug!("Processing ignore command for {}", cn);
-                self.do_ignore(cn, arg_get(1), 0);
+                do_ignore(&mut self.characters, &mut self.outbox, cn, arg_get(1), 0);
                 return;
             }
             Some("iignore") if !f_m => {
                 log::debug!("Processing iignore command for {}", cn);
-                self.do_ignore(cn, arg_get(1), 1);
+                do_ignore(&mut self.characters, &mut self.outbox, cn, arg_get(1), 1);
                 return;
             }
             Some("iinfo") if f_g => {
                 log::debug!("Processing iinfo command for {}", cn);
-                God::iinfo(self, cn, parse_usize(arg_get(1)));
+                God::iinfo(
+                    &self.items,
+                    &self.characters,
+                    &mut self.outbox,
+                    cn,
+                    parse_usize(arg_get(1)),
+                );
                 return;
             }
             Some("immortal") if f_u || f_g => {
                 log::debug!("Processing immortal command for {}", cn);
-                God::set_flag(self, cn, arg_get(1), CharacterFlags::Immortal.bits());
+                God::set_flag(
+                    &mut self.characters,
+                    &mut self.effects,
+                    &mut self.outbox,
+                    cn,
+                    arg_get(1),
+                    CharacterFlags::Immortal.bits(),
+                );
                 return;
             }
             Some("imp") if f_g => {
                 log::debug!("Processing imp command for {}", cn);
-                God::set_flag(self, cn, arg_get(1), CharacterFlags::Imp.bits());
+                God::set_flag(
+                    &mut self.characters,
+                    &mut self.effects,
+                    &mut self.outbox,
+                    cn,
+                    arg_get(1),
+                    CharacterFlags::Imp.bits(),
+                );
                 return;
             }
             Some("info") if f_gius => {
@@ -1410,7 +1109,13 @@ impl GameState {
                 let target = if arg_get(1).is_empty() {
                     Some(cn)
                 } else {
-                    self.resolve_char_target(cn, arg_get(1), CharTargetKind::Any)
+                    resolve_char_target(
+                        &self.characters,
+                        &mut self.outbox,
+                        cn,
+                        arg_get(1),
+                        CharTargetKind::Any,
+                    )
                 };
                 if let Some(target) = target {
                     God::info(self, cn, target);
@@ -1419,114 +1124,221 @@ impl GameState {
             }
             Some("infra") | Some("infrared") if f_giu => {
                 log::debug!("Processing infrared command for {}", cn);
-                God::set_flag(self, cn, arg_get(1), CharacterFlags::Infrared.bits());
+                God::set_flag(
+                    &mut self.characters,
+                    &mut self.effects,
+                    &mut self.outbox,
+                    cn,
+                    arg_get(1),
+                    CharacterFlags::Infrared.bits(),
+                );
                 return;
             }
             Some("invisible") if f_giu => {
                 log::debug!("Processing invisible command for {}", cn);
-                God::set_flag(self, cn, arg_get(1), CharacterFlags::Invisible.bits());
+                God::set_flag(
+                    &mut self.characters,
+                    &mut self.effects,
+                    &mut self.outbox,
+                    cn,
+                    arg_get(1),
+                    CharacterFlags::Invisible.bits(),
+                );
                 return;
             }
             Some("ipshow") if f_giu => {
                 log::debug!("Processing ipshow command for {}", cn);
-                if let Some(co) = self.resolve_char_target(cn, arg_get(1), CharTargetKind::Player) {
-                    self.do_list_net(cn, co);
+                if let Some(co) = resolve_char_target(
+                    &self.characters,
+                    &mut self.outbox,
+                    cn,
+                    arg_get(1),
+                    CharTargetKind::Player,
+                ) {
+                    do_list_net(&self.characters, &mut self.outbox, cn, co);
                 }
                 return;
             }
             Some("itell") if f_giu => {
                 log::debug!("Processing itell command for {}", cn);
-                self.do_itell(cn, args_get(0));
+                do_itell(
+                    &self.characters,
+                    &mut self.outbox,
+                    &self.god_password,
+                    cn,
+                    args_get(0),
+                );
                 return;
             }
             Some("kick") if f_giu => {
                 log::debug!("Processing kick command for {}", cn);
-                if let Some(co) = self.resolve_char_target(cn, arg_get(1), CharTargetKind::Player) {
+                if let Some(co) = resolve_char_target(
+                    &self.characters,
+                    &mut self.outbox,
+                    cn,
+                    arg_get(1),
+                    CharTargetKind::Player,
+                ) {
                     God::kick(self, cn, co);
                 }
                 return;
             }
             Some("lag") if !f_m => {
                 log::debug!("Processing lag command for {}", cn);
-                self.do_lag(cn, parse_i32(arg_get(1)));
+                do_lag(
+                    &mut self.characters,
+                    &mut self.outbox,
+                    cn,
+                    parse_i32(arg_get(1)),
+                );
                 return;
             }
             Some("leave") if f_gi => {
                 log::debug!("Processing leave command for {}", cn);
-                self.do_leave(cn);
+                do_leave(&mut self.characters, &mut self.outbox, cn);
                 return;
             }
             Some("look") if f_gius => {
                 log::debug!("Processing look command for {}", cn);
                 // do_look_char expects numbers in original; use parse
-                if let Some(co) = self.resolve_char_target(cn, arg_get(1), CharTargetKind::Any) {
+                if let Some(co) = resolve_char_target(
+                    &self.characters,
+                    &mut self.outbox,
+                    cn,
+                    arg_get(1),
+                    CharTargetKind::Any,
+                ) {
                     self.do_look_char(cn, co, 1, 0, 0);
                 }
                 return;
             }
             Some("lookdepot") if f_gg => {
                 log::debug!("Processing lookdepot command for {}", cn);
-                if let Some(co) = self.resolve_char_target(cn, arg_get(1), CharTargetKind::Player) {
-                    self.do_look_player_depot(cn, co);
+                if let Some(co) = resolve_char_target(
+                    &self.characters,
+                    &mut self.outbox,
+                    cn,
+                    arg_get(1),
+                    CharTargetKind::Player,
+                ) {
+                    do_look_player_depot(&self.items, &self.characters, &mut self.outbox, cn, co);
                 }
                 return;
             }
             Some("lookinv") if f_gg => {
                 log::debug!("Processing lookinv command for {}", cn);
-                if let Some(co) = self.resolve_char_target(cn, arg_get(1), CharTargetKind::Player) {
-                    self.do_look_player_inventory(cn, co);
+                if let Some(co) = resolve_char_target(
+                    &self.characters,
+                    &mut self.outbox,
+                    cn,
+                    arg_get(1),
+                    CharTargetKind::Player,
+                ) {
+                    do_look_player_inventory(
+                        &self.items,
+                        &self.characters,
+                        &mut self.outbox,
+                        cn,
+                        co,
+                    );
                 }
                 return;
             }
             Some("lookequip") if f_gg => {
                 log::debug!("Processing lookequip command for {}", cn);
-                if let Some(co) = self.resolve_char_target(cn, arg_get(1), CharTargetKind::Player) {
-                    self.do_look_player_equipment(cn, co);
+                if let Some(co) = resolve_char_target(
+                    &self.characters,
+                    &mut self.outbox,
+                    cn,
+                    arg_get(1),
+                    CharTargetKind::Player,
+                ) {
+                    do_look_player_equipment(
+                        &self.items,
+                        &self.characters,
+                        &mut self.outbox,
+                        cn,
+                        co,
+                    );
                 }
                 return;
             }
             Some("lower") if f_g => {
                 log::debug!("Processing lower command for {}", cn);
-                God::lower_char(self, cn, arg_get(1), arg_get(2));
+                God::lower_char(
+                    &mut self.characters,
+                    &mut self.outbox,
+                    cn,
+                    arg_get(1),
+                    arg_get(2),
+                );
                 return;
             }
             Some("luck") if f_giu => {
                 log::debug!("Processing luck command for {}", cn);
-                if let Some(co) = self.resolve_char_target(cn, arg_get(1), CharTargetKind::Player) {
+                if let Some(co) = resolve_char_target(
+                    &self.characters,
+                    &mut self.outbox,
+                    cn,
+                    arg_get(1),
+                    CharTargetKind::Player,
+                ) {
                     God::luck(self, cn, co, parse_i32(arg_get(2)));
                 }
                 return;
             }
             Some("listban") if f_giu => {
                 log::debug!("Processing listban command for {}", cn);
-                God::list_ban(self, cn);
+                God::list_ban(&self.characters, &self.ban_list, &mut self.outbox, cn);
                 return;
             }
             Some("listimps") if f_giu => {
                 log::debug!("Processing listimps command for {}", cn);
-                God::implist(self, cn);
+                God::implist(&self.characters, &mut self.outbox, cn);
                 return;
             }
             Some("listgolden") if f_giu => {
                 log::debug!("Processing listgolden command for {}", cn);
-                self.do_list_all_flags(cn, CharacterFlags::Golden.bits());
+                do_list_all_flags(
+                    &mut self.characters,
+                    &mut self.outbox,
+                    cn,
+                    CharacterFlags::Golden.bits(),
+                );
                 return;
             }
             Some("listblack") if f_giu => {
                 log::debug!("Processing listblack command for {}", cn);
-                self.do_list_all_flags(cn, CharacterFlags::Black.bits());
+                do_list_all_flags(
+                    &mut self.characters,
+                    &mut self.outbox,
+                    cn,
+                    CharacterFlags::Black.bits(),
+                );
                 return;
             }
             Some("mark") if f_giu => {
                 log::debug!("Processing mark command for {}", cn);
-                if let Some(co) = self.resolve_char_target(cn, arg_get(1), CharTargetKind::Any) {
-                    self.do_mark(cn, co, args_get(1));
+                if let Some(co) = resolve_char_target(
+                    &self.characters,
+                    &mut self.outbox,
+                    cn,
+                    arg_get(1),
+                    CharTargetKind::Any,
+                ) {
+                    do_mark(&mut self.characters, &mut self.outbox, cn, co, args_get(1));
                 }
                 return;
             }
             Some("me") => {
                 log::debug!("Processing me command for {}", cn);
-                self.do_emote(cn, args_get(0));
+                do_emote(
+                    &self.map,
+                    &self.characters,
+                    &mut self.outbox,
+                    cn,
+                    args_get(0),
+                );
                 return;
             }
             Some("mirror") if f_giu => {
@@ -1536,118 +1348,209 @@ impl GameState {
             }
             Some("noshout") if !f_m => {
                 log::debug!("Processing noshout command for {}", cn);
-                self.do_noshout(cn);
+                do_noshout(&mut self.characters, &mut self.outbox, cn);
                 return;
             }
             Some("nostaff") if f_giu => {
                 log::debug!("Processing nostaff command for {}", cn);
-                self.do_nostaff(cn);
+                do_nostaff(&mut self.characters, &mut self.outbox, cn);
                 return;
             }
             Some("notell") if !f_m => {
                 log::debug!("Processing notell command for {}", cn);
-                self.do_notell(cn);
+                do_notell(&mut self.characters, &mut self.outbox, cn);
                 return;
             }
             Some("name") if f_giu => {
                 log::debug!("Processing name command for {}", cn);
-                if let Some(co) = self.resolve_char_target(cn, arg_get(1), CharTargetKind::Any) {
-                    God::set_name(self, cn, co, args_get(1));
+                if let Some(co) = resolve_char_target(
+                    &self.characters,
+                    &mut self.outbox,
+                    cn,
+                    arg_get(1),
+                    CharTargetKind::Any,
+                ) {
+                    God::set_name(&mut self.characters, &mut self.outbox, cn, co, args_get(1));
                 }
                 return;
             }
             Some("nodesc") if f_giu => {
                 log::debug!("Processing nodesc command for {}", cn);
-                if let Some(co) = self.resolve_char_target(cn, arg_get(1), CharTargetKind::Any) {
-                    God::reset_description(self, cn, co);
+                if let Some(co) = resolve_char_target(
+                    &self.characters,
+                    &mut self.outbox,
+                    cn,
+                    arg_get(1),
+                    CharTargetKind::Any,
+                ) {
+                    God::reset_description(&mut self.characters, &mut self.outbox, cn, co);
                 }
                 return;
             }
             Some("nolist") if f_gi => {
                 log::debug!("Processing nolist command for {}", cn);
-                God::set_flag(self, cn, arg_get(1), CharacterFlags::NoList.bits());
+                God::set_flag(
+                    &mut self.characters,
+                    &mut self.effects,
+                    &mut self.outbox,
+                    cn,
+                    arg_get(1),
+                    CharacterFlags::NoList.bits(),
+                );
                 return;
             }
             Some("noluck") if f_giu => {
                 log::debug!("Processing noluck command for {}", cn);
-                if let Some(co) = self.resolve_char_target(cn, arg_get(1), CharTargetKind::Player) {
+                if let Some(co) = resolve_char_target(
+                    &self.characters,
+                    &mut self.outbox,
+                    cn,
+                    arg_get(1),
+                    CharTargetKind::Player,
+                ) {
                     God::luck(self, cn, co, -parse_i32(arg_get(2)));
                 }
                 return;
             }
             Some("nowho") if f_gi => {
                 log::debug!("Processing nowho command for {}", cn);
-                God::set_flag(self, cn, arg_get(1), CharacterFlags::NoWho.bits());
+                God::set_flag(
+                    &mut self.characters,
+                    &mut self.effects,
+                    &mut self.outbox,
+                    cn,
+                    arg_get(1),
+                    CharacterFlags::NoWho.bits(),
+                );
                 return;
             }
             Some("npclist") if f_giu => {
                 log::debug!("Processing npclist command for {}", cn);
-                self.do_npclist(cn, args_get(0));
+                do_npclist(
+                    &mut self.characters,
+                    &self.character_templates,
+                    &mut self.outbox,
+                    cn,
+                    args_get(0),
+                );
                 return;
             }
             Some("password") => {
                 if f_g {
                     log::debug!("Processing others-password command for {}", cn);
                     // change another's password
-                    if let Some(co) =
-                        self.resolve_char_target(cn, arg_get(1), CharTargetKind::Player)
-                    {
-                        God::change_pass(self, cn, co, arg_get(2));
+                    if let Some(co) = resolve_char_target(
+                        &self.characters,
+                        &mut self.outbox,
+                        cn,
+                        arg_get(1),
+                        CharTargetKind::Player,
+                    ) {
+                        God::change_pass(
+                            &mut self.characters,
+                            &mut self.outbox,
+                            cn,
+                            co,
+                            arg_get(2),
+                        );
                     }
                     return;
                 }
                 log::debug!("Processing own-password command for {}", cn);
                 // change own password
-                God::change_pass(self, cn, cn, arg_get(1));
+                God::change_pass(&mut self.characters, &mut self.outbox, cn, cn, arg_get(1));
                 return;
             }
             Some("pent") => {
                 log::debug!("Processing pent command for {}", cn);
-                self.do_check_pent_count(cn);
+                do_check_pent_count(
+                    &self.items,
+                    &self.characters,
+                    &mut self.outbox,
+                    &self.penta_needed,
+                    cn,
+                );
                 return;
             }
             Some("poh") if f_pol => {
                 log::debug!("Processing poh command for {}", cn);
-                God::set_flag(self, cn, arg_get(1), CharacterFlags::Poh.bits());
+                God::set_flag(
+                    &mut self.characters,
+                    &mut self.effects,
+                    &mut self.outbox,
+                    cn,
+                    arg_get(1),
+                    CharacterFlags::Poh.bits(),
+                );
                 return;
             }
             Some("pol") if f_pol => {
                 log::debug!("Processing pol command for {}", cn);
-                God::set_flag(self, cn, arg_get(1), CharacterFlags::PohLeader.bits());
+                God::set_flag(
+                    &mut self.characters,
+                    &mut self.effects,
+                    &mut self.outbox,
+                    cn,
+                    arg_get(1),
+                    CharacterFlags::PohLeader.bits(),
+                );
                 return;
             }
             Some("prof") if f_g => {
                 log::debug!("Processing prof command for {}", cn);
-                God::set_flag(self, cn, arg_get(1), CharacterFlags::Profile.bits());
+                God::set_flag(
+                    &mut self.characters,
+                    &mut self.effects,
+                    &mut self.outbox,
+                    cn,
+                    arg_get(1),
+                    CharacterFlags::Profile.bits(),
+                );
                 return;
             }
             Some("purple") => {
                 if !f_g && !f_m {
                     log::debug!("Processing become_purple command for {}", cn);
-                    self.do_become_purple(cn);
+                    do_become_purple(
+                        &mut self.characters,
+                        &mut self.effects,
+                        &self.globals,
+                        &mut self.outbox,
+                        cn,
+                    );
                     return;
                 }
 
                 if f_g {
                     log::debug!("Processing set_purple command for {}", cn);
-                    if let Some(co) =
-                        self.resolve_char_target(cn, arg_get(1), CharTargetKind::Player)
-                    {
-                        God::set_purple(self, cn, co);
+                    if let Some(co) = resolve_char_target(
+                        &self.characters,
+                        &mut self.outbox,
+                        cn,
+                        arg_get(1),
+                        CharTargetKind::Player,
+                    ) {
+                        God::set_purple(&mut self.characters, &mut self.outbox, cn, co);
                     }
                     return;
                 }
             }
             Some("perase") if f_g => {
                 log::debug!("Processing perase command for {}", cn);
-                if let Some(co) = self.resolve_char_target(cn, arg_get(1), CharTargetKind::Player) {
+                if let Some(co) = resolve_char_target(
+                    &self.characters,
+                    &mut self.outbox,
+                    cn,
+                    arg_get(1),
+                    CharTargetKind::Player,
+                ) {
                     God::erase(self, cn, co, 1);
                 }
                 return;
             }
             Some("rank") => {
                 log::debug!("Processing rank command for {}", cn);
-                self.do_view_exp_to_rank(cn);
+                do_view_exp_to_rank(&self.characters, &mut self.outbox, cn);
                 return;
             }
             Some("raise") if f_giu => {
@@ -1659,11 +1562,19 @@ impl GameState {
                 log::debug!("Processing playtest raise command for {}", cn);
                 let amount_arg = arg_get(1);
                 if amount_arg.is_empty() {
-                    self.do_character_log(cn, FontColor::Red, "Usage: /raise <exp_amount>\n");
+                    do_character_log(
+                        &self.characters,
+                        &mut self.outbox,
+                        cn,
+                        FontColor::Red,
+                        "Usage: /raise <exp_amount>\n",
+                    );
                     return;
                 }
                 if !arg_get(2).is_empty() {
-                    self.do_character_log(
+                    do_character_log(
+                        &self.characters,
+                        &mut self.outbox,
                         cn,
                         FontColor::Red,
                         "In playtest mode /raise only accepts a single amount for your own character.\n",
@@ -1695,58 +1606,112 @@ impl GameState {
             }
             Some("respawn") if f_giu => {
                 log::debug!("Processing respawn command for {}", cn);
-                self.do_respawn(cn, parse_usize(arg_get(1)));
+                do_respawn(
+                    &self.characters,
+                    &mut self.globals,
+                    &mut self.outbox,
+                    cn,
+                    parse_usize(arg_get(1)),
+                );
                 return;
             }
             Some("network") if f_gius => {
                 log::debug!("Processing network command for {}", cn);
                 let target = args_get(0).trim();
                 if f_gi && target.is_empty() {
-                    God::show_network_info_all(self, cn);
+                    God::show_network_info_all(
+                        &self.characters,
+                        &self.players,
+                        &mut self.outbox,
+                        cn,
+                    );
                 } else {
-                    God::show_network_info(self, cn, target);
+                    God::show_network_info(
+                        &self.characters,
+                        &self.players,
+                        &mut self.outbox,
+                        cn,
+                        target,
+                    );
                 }
                 return;
             }
             Some("shout") => {
                 log::debug!("Processing shout command for {}", cn);
-                self.do_shout(cn, args_get(0));
+                do_shout(
+                    &mut self.characters,
+                    &mut self.outbox,
+                    &self.god_password,
+                    cn,
+                    args_get(0),
+                );
                 return;
             }
             Some("safe") if f_g => {
                 log::debug!("Processing safe command for {}", cn);
-                God::set_flag(self, cn, arg_get(1), CharacterFlags::Safe.bits());
+                God::set_flag(
+                    &mut self.characters,
+                    &mut self.effects,
+                    &mut self.outbox,
+                    cn,
+                    arg_get(1),
+                    CharacterFlags::Safe.bits(),
+                );
                 return;
             }
             Some("save") if f_g => {
                 log::debug!("Processing save command for {}", cn);
-                if let Some(co) = self.resolve_char_target(cn, arg_get(1), CharTargetKind::Player) {
+                if let Some(co) = resolve_char_target(
+                    &self.characters,
+                    &mut self.outbox,
+                    cn,
+                    arg_get(1),
+                    CharTargetKind::Player,
+                ) {
                     God::save(self, cn, co);
                 }
                 return;
             }
             Some("seen") => {
                 log::debug!("Processing seen command for {}", cn);
-                self.do_seen(cn, arg_get(1));
+                do_seen(&self.characters, &mut self.outbox, cn, arg_get(1));
                 return;
             }
             Some("send") if f_g => {
                 log::debug!("Processing send command for {}", cn);
-                if let Some(co) = self.resolve_char_target(cn, arg_get(1), CharTargetKind::Any) {
+                if let Some(co) = resolve_char_target(
+                    &self.characters,
+                    &mut self.outbox,
+                    cn,
+                    arg_get(1),
+                    CharTargetKind::Any,
+                ) {
                     God::goto(self, cn, co, arg_get(2), arg_get(3));
                 }
                 return;
             }
             Some("shutup") if f_gius => {
                 log::debug!("Processing shutup command for {}", cn);
-                if let Some(co) = self.resolve_char_target(cn, arg_get(1), CharTargetKind::Player) {
-                    God::shutup(self, cn, co);
+                if let Some(co) = resolve_char_target(
+                    &self.characters,
+                    &mut self.outbox,
+                    cn,
+                    arg_get(1),
+                    CharTargetKind::Player,
+                ) {
+                    God::shutup(&mut self.characters, &mut self.outbox, cn, co);
                 }
                 return;
             }
             Some("skill") if f_g => {
                 log::debug!("Processing skill command for {}", cn);
-                if let Some(co) = self.resolve_char_target(cn, arg_get(1), CharTargetKind::Any) {
+                if let Some(co) = resolve_char_target(
+                    &self.characters,
+                    &mut self.outbox,
+                    cn,
+                    arg_get(1),
+                    CharTargetKind::Any,
+                ) {
                     God::skill(
                         self,
                         cn,
@@ -1759,24 +1724,42 @@ impl GameState {
             }
             Some("skua") => {
                 log::debug!("Processing skua command for {}", cn);
-                self.do_become_skua(cn);
+                do_become_skua(
+                    &mut self.characters,
+                    &mut self.effects,
+                    &self.globals,
+                    &mut self.outbox,
+                    cn,
+                );
                 return;
             }
             Some("slap") if f_giu => {
                 log::debug!("Processing slap command for {}", cn);
-                if let Some(co) = self.resolve_char_target(cn, arg_get(1), CharTargetKind::Any) {
-                    God::slap(self, cn, co);
+                if let Some(co) = resolve_char_target(
+                    &self.characters,
+                    &mut self.outbox,
+                    cn,
+                    arg_get(1),
+                    CharTargetKind::Any,
+                ) {
+                    God::slap(&mut self.characters, &mut self.outbox, cn, co);
                 }
                 return;
             }
             Some("sort") => {
                 log::debug!("Processing sort command for {}", cn);
-                self.do_sort(cn, arg_get(1));
+                do_sort(
+                    &mut self.items,
+                    &self.item_templates,
+                    &mut self.characters,
+                    cn,
+                    arg_get(1),
+                );
                 return;
             }
             Some("trash") => {
                 log::debug!("Processing trash command for {}", cn);
-                self.do_trash_citem(cn);
+                do_trash_citem(&mut self.items, &mut self.characters, &mut self.outbox, cn);
                 return;
             }
             Some("soulstone") if f_g => {
@@ -1786,29 +1769,54 @@ impl GameState {
             }
             Some("spellignore") if !f_m => {
                 log::debug!("Processing spellignore command for {}", cn);
-                self.do_spellignore(cn);
+                do_spellignore(&mut self.characters, &mut self.outbox, cn);
                 return;
             }
             Some("sprite") if f_giu => {
                 log::debug!("Processing sprite command for {}", cn);
-                if let Some(co) = self.resolve_char_target(cn, arg_get(1), CharTargetKind::Any) {
-                    God::spritechange(self, cn, co, parse_i32(arg_get(2)));
+                if let Some(co) = resolve_char_target(
+                    &self.characters,
+                    &mut self.outbox,
+                    cn,
+                    arg_get(1),
+                    CharTargetKind::Any,
+                ) {
+                    God::spritechange(
+                        &mut self.characters,
+                        &mut self.outbox,
+                        cn,
+                        co,
+                        parse_i32(arg_get(2)),
+                    );
                 }
                 return;
             }
             Some("stell") if f_giu => {
                 log::debug!("Processing stell command for {}", cn);
-                self.do_stell(cn, args_get(0));
+                do_stell(
+                    &self.characters,
+                    &mut self.outbox,
+                    &self.god_password,
+                    cn,
+                    args_get(0),
+                );
                 return;
             }
             Some("stat") if f_g => {
                 log::debug!("Processing stat command for {}", cn);
-                self.do_stat(cn);
+                do_stat(&self.characters, &self.globals, &mut self.outbox, cn);
                 return;
             }
             Some("staff") if f_g => {
                 log::debug!("Processing staff command for {}", cn);
-                God::set_flag(self, cn, arg_get(1), CharacterFlags::Staff.bits());
+                God::set_flag(
+                    &mut self.characters,
+                    &mut self.effects,
+                    &mut self.outbox,
+                    cn,
+                    arg_get(1),
+                    CharacterFlags::Staff.bits(),
+                );
                 return;
             }
             Some("steal") if f_gg => {
@@ -1823,12 +1831,19 @@ impl GameState {
             }
             Some("talents") => {
                 log::debug!("Processing talents command for {}", cn);
-                self.do_talents(cn);
+                do_talents(&self.characters, &mut self.outbox, cn);
                 return;
             }
             Some("tell") => {
                 log::debug!("Processing tell command for {}", cn);
-                self.do_tell(cn, arg_get(1), args_get(1));
+                do_tell(
+                    &self.characters,
+                    &mut self.outbox,
+                    &self.god_password,
+                    cn,
+                    arg_get(1),
+                    args_get(1),
+                );
                 return;
             }
             Some("tavern") if f_g && !f_m => {
@@ -1848,12 +1863,18 @@ impl GameState {
             }
             Some("time") => {
                 log::debug!("Processing time command for {}", cn);
-                helpers::show_time(self, cn);
+                helpers::show_time(&self.characters, &self.globals, &mut self.outbox, cn);
                 return;
             }
             Some("tinfo") if f_g => {
                 log::debug!("Processing tinfo command for {}", cn);
-                God::tinfo(self, cn, parse_usize(arg_get(1)));
+                God::tinfo(
+                    &self.item_templates,
+                    &self.characters,
+                    &mut self.outbox,
+                    cn,
+                    parse_usize(arg_get(1)),
+                );
                 return;
             }
             Some("unban") if f_giu => {
@@ -1863,17 +1884,23 @@ impl GameState {
             }
             Some("top") if f_g => {
                 log::debug!("Processing top command for {}", cn);
-                God::top(self, cn);
+                God::top(&self.characters, &mut self.outbox, cn);
                 return;
             }
             Some("unique") if f_g => {
                 log::debug!("Processing unique command for {}", cn);
-                God::unique(self, cn);
+                God::unique(&self.items, &self.characters, &mut self.outbox, cn);
                 return;
             }
             Some("usurp") if f_giu => {
                 log::debug!("Processing usurp command for {}", cn);
-                if let Some(co) = self.resolve_char_target(cn, arg_get(1), CharTargetKind::Any) {
+                if let Some(co) = resolve_char_target(
+                    &self.characters,
+                    &mut self.outbox,
+                    cn,
+                    arg_get(1),
+                    CharTargetKind::Any,
+                ) {
                     God::usurp(self, cn, co);
                 }
                 return;
@@ -1881,9 +1908,9 @@ impl GameState {
             Some("who") => {
                 log::debug!("Processing who command for {}", cn);
                 if f_gius {
-                    God::who(self, cn);
+                    God::who(&self.characters, &mut self.outbox, cn);
                 } else {
-                    God::user_who(self, cn);
+                    God::user_who(&self.characters, &mut self.outbox, cn);
                 }
                 return;
             }
@@ -1899,12 +1926,26 @@ impl GameState {
             }
             Some("withdraw") if !f_m => {
                 log::debug!("Processing withdraw command for {}", cn);
-                self.do_withdraw(cn, parse_i32(arg_get(1)), parse_i32(arg_get(2)));
+                do_withdraw(
+                    &self.map,
+                    &mut self.characters,
+                    &mut self.outbox,
+                    cn,
+                    parse_i32(arg_get(1)),
+                    parse_i32(arg_get(2)),
+                );
                 return;
             }
             Some("write") if f_giu => {
                 log::debug!("Processing write command for {}", cn);
-                self.do_create_note(cn, args_get(0));
+                do_create_note(
+                    &mut self.items,
+                    &self.item_templates,
+                    &mut self.characters,
+                    &mut self.outbox,
+                    cn,
+                    args_get(0),
+                );
                 return;
             }
 
@@ -1912,34 +1953,12 @@ impl GameState {
         }
 
         // Unknown command
-        self.do_character_log(cn, FontColor::Red, &format!("Unknown command #{}\n", cmd));
-    }
-
-    /// Give the player 10,000 gold when `/bling` is typed in playtest mode.
-    ///
-    /// Only reachable when `playtest_mode` is `true`.  Adds
-    /// `PLAYTEST_BLING_GOLD` gold (stored internally as silver × 100) directly
-    /// to the character's purse and triggers a stat update so the client sees
-    /// the new balance immediately.
-    ///
-    /// # Arguments
-    ///
-    /// * `cn` - Character index of the player receiving the gold.
-    fn do_playtest_bling(&mut self, cn: usize) {
-        /// Gold awarded by `/bling` in playtest mode (1 gold = 100 silver).
-        const PLAYTEST_BLING_GOLD: i32 = 10_000;
-
-        log::info!(
-            "do_playtest_bling: character {} used /bling command",
-            c_string_to_str(&self.characters[cn].name)
-        );
-
-        self.characters[cn].gold += PLAYTEST_BLING_GOLD * 100;
-        self.characters[cn].set_do_update_flags();
-        self.do_character_log(
+        do_character_log(
+            &self.characters,
+            &mut self.outbox,
             cn,
-            FontColor::Green,
-            &format!("You receive {}G. Bling!\n", PLAYTEST_BLING_GOLD),
+            FontColor::Red,
+            &format!("Unknown command #{}\n", cmd),
         );
     }
 
@@ -1982,13 +2001,20 @@ impl GameState {
         );
 
         for &template_id in PLAYTEST_QUEST_TEMPLATES {
-            let Some(item_id) = God::create_item(self, template_id) else {
+            let Some(item_id) = God::create_item(
+                &mut self.items,
+                &self.item_templates,
+                &mut self.characters,
+                template_id,
+            ) else {
                 log::warn!(
                     "do_playtest_quest: could not create item from template {} for character {}",
                     template_id,
                     cn
                 );
-                self.do_character_log(
+                do_character_log(
+                    &self.characters,
+                    &mut self.outbox,
                     cn,
                     FontColor::Red,
                     "Could not create item (server item pool full).\n",
@@ -1999,11 +2025,19 @@ impl GameState {
             if !God::give_character_item(self, cn, item_id) {
                 // Destroy the orphaned item so it doesn't leak.
                 self.items[item_id].used = core::constants::USE_EMPTY;
-                self.do_character_log(cn, FontColor::Red, "Not enough inventory space.\n");
+                do_character_log(
+                    &self.characters,
+                    &mut self.outbox,
+                    cn,
+                    FontColor::Red,
+                    "Not enough inventory space.\n",
+                );
             }
         }
 
-        self.do_character_log(
+        do_character_log(
+            &self.characters,
+            &mut self.outbox,
             cn,
             FontColor::Green,
             "You have been given a full set of quest items.\n",
@@ -2040,13 +2074,20 @@ impl GameState {
         );
 
         for &template_id in PLAYTEST_EQUIP_TEMPLATES {
-            let Some(item_id) = God::create_item(self, template_id) else {
+            let Some(item_id) = God::create_item(
+                &mut self.items,
+                &self.item_templates,
+                &mut self.characters,
+                template_id,
+            ) else {
                 log::warn!(
                     "do_playtest_equip: could not create item from template {} for character {}",
                     template_id,
                     cn
                 );
-                self.do_character_log(
+                do_character_log(
+                    &self.characters,
+                    &mut self.outbox,
                     cn,
                     FontColor::Red,
                     "Could not create item (server item pool full).\n",
@@ -2057,11 +2098,19 @@ impl GameState {
             if !God::give_character_item(self, cn, item_id) {
                 // Destroy the orphaned item so it doesn't leak.
                 self.items[item_id].used = core::constants::USE_EMPTY;
-                self.do_character_log(cn, FontColor::Red, "Not enough inventory space.\n");
+                do_character_log(
+                    &self.characters,
+                    &mut self.outbox,
+                    cn,
+                    FontColor::Red,
+                    "Not enough inventory space.\n",
+                );
             }
         }
 
-        self.do_character_log(
+        do_character_log(
+            &self.characters,
+            &mut self.outbox,
             cn,
             FontColor::Green,
             "You have been given a full set of playtest equipment.\n",
@@ -2075,13 +2124,20 @@ impl GameState {
         );
 
         let potion_template_id = 148; // Potion of life
-        let Some(item_id) = God::create_item(self, potion_template_id) else {
+        let Some(item_id) = God::create_item(
+            &mut self.items,
+            &self.item_templates,
+            &mut self.characters,
+            potion_template_id,
+        ) else {
             log::warn!(
                 "do_playtest_potion: could not create item from template {} for character {}",
                 potion_template_id,
                 cn
             );
-            self.do_character_log(
+            do_character_log(
+                &self.characters,
+                &mut self.outbox,
                 cn,
                 FontColor::Red,
                 "Could not create item (server item pool full).\n",
@@ -2092,15 +2148,800 @@ impl GameState {
         if !God::give_character_item(self, cn, item_id) {
             // Destroy the orphaned item so it doesn't leak.
             self.items[item_id].used = core::constants::USE_EMPTY;
-            self.do_character_log(cn, FontColor::Red, "Not enough inventory space.\n");
+            do_character_log(
+                &self.characters,
+                &mut self.outbox,
+                cn,
+                FontColor::Red,
+                "Not enough inventory space.\n",
+            );
         } else {
-            self.do_character_log(
+            do_character_log(
+                &self.characters,
+                &mut self.outbox,
                 cn,
                 FontColor::Green,
                 "You have been given a potion of life.\n",
             );
         }
     }
+}
+/// Creates a note item with custom text for the character.
+///
+/// # Arguments
+///
+/// * `items` - Item table.
+/// * `item_templates` - Item template table.
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
+/// * `cn` - Character number (index)
+/// * `text` - The note text to create
+pub(crate) fn do_create_note(
+    items: &mut [core::types::Item],
+    item_templates: &[core::types::Item],
+    characters: &mut [core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+    text: &str,
+) {
+    if text.is_empty() {
+        return;
+    }
+    if text.len() >= 199 {
+        return;
+    }
+
+    log::info!("created note: {}.", text);
+
+    for m in 0..40 {
+        let slot = characters[cn].item[m];
+        if slot == 0
+            && let Some(in_idx) = God::create_item(items, item_templates, characters, 132)
+        {
+            items[in_idx].temp = 0;
+            items[in_idx].description = [0; 200];
+            let bytes = text.as_bytes();
+            let length_to_copy = std::cmp::min(bytes.len(), items[in_idx].description.len());
+            items[in_idx].description[..length_to_copy].copy_from_slice(&bytes[..length_to_copy]);
+
+            items[in_idx].flags |= core::constants::ItemFlags::IF_NOEXPIRE.bits();
+            items[in_idx].carried = cn as u16;
+
+            characters[cn].item[m] = in_idx as u32;
+            characters[cn].set_do_update_flags();
+
+            do_update_char(characters, cn);
+            return;
+        }
+    }
+
+    do_character_log(
+        characters,
+        outbox,
+        cn,
+        core::types::FontColor::Red,
+        "You failed to create a note. Inventory is full!\n",
+    );
+}
+
+/// Performs an emote action for the character, broadcasting to the area.
+///
+/// # Arguments
+///
+/// * `map` - World map tiles.
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
+/// * `cn` - Character number (index)
+/// * `text` - The emote text
+pub(crate) fn do_emote(
+    map: &[core::types::Map],
+    characters: &[core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+    text: &str,
+) {
+    if text.is_empty() {
+        return;
+    }
+    if text.contains('%') {
+        return;
+    }
+
+    let shutup = (characters[cn].flags & CharacterFlags::ShutUp.bits()) != 0;
+    let invis = (characters[cn].flags & CharacterFlags::Invisible.bits()) != 0;
+
+    if shutup {
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            core::types::FontColor::Red,
+            "You feel guilty.\n",
+        );
+        log::info!("emote: feels guilty ({})", text);
+    } else if invis {
+        do_area_log(
+            map,
+            characters,
+            outbox,
+            0,
+            0,
+            i32::from(characters[cn].x),
+            i32::from(characters[cn].y),
+            core::types::FontColor::Green,
+            &format!("Somebody {}.\n", text),
+        );
+        log::info!("emote(inv): {}", text);
+    } else {
+        let name = characters[cn].get_name().to_owned();
+        do_area_log(
+            map,
+            characters,
+            outbox,
+            0,
+            0,
+            i32::from(characters[cn].x),
+            i32::from(characters[cn].y),
+            core::types::FontColor::Green,
+            &format!("{} {}.\n", name, text),
+        );
+        log::info!("emote: {}", text);
+    }
+}
+
+/// Port of `do_become_skua(int cn)` from `svr_do.cpp`
+///
+/// Transform character into a Skua.
+///
+/// # Arguments
+///
+/// * `characters` - Character table.
+/// * `effects` - Effect table.
+/// * `globals` - Global server state.
+/// * `outbox` - Queue for outgoing player chat and sounds.
+pub(crate) fn do_become_skua(
+    characters: &mut [core::types::Character],
+    effects: &mut [core::types::Effect],
+    globals: &core::types::Global,
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+) {
+    // Ported from svr_do.cpp
+    let is_purple = (characters[cn].kindred & traits::KIN_PURPLE as i32) != 0;
+
+    if !is_purple {
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            FontColor::Red,
+            "Hmm. Nothing happened.\n",
+        );
+        return;
+    }
+
+    let ticker = globals.ticker;
+    let attack_time = characters[cn].data[core::constants::CHD_ATTACKTIME];
+
+    let days = (ticker - attack_time) / (60 * core::constants::TICKS) / 60 / 24;
+    if days < 30 {
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            FontColor::Red,
+            &format!("You have {} days of penance left.\n", 30 - days),
+        );
+        return;
+    }
+
+    do_character_log(characters, outbox, cn, FontColor::Red, " \n");
+    do_character_log(
+        characters,
+        outbox,
+        cn,
+        FontColor::Red,
+        "You feel the presence of a god again. You feel protected.  Your desire to kill subsides.\n",
+    );
+    do_character_log(characters, outbox, cn, FontColor::Red, " \n");
+    do_character_log(
+        characters,
+        outbox,
+        cn,
+        FontColor::Red,
+        "\"THE GOD SKUA WELCOMES YOU, MORTAL! YOUR BONDS OF SLAVERY ARE BROKEN!\"\n",
+    );
+    do_character_log(characters, outbox, cn, FontColor::Red, " \n");
+    do_character_log(
+        characters,
+        outbox,
+        cn,
+        FontColor::Green,
+        "Player killing flag cleared.\n",
+    );
+    do_character_log(characters, outbox, cn, FontColor::Red, " \n");
+
+    let (x, y) = (characters[cn].x, characters[cn].y);
+
+    characters[cn].kindred &= !(traits::KIN_PURPLE as i32);
+    characters[cn].data[core::constants::CHD_ATTACKTIME] = 0;
+    characters[cn].data[core::constants::CHD_ATTACKVICT] = 0;
+    characters[cn].temple_x = 512;
+    characters[cn].temple_y = 512;
+
+    chlog!(cn, "Converted to skua. ({} days elapsed)", days);
+
+    EffectManager::fx_add_effect(effects, 5, 0, i32::from(x), i32::from(y), 0);
+}
+
+/// Port of `do_list_all_flags(int cn, u64 flag)` from `svr_do.cpp`
+///
+/// List all characters with a specific flag.
+///
+/// # Arguments
+///
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
+pub(crate) fn do_list_all_flags(
+    characters: &mut [core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+    flag: u64,
+) {
+    for n in 1..core::constants::MAXCHARS {
+        let ch = &mut characters[n];
+        let show = {
+            if ch.used == core::constants::USE_EMPTY
+                || (ch.flags & CharacterFlags::Player.bits()) == 0
+            {
+                false
+            } else {
+                (ch.flags & flag) != 0
+            }
+        };
+
+        if show {
+            let name = characters[n].get_name().to_owned();
+            do_character_log(
+                characters,
+                outbox,
+                cn,
+                core::types::FontColor::Yellow,
+                &format!("{:04} {}\n", n, name),
+            );
+        }
+    }
+}
+
+/// Port of `do_list_net(int cn, int co)` from `svr_do.cpp`
+///
+/// List network information for a character.
+///
+/// # Arguments
+///
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
+pub(crate) fn do_list_net(
+    characters: &[core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+    co: usize,
+) {
+    let header = format!(
+        "{} is know to log on from the following addresses:\n",
+        characters[co].get_name()
+    );
+    do_character_log(
+        characters,
+        outbox,
+        cn,
+        core::types::FontColor::Yellow,
+        &header,
+    );
+
+    for n in 80..90 {
+        let ip = characters[co].data[n];
+        let a = (ip & 255) as u8;
+        let b = ((ip >> 8) & 255) as u8;
+        let c = ((ip >> 16) & 255) as u8;
+        let d = ((ip >> 24) & 255) as u8;
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            core::types::FontColor::Yellow,
+            &format!("{}.{}.{}.{}\n", a, b, c, d),
+        );
+    }
+}
+
+/// Shows the caller's currently active talent-derived bonuses.
+///
+/// # Arguments
+///
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
+/// * `cn` - Character number requesting the talent bonus report.
+pub(crate) fn do_talents(
+    characters: &[core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+) {
+    let character = &characters[cn];
+
+    if (character.flags & CharacterFlags::Player.bits()) == 0 {
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            FontColor::Red,
+            "Only players have talents, dude.\n",
+        );
+        return;
+    }
+
+    let bonuses = talent_stat_bonuses(
+        character.kindred,
+        &character.future1,
+        &character.attrib,
+        &character.skill,
+    );
+    let lines = format_talent_bonus_lines(&bonuses);
+
+    if lines.is_empty() {
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            FontColor::Green,
+            "You have no active talent bonuses.\n",
+        );
+        return;
+    }
+
+    do_character_log(
+        characters,
+        outbox,
+        cn,
+        FontColor::Green,
+        "Active talent bonuses:\n",
+    );
+    for line in lines {
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            FontColor::Green,
+            &format!("{}\n", line),
+        );
+    }
+}
+
+/// Port of `do_respawn(int cn, int co)` from `svr_do.cpp`
+///
+/// Admin command to respawn a character.
+///
+/// # Arguments
+///
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
+/// * `outbox` - Queue for outgoing player chat and sounds.
+pub(crate) fn do_respawn(
+    characters: &[core::types::Character],
+    globals: &mut core::types::Global,
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+    co: usize,
+) {
+    if !(1..core::constants::MAXTCHARS).contains(&co) {
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            core::types::FontColor::Red,
+            "That template number is a bit strange, don't you think so, dude?\n",
+        );
+        return;
+    }
+    globals.reset_char = co as i32;
+}
+
+/// Requires a destructive creator command to be issued twice in quick succession.
+///
+/// # Arguments
+///
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
+/// * `outbox` - Queue for outgoing player chat and sounds.
+/// * `pending_creator_confirm` - `GameState::pending_creator_confirm`.
+/// * `cn` - Character number issuing the command.
+/// * `action` - Command name, used to match the repeat and in the prompt.
+///
+/// # Returns
+///
+/// * `true` when this is the confirming repeat and the action should run.
+fn confirm_creator_command(
+    characters: &[core::types::Character],
+    globals: &core::types::Global,
+    outbox: &mut crate::outbox::Outbox,
+    pending_creator_confirm: &mut Option<(usize, &'static str, u32)>,
+    cn: usize,
+    action: &'static str,
+) -> bool {
+    let now = globals.ticker as u32;
+    if take_creator_confirmation(pending_creator_confirm, cn, action, now) {
+        return true;
+    }
+    do_character_log(
+        characters,
+        outbox,
+        cn,
+        FontColor::Yellow,
+        &format!(
+            "/{} is a serious command. Type it again within {} seconds to confirm.\n",
+            action, CREATOR_CONFIRM_SECONDS
+        ),
+    );
+    false
+}
+
+/// Port of `do_npclist(int cn, char* name)` from `svr_do.cpp`
+///
+/// List NPCs matching a name pattern.
+///
+/// # Arguments
+///
+/// * `characters` - Character table.
+/// * `character_templates` - Character template table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
+pub(crate) fn do_npclist(
+    characters: &mut [core::types::Character],
+    character_templates: &[core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+    name: &str,
+) {
+    if name.is_empty() {
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            core::types::FontColor::Red,
+            "Gimme a name to work with, dude!\n",
+        );
+        return;
+    }
+    if name.len() < 3 || name.len() > 35 {
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            core::types::FontColor::Red,
+            "What kind of name is that, dude?\n",
+        );
+        return;
+    }
+
+    let mut foundalive = 0;
+    let mut foundtemp = 0;
+
+    for n in 1..core::constants::MAXCHARS {
+        let ch = &mut characters[n];
+        let matched = {
+            if ch.used == core::constants::USE_EMPTY
+                || (ch.flags & CharacterFlags::Player.bits()) != 0
+            {
+                false
+            } else {
+                ch.get_name().to_lowercase().contains(&name.to_lowercase())
+            }
+        };
+
+        if matched {
+            foundalive += 1;
+            let n_name = characters[n].get_name().to_owned();
+            let n_desc = c_string_to_str(&characters[n].description).to_owned();
+            do_character_log(
+                characters,
+                outbox,
+                cn,
+                core::types::FontColor::Yellow,
+                &format!("C{:4} {:20.20} {:.20}\n", n, n_name, n_desc),
+            );
+        }
+    }
+
+    for n in 1..core::constants::MAXTCHARS {
+        let matched = {
+            if character_templates[n].used == core::constants::USE_EMPTY
+                || (character_templates[n].flags & CharacterFlags::Player.bits()) != 0
+            {
+                false
+            } else {
+                let name_s = c_string_to_str(&character_templates[n].name);
+                name_s.to_lowercase().contains(&name.to_lowercase())
+            }
+        };
+
+        if matched {
+            foundtemp += 1;
+            let t_name = character_templates[n].get_name().to_owned();
+            let t_desc = c_string_to_str(&character_templates[n].description).to_owned();
+            do_character_log(
+                characters,
+                outbox,
+                cn,
+                core::types::FontColor::Yellow,
+                &format!("T{:4} {:20.20} {:.20}\n", n, t_name, t_desc),
+            );
+        }
+    }
+
+    if foundalive != 0 || foundtemp != 0 {
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            core::types::FontColor::Yellow,
+            " \n",
+        );
+    }
+    do_character_log(
+        characters,
+        outbox,
+        cn,
+        core::types::FontColor::Yellow,
+        &format!(
+            "{} characters, {} templates by that name\n",
+            foundalive, foundtemp
+        ),
+    );
+}
+
+/// Port of `do_leave(int cn)` from `svr_do.cpp`
+///
+/// Make character leave current location/mode.
+///
+/// # Arguments
+///
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
+pub(crate) fn do_leave(
+    characters: &mut [core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+) {
+    let name = characters[cn].get_name().to_owned();
+    do_announce(
+        characters,
+        outbox,
+        cn,
+        0,
+        &format!("{} left the game.\n", name),
+    );
+    characters[cn].flags |= CharacterFlags::NoWho.bits() | CharacterFlags::Invisible.bits();
+}
+
+/// Port of `do_enter(int cn)` from `svr_do.cpp`
+///
+/// Make character enter a location/mode.
+///
+/// # Arguments
+///
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
+pub(crate) fn do_enter(
+    characters: &mut [core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+) {
+    characters[cn].flags &= !(CharacterFlags::NoWho.bits() | CharacterFlags::Invisible.bits());
+    let name = characters[cn].get_name().to_owned();
+    do_announce(
+        characters,
+        outbox,
+        cn,
+        0,
+        &format!("{} entered the game.\n", name),
+    );
+}
+
+/// Port of `do_stat(int cn)` from `svr_do.cpp`
+///
+/// Display character statistics.
+///
+/// # Arguments
+///
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
+/// * `outbox` - Queue for outgoing player chat and sounds.
+pub(crate) fn do_stat(
+    characters: &[core::types::Character],
+    globals: &core::types::Global,
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+) {
+    do_character_log(
+        characters,
+        outbox,
+        cn,
+        core::types::FontColor::Blue,
+        &format!("items: {}/{}\n", globals.item_cnt, core::constants::MAXITEM),
+    );
+    do_character_log(
+        characters,
+        outbox,
+        cn,
+        core::types::FontColor::Blue,
+        &format!(
+            "chars: {}/{}\n",
+            globals.character_cnt,
+            core::constants::MAXCHARS
+        ),
+    );
+    do_character_log(
+        characters,
+        outbox,
+        cn,
+        core::types::FontColor::Blue,
+        &format!(
+            "effes: {}/{}\n",
+            globals.effect_cnt,
+            core::constants::MAXEFFECT
+        ),
+    );
+
+    do_character_log(
+        characters,
+        outbox,
+        cn,
+        core::types::FontColor::Blue,
+        &format!("newmoon={}\n", globals.newmoon),
+    );
+    do_character_log(
+        characters,
+        outbox,
+        cn,
+        core::types::FontColor::Blue,
+        &format!("fullmoon={}\n", globals.fullmoon),
+    );
+    do_character_log(
+        characters,
+        outbox,
+        cn,
+        core::types::FontColor::Blue,
+        &format!("mdday={} (%28={})\n", globals.mdday, globals.mdday % 28),
+    );
+
+    do_character_log(
+        characters,
+        outbox,
+        cn,
+        core::types::FontColor::Blue,
+        &format!(
+            "cap={}\n",
+            if (globals.flags & core::constants::GF_CAP) != 0 {
+                "yes"
+            } else {
+                "no"
+            }
+        ),
+    );
+}
+
+/// Port of `do_become_purple(int cn)` from `svr_do.cpp`
+///
+/// Transform character into Purple faction.
+///
+/// # Arguments
+///
+/// * `characters` - Character table.
+/// * `effects` - Effect table.
+/// * `globals` - Global server state.
+/// * `outbox` - Queue for outgoing player chat and sounds.
+pub(crate) fn do_become_purple(
+    characters: &mut [core::types::Character],
+    effects: &mut [core::types::Effect],
+    globals: &core::types::Global,
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+) {
+    // Ported from svr_do.cpp
+    let ticker = globals.ticker;
+    let last = characters[cn].data[core::constants::CHD_RIDDLER];
+    let is_purple = (characters[cn].kindred & traits::KIN_PURPLE as i32) != 0;
+
+    if ticker - last < core::constants::TICKS * 60 && !is_purple {
+        do_character_log(characters, outbox, cn, FontColor::Red, " \n");
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            FontColor::Red,
+            "You feel a god leave you. You feel alone. Scared. Unprotected.\n",
+        );
+        do_character_log(characters, outbox, cn, FontColor::Red, " \n");
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            FontColor::Red,
+            "Another presence enters your mind. You feel hate. Lust. Rage. A Purple Cloud engulfs you.\n",
+        );
+        do_character_log(characters, outbox, cn, FontColor::Red, " \n");
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            FontColor::Red,
+            "\"THE GOD OF THE PURPLE WELCOMES YOU, MORTAL! MAY YOU BE A GOOD SLAVE!\"\n",
+        );
+        do_character_log(characters, outbox, cn, FontColor::Red, " \n");
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            FontColor::Green,
+            "Player killing flag set. May you enjoy the killing.\n",
+        );
+        do_character_log(characters, outbox, cn, FontColor::Red, " \n");
+
+        let (x, y) = (characters[cn].x, characters[cn].y);
+
+        characters[cn].kindred |= traits::KIN_PURPLE as i32;
+        characters[cn].temple_x = 558;
+        characters[cn].temple_y = 542;
+
+        do_update_char(characters, cn);
+
+        chlog!(cn, "Converted to purple. ({} days elapsed)", 0);
+
+        EffectManager::fx_add_effect(effects, 5, 0, i32::from(x), i32::from(y), 0);
+    } else {
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            FontColor::Red,
+            "Hmm. Nothing happened.\n",
+        );
+    }
+}
+
+/// Give the player 10,000 gold when `/bling` is typed in playtest mode.
+///
+/// Only reachable when `playtest_mode` is `true`.  Adds
+/// `PLAYTEST_BLING_GOLD` gold (stored internally as silver × 100) directly
+/// to the character's purse and triggers a stat update so the client sees
+/// the new balance immediately.
+///
+/// # Arguments
+///
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
+/// * `cn` - Character index of the player receiving the gold.
+fn do_playtest_bling(
+    characters: &mut [core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+) {
+    /// Gold awarded by `/bling` in playtest mode (1 gold = 100 silver).
+    const PLAYTEST_BLING_GOLD: i32 = 10_000;
+
+    log::info!(
+        "do_playtest_bling: character {} used /bling command",
+        c_string_to_str(&characters[cn].name)
+    );
+
+    characters[cn].gold += PLAYTEST_BLING_GOLD * 100;
+    characters[cn].set_do_update_flags();
+    do_character_log(
+        characters,
+        outbox,
+        cn,
+        FontColor::Green,
+        &format!("You receive {}G. Bling!\n", PLAYTEST_BLING_GOLD),
+    );
 }
 
 #[cfg(test)]

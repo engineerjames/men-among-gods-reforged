@@ -1,3 +1,6 @@
+use crate::state::combat::{do_ransack_corpse, may_aoe_attack, remember_pvp, remove_enemy};
+use crate::state::logging::{char_play_sound, do_area_sound, do_character_log};
+use crate::state::player_actions::do_char_score;
 use core::constants::{CHD_CORPSEOWNER, CharacterFlags, USE_EMPTY};
 use core::types::{Character, FontColor};
 use core::{skills, traits};
@@ -20,51 +23,6 @@ const CURSOR_MONEY_FLAG: u32 = 0x8000_0000;
 const CURSOR_MONEY_VALUE_MASK: u32 = 0x7fff_ffff;
 
 impl GameState {
-    /// Removes the configured percentage of a player's carried money.
-    ///
-    /// Carried money includes purse gold and cursor-held money, but excludes
-    /// the bank balance. The loss is rounded down to the nearest silver and
-    /// is taken from the purse before cursor-held money.
-    ///
-    /// # Arguments
-    ///
-    /// * `cn` - Character id whose carried money is penalized.
-    ///
-    /// # Returns
-    ///
-    /// * Amount removed in silver.
-    fn apply_player_death_money_loss(&mut self, cn: usize) -> i64 {
-        let purse = i64::from(self.characters[cn].gold.max(0));
-        let citem = self.characters[cn].citem;
-        let cursor = if citem & CURSOR_MONEY_FLAG != 0 {
-            i64::from(citem & CURSOR_MONEY_VALUE_MASK)
-        } else {
-            0
-        };
-        let loss = (purse + cursor) * PLAYER_DEATH_MONEY_LOSS_PERCENT / 100;
-
-        if loss == 0 {
-            log::info!("Player {} has no money, therefore none will be taken.", cn);
-            return 0;
-        }
-
-        let purse_loss = loss.min(purse);
-        self.characters[cn].gold -= purse_loss as i32;
-
-        let cursor_loss = loss - purse_loss;
-        if cursor_loss != 0 {
-            let remaining = cursor - cursor_loss;
-            self.characters[cn].citem = if remaining == 0 {
-                0
-            } else {
-                CURSOR_MONEY_FLAG | remaining as u32
-            };
-        }
-
-        self.characters[cn].set_do_update_flags();
-        loss
-    }
-
     /// Port of `do_character_killed(character_id, killer_id)` from the original
     /// server sources.
     ///
@@ -109,12 +67,20 @@ impl GameState {
         );
 
         // Remove any active aura source so it stops pulsing after death.
-        crate::aura::logic::remove_aura(self, character_id);
+        crate::aura::logic::remove_aura(&mut self.aura_states, character_id);
 
         // Contagion / Parasite: if the dying character was infected, the
         // infestation leaps to adjacent enemies sharing the caster's faction
         // enmity.
-        self.spread_contagion_on_death(character_id);
+        spread_contagion_on_death(
+            &self.map,
+            &mut self.items,
+            &self.item_templates,
+            &mut self.characters,
+            &self.globals,
+            &mut self.outbox,
+            character_id,
+        );
 
         // Ice Stun: if the dying character was marked by empowered stun,
         // nearby enemies may be cut by the collapsing ice.
@@ -153,25 +119,46 @@ impl GameState {
         // Play death sound effects
         // Hack for grolms (templates 364-374)
         if (364..=374).contains(&co_temp) {
-            self.do_area_sound(character_id, 0, i32::from(co_x), i32::from(co_y), 17);
-            Self::char_play_sound(self, character_id, 17, -150, 0);
+            do_area_sound(
+                &self.map,
+                &self.characters,
+                &mut self.outbox,
+                character_id,
+                0,
+                i32::from(co_x),
+                i32::from(co_y),
+                17,
+            );
+            char_play_sound(&mut self.outbox, character_id, 17, -150, 0);
         }
         // Hack for gargoyles (templates 375-381)
         else if (375..=381).contains(&co_temp) {
-            self.do_area_sound(character_id, 0, i32::from(co_x), i32::from(co_y), 18);
-            Self::char_play_sound(self, character_id, 18, -150, 0);
+            do_area_sound(
+                &self.map,
+                &self.characters,
+                &mut self.outbox,
+                character_id,
+                0,
+                i32::from(co_x),
+                i32::from(co_y),
+                18,
+            );
+            char_play_sound(&mut self.outbox, character_id, 18, -150, 0);
         }
         // Normal death sound
         else {
             let sound = co_sound + 2;
-            self.do_area_sound(
+            do_area_sound(
+                &self.map,
+                &self.characters,
+                &mut self.outbox,
                 character_id,
                 0,
                 i32::from(co_x),
                 i32::from(co_y),
                 i32::from(sound),
             );
-            Self::char_play_sound(self, character_id, i32::from(sound), -150, 0);
+            char_play_sound(&mut self.outbox, character_id, i32::from(sound), -150, 0);
         }
 
         // Cleanup for ghost companions
@@ -188,7 +175,12 @@ impl GameState {
             // Conduit/Spectral Pact so a fresh companion can't be boosted by
             // a stale buff from a companion that no longer exists.
             if Character::is_sane_character(cc) {
-                crate::driver::clear_companion_dependent_buffs_if_none_left(self, cc);
+                crate::driver::clear_companion_dependent_buffs_if_none_left(
+                    &mut self.items,
+                    &mut self.characters,
+                    &mut self.outbox,
+                    cc,
+                );
             }
         }
 
@@ -214,26 +206,32 @@ impl GameState {
                     let killer_kindred = self.characters[killer_id].kindred;
 
                     if killer_kindred as u32 & traits::KIN_PURPLE != 0 {
-                        self.do_character_log(
+                        do_character_log(
+                            &self.characters,
+                            &mut self.outbox,
                             killer_id,
                             core::types::FontColor::Yellow,
                             "Ahh, that felt good!\n",
                         );
                     } else {
                         self.characters[killer_id].data[67] = self.globals.ticker;
-                        self.do_character_log(
+                        do_character_log(
+                            &self.characters,
+                            &mut self.outbox,
                             killer_id,
                             core::types::FontColor::Red,
                             "So, you want to be a player killer, right?\n",
                         );
-                        self.do_character_log(
+                        do_character_log(
+                            &self.characters,
+                            &mut self.outbox,
                             killer_id,
                             core::types::FontColor::Red,
                             "To join the purple one and be a killer, type #purple now.\n",
                         );
 
                         EffectManager::fx_add_effect(
-                            self,
+                            &mut self.effects,
                             6,
                             0,
                             i32::from(self.characters[killer_id].x),
@@ -245,7 +243,9 @@ impl GameState {
 
                 // Check for killing shopkeepers & questgivers (alignment 10000)
                 if !co_is_player && co_alignment == 10000 {
-                    self.do_character_log(
+                    do_character_log(
+                        &self.characters,
+                        &mut self.outbox,
                         killer_id,
                         core::types::FontColor::Red,
                         "You feel a god look into your soul. He seems to be angry.\n",
@@ -302,14 +302,16 @@ impl GameState {
                     let monster_class = self.characters[character_id].monster_class;
                     if monster_class != 0 {
                         // killed_class: returns true if already killed, false if first kill
-                        if !helpers::killed_class(self, killer_id, monster_class) {
+                        if !helpers::killed_class(&mut self.characters, killer_id, monster_class) {
                             let class_name = helpers::get_class_name(monster_class);
-                            self.do_character_log(
+                            do_character_log(
+                                &self.characters,
+                                &mut self.outbox,
                                 killer_id,
                                 core::types::FontColor::Yellow,
                                 &format!("You just killed your first {}. Good job.\n", class_name),
                             );
-                            let score = self.do_char_score(character_id) * 25;
+                            let score = do_char_score(&self.characters, character_id) * 25;
                             self.do_give_exp(killer_id, score, 0, -1);
                             crate::player::commands::resend_completion_data_for_character(
                                 self, killer_id,
@@ -337,8 +339,13 @@ impl GameState {
                     self.characters[cc].flags & CharacterFlags::Player.bits() != 0;
 
                 if is_owner_player && !co_is_player && co_alignment == 10000 {
-                    self.do_character_log(cc, core::types::FontColor::Red,
-                        "A goddess is about to turn your follower into a frog, but notices that you are responsible. You feel her do something to you. Nothing good, that's for sure.\n");
+                    do_character_log(
+                        &self.characters,
+                        &mut self.outbox,
+                        cc,
+                        core::types::FontColor::Red,
+                        "A goddess is about to turn your follower into a frog, but notices that you are responsible. You feel her do something to you. Nothing good, that's for sure.\n",
+                    );
 
                     self.characters[cc].data[40] += 1;
                     let penalty = if self.characters[cc].data[40] < 50 {
@@ -374,7 +381,7 @@ impl GameState {
             }
         }
 
-        self.remove_enemy(character_id);
+        remove_enemy(&mut self.characters, character_id);
 
         // Handle player death
         let is_player = self.characters[character_id].flags & CharacterFlags::Player.bits() != 0;
@@ -432,7 +439,7 @@ impl GameState {
         // Schedule respawn and show death animation
 
         let fn_idx = EffectManager::fx_add_effect(
-            self,
+            &mut self.effects,
             3,
             0,
             i32::from(co_x),
@@ -486,9 +493,11 @@ impl GameState {
         let is_god = self.characters[co].flags & CharacterFlags::God.bits() != 0;
 
         if !force_save && !is_arena && !has_guardian_angel && !is_god {
-            let loss = self.apply_player_death_money_loss(co);
+            let loss = apply_player_death_money_loss(&mut self.characters, co);
             if loss != 0 {
-                self.do_character_log(
+                do_character_log(
+                    &self.characters,
+                    &mut self.outbox,
                     co,
                     FontColor::Red,
                     &format!(
@@ -505,14 +514,16 @@ impl GameState {
                 );
             }
         } else if has_guardian_angel && !is_arena {
-            self.do_character_log(
+            do_character_log(
+                &self.characters,
+                &mut self.outbox,
                 co,
                 FontColor::Yellow,
                 "Sometimes a Guardian Angel is really helpful...\n",
             );
         }
 
-        self.destroy_player_death_spells(co);
+        destroy_player_death_spells(&mut self.items, &mut self.characters, co);
 
         let (temple_x, temple_y, cur_x, cur_y) = (
             self.characters[co].temple_x,
@@ -539,10 +550,12 @@ impl GameState {
         self.characters[co].current_enemy = 0;
         self.characters[co].enemy.fill(0);
 
-        player::commands::plr_reset_status(self, co);
+        player::commands::plr_reset_status(&mut self.characters, co);
 
         if force_save {
-            self.do_character_log(
+            do_character_log(
+                &self.characters,
+                &mut self.outbox,
                 co,
                 FontColor::Red,
                 "You feel a sudden force saving you from death! You have been spared, but something feels different...\n",
@@ -550,21 +563,6 @@ impl GameState {
         }
 
         self.characters[co].set_do_update_flags();
-    }
-
-    /// Destroys temporary spell items attached to a player at death.
-    ///
-    /// # Arguments
-    ///
-    /// * `co` - Character id whose active spells are cleared.
-    fn destroy_player_death_spells(&mut self, co: usize) {
-        for spell in &mut self.characters[co].spell {
-            let item_idx = *spell as usize;
-            *spell = 0;
-            if item_idx != 0 && item_idx < self.items.len() {
-                self.items[item_idx].used = USE_EMPTY;
-            }
-        }
     }
 
     /// Handles non-player character death processing.
@@ -576,7 +574,7 @@ impl GameState {
     pub(crate) fn handle_npc_death(&mut self, co: usize, cn: usize) {
         self.globals.npcs_died += 1;
 
-        player::commands::plr_reset_status(self, co);
+        player::commands::plr_reset_status(&mut self.characters, co);
 
         let usurp_info = if self.characters[co].flags & CharacterFlags::Usurp.bits() != 0 {
             Some((
@@ -594,7 +592,12 @@ impl GameState {
                 self.players[player_nr].usnr = c2;
                 self.characters[c2].flags &= !CharacterFlags::ComputerControlledPlayer.bits();
             } else {
-                player::connection::player_exit(self, player_nr);
+                player::connection::player_exit(
+                    &mut self.characters,
+                    &self.globals,
+                    &mut self.players,
+                    player_nr,
+                );
             }
         }
 
@@ -683,7 +686,10 @@ impl GameState {
         };
 
         if is_cn_player {
-            self.do_ransack_corpse(
+            do_ransack_corpse(
+                &mut self.items,
+                &self.characters,
+                &mut self.outbox,
                 cn,
                 co,
                 "You notice %s tumble into the grave of your victim.\n",
@@ -705,11 +711,19 @@ impl GameState {
     /// * `co` - Labkeeper character id who died
     /// * `cn` - Killer id
     pub(crate) fn handle_labkeeper_death(&mut self, co: usize, cn: usize) {
-        player::map::plr_map_remove(self, co);
+        player::map::plr_map_remove(
+            &mut self.map,
+            &mut self.items,
+            &mut self.characters,
+            &self.globals,
+            &mut self.see_map,
+            &mut self.vis,
+            co,
+        );
 
         // Destroy all items
         // TODO: Seems like we're getting rid of the items twice?
-        God::destroy_items(self, co);
+        God::destroy_items(&mut self.items, &mut self.characters, co);
         self.characters[co].citem = 0;
         self.characters[co].gold = 0;
         for z in 0..40 {
@@ -721,106 +735,6 @@ impl GameState {
         self.characters[co].used = core::constants::USE_EMPTY;
 
         self.use_labtransfer2(cn, co);
-    }
-
-    /// On-death helper for the Parasite-family DoTs. If the dying character
-    /// carries an active Parasite and/or Contagion spell-item, each of them
-    /// spreads a fresh infection to up to four adjacent enemies
-    /// (8-neighborhood). Each spread carries the original caster's identity so
-    /// lifesteal continues to feed the source of the infection.
-    ///
-    /// # Arguments
-    ///
-    /// * `dying` - Character index of the host that is about to die.
-    fn spread_contagion_on_death(&mut self, dying: usize) {
-        if !Character::is_sane_character(dying) {
-            return;
-        }
-        // Collect the active Parasite-family DoTs on the dying character. A host
-        // carrying both spreads both, so at most one entry per spell type is
-        // gathered here.
-        let mut dots: Vec<(u16, usize, i32)> = Vec::with_capacity(2);
-        for n in 0..20 {
-            let in_idx = self.characters[dying].spell[n] as usize;
-            if in_idx == 0 {
-                continue;
-            }
-            let temp = self.items[in_idx].temp;
-            if (temp != skills::SK_CONTAGION as u16 && temp != skills::SK_PARASITE as u16)
-                || self.items[in_idx].active == 0
-            {
-                continue;
-            }
-            if dots.iter().any(|&(seen, _, _)| seen == temp) {
-                continue;
-            }
-            let caster = self.items[in_idx].data[0] as usize;
-            if !Character::is_sane_character(caster) {
-                continue;
-            }
-            dots.push((temp, caster, self.items[in_idx].power as i32));
-        }
-        if dots.is_empty() {
-            return;
-        }
-
-        let dx0 = i32::from(self.characters[dying].x);
-        let dy0 = i32::from(self.characters[dying].y);
-
-        for (dot_temp, caster, dot_power) in dots {
-            let is_contagion = dot_temp == skills::SK_CONTAGION as u16;
-            let (duration, spell_name, spread_message) = if is_contagion {
-                (
-                    core::constants::TICKS * 30,
-                    &b"Contagion"[..],
-                    "The contagion spreads to you!\n",
-                )
-            } else {
-                (
-                    core::constants::TICKS * 8,
-                    &b"Parasite"[..],
-                    "The parasites burrow into you!\n",
-                )
-            };
-
-            let mut spread = 0;
-            'spread: for dy in -1..=1i32 {
-                for dx in -1..=1i32 {
-                    if dx == 0 && dy == 0 {
-                        continue;
-                    }
-                    let nx = dx0 + dx;
-                    let ny = dy0 + dy;
-                    if nx < 0
-                        || ny < 0
-                        || nx >= core::constants::SERVER_MAPX
-                        || ny >= core::constants::SERVER_MAPY
-                    {
-                        continue;
-                    }
-                    let m = (nx + ny * core::constants::SERVER_MAPX) as usize;
-                    let neighbor = self.map[m].ch as usize;
-                    if neighbor == 0 || neighbor == caster {
-                        continue;
-                    }
-                    if !Character::is_sane_character(neighbor) {
-                        continue;
-                    }
-                    if !self.may_aoe_attack(caster, neighbor) {
-                        continue;
-                    }
-                    if crate::driver::skill::apply_parasitic_dot(
-                        self, caster, neighbor, dot_power, dot_temp, duration, spell_name,
-                    ) {
-                        spread += 1;
-                        self.do_character_log(neighbor, FontColor::Green, spread_message);
-                    }
-                    if spread >= 4 {
-                        break 'spread;
-                    }
-                }
-            }
-        }
     }
 
     /// On-death helper for Ice Stun. If the dying character carries an active
@@ -893,19 +807,33 @@ impl GameState {
                 if self.characters[neighbor].flags & CharacterFlags::Body.bits() != 0 {
                     continue;
                 }
-                if !self.may_aoe_attack(caster, neighbor) {
+                if !may_aoe_attack(
+                    &self.map,
+                    &self.characters,
+                    &mut self.outbox,
+                    caster,
+                    neighbor,
+                ) {
                     continue;
                 }
 
-                self.remember_pvp(caster, neighbor);
+                remember_pvp(
+                    &self.map,
+                    &mut self.characters,
+                    &self.globals,
+                    caster,
+                    neighbor,
+                );
                 self.characters[neighbor].a_hp -= damage_unit;
-                self.do_character_log(
+                do_character_log(
+                    &self.characters,
+                    &mut self.outbox,
                     neighbor,
                     FontColor::Green,
                     "Shattering ice cuts into you!\n",
                 );
                 EffectManager::fx_add_effect(
-                    self,
+                    &mut self.effects,
                     5,
                     0,
                     i32::from(self.characters[neighbor].x),
@@ -916,6 +844,202 @@ impl GameState {
                 if self.characters[neighbor].a_hp < 500 {
                     self.characters[neighbor].a_hp = 500;
                     self.do_character_killed(neighbor, caster, false);
+                }
+            }
+        }
+    }
+}
+/// Removes the configured percentage of a player's carried money.
+///
+/// Carried money includes purse gold and cursor-held money, but excludes
+/// the bank balance. The loss is rounded down to the nearest silver and
+/// is taken from the purse before cursor-held money.
+///
+/// # Arguments
+///
+/// * `characters` - Character table.
+/// * `cn` - Character id whose carried money is penalized.
+///
+/// # Returns
+///
+/// * Amount removed in silver.
+fn apply_player_death_money_loss(characters: &mut [core::types::Character], cn: usize) -> i64 {
+    let purse = i64::from(characters[cn].gold.max(0));
+    let citem = characters[cn].citem;
+    let cursor = if citem & CURSOR_MONEY_FLAG != 0 {
+        i64::from(citem & CURSOR_MONEY_VALUE_MASK)
+    } else {
+        0
+    };
+    let loss = (purse + cursor) * PLAYER_DEATH_MONEY_LOSS_PERCENT / 100;
+
+    if loss == 0 {
+        log::info!("Player {} has no money, therefore none will be taken.", cn);
+        return 0;
+    }
+
+    let purse_loss = loss.min(purse);
+    characters[cn].gold -= purse_loss as i32;
+
+    let cursor_loss = loss - purse_loss;
+    if cursor_loss != 0 {
+        let remaining = cursor - cursor_loss;
+        characters[cn].citem = if remaining == 0 {
+            0
+        } else {
+            CURSOR_MONEY_FLAG | remaining as u32
+        };
+    }
+
+    characters[cn].set_do_update_flags();
+    loss
+}
+
+/// Destroys temporary spell items attached to a player at death.
+///
+/// # Arguments
+///
+/// * `items` - Item table.
+/// * `characters` - Character table.
+/// * `co` - Character id whose active spells are cleared.
+fn destroy_player_death_spells(
+    items: &mut [core::types::Item],
+    characters: &mut [core::types::Character],
+    co: usize,
+) {
+    for spell in &mut characters[co].spell {
+        let item_idx = *spell as usize;
+        *spell = 0;
+        if item_idx != 0 && item_idx < items.len() {
+            items[item_idx].used = USE_EMPTY;
+        }
+    }
+}
+
+/// On-death helper for the Parasite-family DoTs. If the dying character
+/// carries an active Parasite and/or Contagion spell-item, each of them
+/// spreads a fresh infection to up to four adjacent enemies
+/// (8-neighborhood). Each spread carries the original caster's identity so
+/// lifesteal continues to feed the source of the infection.
+///
+/// # Arguments
+///
+/// * `map` - World map tiles.
+/// * `items` - Item table.
+/// * `item_templates` - Item template table.
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
+/// * `outbox` - Queue for outgoing player chat and sounds.
+/// * `dying` - Character index of the host that is about to die.
+fn spread_contagion_on_death(
+    map: &[core::types::Map],
+    items: &mut [core::types::Item],
+    item_templates: &[core::types::Item],
+    characters: &mut [core::types::Character],
+    globals: &core::types::Global,
+    outbox: &mut crate::outbox::Outbox,
+    dying: usize,
+) {
+    if !Character::is_sane_character(dying) {
+        return;
+    }
+    // Collect the active Parasite-family DoTs on the dying character. A host
+    // carrying both spreads both, so at most one entry per spell type is
+    // gathered here.
+    let mut dots: Vec<(u16, usize, i32)> = Vec::with_capacity(2);
+    for n in 0..20 {
+        let in_idx = characters[dying].spell[n] as usize;
+        if in_idx == 0 {
+            continue;
+        }
+        let temp = items[in_idx].temp;
+        if (temp != skills::SK_CONTAGION as u16 && temp != skills::SK_PARASITE as u16)
+            || items[in_idx].active == 0
+        {
+            continue;
+        }
+        if dots.iter().any(|&(seen, _, _)| seen == temp) {
+            continue;
+        }
+        let caster = items[in_idx].data[0] as usize;
+        if !Character::is_sane_character(caster) {
+            continue;
+        }
+        dots.push((temp, caster, items[in_idx].power as i32));
+    }
+    if dots.is_empty() {
+        return;
+    }
+
+    let dx0 = i32::from(characters[dying].x);
+    let dy0 = i32::from(characters[dying].y);
+
+    for (dot_temp, caster, dot_power) in dots {
+        let is_contagion = dot_temp == skills::SK_CONTAGION as u16;
+        let (duration, spell_name, spread_message) = if is_contagion {
+            (
+                core::constants::TICKS * 30,
+                &b"Contagion"[..],
+                "The contagion spreads to you!\n",
+            )
+        } else {
+            (
+                core::constants::TICKS * 8,
+                &b"Parasite"[..],
+                "The parasites burrow into you!\n",
+            )
+        };
+
+        let mut spread = 0;
+        'spread: for dy in -1..=1i32 {
+            for dx in -1..=1i32 {
+                if dx == 0 && dy == 0 {
+                    continue;
+                }
+                let nx = dx0 + dx;
+                let ny = dy0 + dy;
+                if nx < 0
+                    || ny < 0
+                    || nx >= core::constants::SERVER_MAPX
+                    || ny >= core::constants::SERVER_MAPY
+                {
+                    continue;
+                }
+                let m = (nx + ny * core::constants::SERVER_MAPX) as usize;
+                let neighbor = map[m].ch as usize;
+                if neighbor == 0 || neighbor == caster {
+                    continue;
+                }
+                if !Character::is_sane_character(neighbor) {
+                    continue;
+                }
+                if !may_aoe_attack(map, characters, outbox, caster, neighbor) {
+                    continue;
+                }
+                if crate::driver::skill::apply_parasitic_dot(
+                    map,
+                    items,
+                    item_templates,
+                    characters,
+                    globals,
+                    caster,
+                    neighbor,
+                    dot_power,
+                    dot_temp,
+                    duration,
+                    spell_name,
+                ) {
+                    spread += 1;
+                    do_character_log(
+                        characters,
+                        outbox,
+                        neighbor,
+                        FontColor::Green,
+                        spread_message,
+                    );
+                }
+                if spread >= 4 {
+                    break 'spread;
                 }
             }
         }
@@ -945,7 +1069,7 @@ mod tests {
             gs.characters[cn].gold = 901;
             gs.characters[cn].citem = CURSOR_MONEY_FLAG | 99;
 
-            let loss = gs.apply_player_death_money_loss(cn);
+            let loss = super::apply_player_death_money_loss(&mut gs.characters, cn);
 
             assert_eq!(loss, 250);
             assert_eq!(gs.characters[cn].gold, 651);
@@ -960,7 +1084,7 @@ mod tests {
             gs.characters[cn].gold = 5;
             gs.characters[cn].citem = CURSOR_MONEY_FLAG | 995;
 
-            let loss = gs.apply_player_death_money_loss(cn);
+            let loss = super::apply_player_death_money_loss(&mut gs.characters, cn);
 
             assert_eq!(loss, 250);
             assert_eq!(gs.characters[cn].gold, 0);
@@ -975,7 +1099,7 @@ mod tests {
             gs.characters[cn].gold = 9;
             gs.characters[cn].citem = 42;
 
-            let loss = gs.apply_player_death_money_loss(cn);
+            let loss = super::apply_player_death_money_loss(&mut gs.characters, cn);
 
             assert_eq!(loss, 2);
             assert_eq!(gs.characters[cn].gold, 7);
@@ -990,7 +1114,7 @@ mod tests {
             gs.characters[cn].gold = i32::MAX;
             gs.characters[cn].citem = CURSOR_MONEY_FLAG | i32::MAX as u32;
 
-            let loss = gs.apply_player_death_money_loss(cn);
+            let loss = super::apply_player_death_money_loss(&mut gs.characters, cn);
 
             assert_eq!(loss, 1_073_741_823);
             assert_eq!(gs.characters[cn].gold, 1_073_741_824);

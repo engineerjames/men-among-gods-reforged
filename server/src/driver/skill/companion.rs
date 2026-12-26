@@ -9,6 +9,10 @@ use crate::god::God;
 use crate::helpers;
 use crate::points;
 use crate::populate;
+use crate::state::combat::may_attack_msg;
+use crate::state::logging::{do_character_log, do_sayx};
+use crate::state::stats::do_update_char;
+use crate::state::visibility::do_char_can_see;
 use core::constants::{
     AT_AGIL, AT_STREN, CHD_COMPANION, CHD_COMPANION2, CHD_TALKATIVE, COMPANION_TIMEOUT,
     CT_COMPANION, CharacterFlags, ItemFlags, NT_DIDHIT, NT_GOTHIT, TICKS, USE_EMPTY,
@@ -31,22 +35,30 @@ use core::types::{Character, FontColor};
 ///
 /// # Arguments
 ///
-/// * `gs` - Game state.
+/// * `items` - Item table.
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
 /// * `cn` - Owner (caster) character index.
 /// * `cc` - Companion character index to re-stat.
 ///
 /// # Returns
 ///
 /// * The derived `base` value used to scale the companion's stats.
-fn recompute_companion_stats(gs: &mut GameState, cn: usize, cc: usize) -> i32 {
+fn recompute_companion_stats(
+    items: &[core::types::Item],
+    characters: &mut [core::types::Character],
+    globals: &core::types::Global,
+    cn: usize,
+    cc: usize,
+) -> i32 {
     // Revenant Conduit: while the buff is active, the effective Ghost
     // Companion skill is boosted by `item.power` percent.
-    let mut effective_ghost = i32::from(gs.characters[cn].skill[SK_GHOST][5]);
+    let mut effective_ghost = i32::from(characters[cn].skill[SK_GHOST][5]);
     let mut conduit_boost = 0i32;
     for n in 0..20 {
-        let in_ = gs.characters[cn].spell[n] as usize;
-        if in_ != 0 && gs.items[in_].temp == SK_REVENANT_CONDUIT2 as u16 {
-            conduit_boost = gs.items[in_].power as i32;
+        let in_ = characters[cn].spell[n] as usize;
+        if in_ != 0 && items[in_].temp == SK_REVENANT_CONDUIT2 as u16 {
+            conduit_boost = items[in_].power as i32;
             break;
         }
     }
@@ -54,45 +66,42 @@ fn recompute_companion_stats(gs: &mut GameState, cn: usize, cc: usize) -> i32 {
         effective_ghost = effective_ghost * (100 + conduit_boost) / 100;
     }
     let mut base = (effective_ghost * 4) / 11;
-    let kindred = gs.characters[cn].kindred;
-    base = spell_race_mod(gs, base, kindred);
+    let kindred = characters[cn].kindred;
+    base = spell_race_mod(globals, base, kindred);
 
     for n in 0..5 {
         let mut tmp = base;
-        tmp = tmp * 3 / std::cmp::max(1, i32::from(gs.characters[cc].attrib[n][3]));
-        gs.characters[cc].attrib[n][0] = std::cmp::max(
+        tmp = tmp * 3 / std::cmp::max(1, i32::from(characters[cc].attrib[n][3]));
+        characters[cc].attrib[n][0] = std::cmp::max(
             10,
-            std::cmp::min(i32::from(gs.characters[cc].attrib[n][2]), tmp) as u16,
+            std::cmp::min(i32::from(characters[cc].attrib[n][2]), tmp) as u16,
         );
     }
 
     for n in 0..core::skills::MAX_SKILLS {
         let mut tmp = base;
-        tmp = tmp * 3 / std::cmp::max(1, i32::from(gs.characters[cc].skill[n][3]));
-        if gs.characters[cc].skill[n][2] != 0 {
-            gs.characters[cc].skill[n][0] =
-                std::cmp::min(gs.characters[cc].skill[n][2], tmp as u16);
+        tmp = tmp * 3 / std::cmp::max(1, i32::from(characters[cc].skill[n][3]));
+        if characters[cc].skill[n][2] != 0 {
+            characters[cc].skill[n][0] = std::cmp::min(characters[cc].skill[n][2], tmp as u16);
         }
     }
 
-    let has_spellcaster_kindred_spirit = gs.characters[cn].skill[SK_SPELLCASTER_KINDRED_SPIRIT][0]
+    let has_spellcaster_kindred_spirit = characters[cn].skill[SK_SPELLCASTER_KINDRED_SPIRIT][0]
         != 0
-        && (gs.characters[cn].flags & CharacterFlags::Player.bits()) != 0;
+        && (characters[cn].flags & CharacterFlags::Player.bits()) != 0;
     if has_spellcaster_kindred_spirit {
-        gs.characters[cc].skill[SK_BLAST][0] = gs.characters[cc].skill[SK_BLAST][0].max(1);
-        gs.characters[cc].skill[SK_BLAST][2] = gs.characters[cc].skill[SK_BLAST][2].max(100);
-        gs.characters[cc].skill[SK_BLAST][3] = gs.characters[cc].skill[SK_BLAST][3].max(5);
+        characters[cc].skill[SK_BLAST][0] = characters[cc].skill[SK_BLAST][0].max(1);
+        characters[cc].skill[SK_BLAST][2] = characters[cc].skill[SK_BLAST][2].max(100);
+        characters[cc].skill[SK_BLAST][3] = characters[cc].skill[SK_BLAST][3].max(5);
     }
 
-    gs.characters[cc].hp[0] = std::cmp::max(
+    characters[cc].hp[0] =
+        std::cmp::max(50, std::cmp::min(i32::from(characters[cc].hp[2]), base * 5)) as u16;
+    characters[cc].end[0] = std::cmp::max(
         50,
-        std::cmp::min(i32::from(gs.characters[cc].hp[2]), base * 5),
+        std::cmp::min(i32::from(characters[cc].end[2]), base * 5),
     ) as u16;
-    gs.characters[cc].end[0] = std::cmp::max(
-        50,
-        std::cmp::min(i32::from(gs.characters[cc].end[2]), base * 5),
-    ) as u16;
-    gs.characters[cc].mana[0] = 0;
+    characters[cc].mana[0] = 0;
 
     base
 }
@@ -104,22 +113,29 @@ fn recompute_companion_stats(gs: &mut GameState, cn: usize, cc: usize) -> i32 {
 ///
 /// # Arguments
 ///
-/// * `gs` - Game state.
+/// * `items` - Item table.
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
 /// * `cn` - Owner (caster) character index.
-pub(crate) fn restat_owned_companions(gs: &mut GameState, cn: usize) {
-    for cc in 1..gs.characters.len() {
-        if gs.characters[cc].used == USE_EMPTY {
+pub(crate) fn restat_owned_companions(
+    items: &[core::types::Item],
+    characters: &mut [core::types::Character],
+    globals: &core::types::Global,
+    cn: usize,
+) {
+    for cc in 1..characters.len() {
+        if characters[cc].used == USE_EMPTY {
             continue;
         }
         // Ghost companions store their owner in data[63] (see `skill_ghost`).
-        if gs.characters[cc].data[63] as usize != cn {
+        if characters[cc].data[63] as usize != cn {
             continue;
         }
-        if gs.characters[cc].temp != CT_COMPANION as u16 {
+        if characters[cc].temp != CT_COMPANION as u16 {
             continue;
         }
-        recompute_companion_stats(gs, cn, cc);
-        gs.do_update_char(cc);
+        recompute_companion_stats(items, characters, globals, cn, cc);
+        do_update_char(characters, cc);
     }
 }
 
@@ -139,7 +155,13 @@ pub(crate) fn restat_owned_companions(gs: &mut GameState, cn: usize) {
 pub fn skill_ghost(gs: &mut GameState, cn: usize) {
     // Check if in build mode
     if (gs.characters[cn].flags & CharacterFlags::BuildMode.bits()) != 0 {
-        gs.do_character_log(cn, FontColor::Red, "Not in build mode.\n");
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
+            cn,
+            FontColor::Red,
+            "Not in build mode.\n",
+        );
         return;
     }
 
@@ -185,7 +207,9 @@ pub fn skill_ghost(gs: &mut GameState, cn: usize) {
     if target_slot.is_none() {
         let limit = if has_kindred_spirit { 2 } else { 1 };
         let existing = slot1.or(slot2).unwrap_or(0);
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             FontColor::Red,
             &format!(
@@ -204,17 +228,34 @@ pub fn skill_ghost(gs: &mut GameState, cn: usize) {
     }
 
     // Check visibility
-    if co != 0 && gs.do_char_can_see(cn, co) == 0 {
-        gs.do_character_log(cn, FontColor::Red, "You cannot see your target.\n");
+    if co != 0
+        && do_char_can_see(
+            &gs.map,
+            &gs.items,
+            &gs.characters,
+            &gs.globals,
+            &mut gs.see_map,
+            &mut gs.vis,
+            cn,
+            co,
+        ) == 0
+    {
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
+            cn,
+            FontColor::Red,
+            "You cannot see your target.\n",
+        );
         return;
     }
 
-    if is_exhausted(gs, cn) {
+    if is_exhausted(&gs.items, &gs.characters, &mut gs.outbox, cn) {
         return;
     }
 
     // Check if can attack target
-    if co != 0 && !gs.may_attack_msg(cn, co, true) {
+    if co != 0 && !may_attack_msg(&gs.map, &gs.characters, &mut gs.outbox, cn, co, true) {
         chlog!(
             cn,
             "Prevented from attacking {} ({})",
@@ -224,21 +265,29 @@ pub fn skill_ghost(gs: &mut GameState, cn: usize) {
         return;
     }
 
-    if spellcost(gs, cn, 45) != 0 {
+    if spellcost(&mut gs.characters, &mut gs.outbox, cn, 45) != 0 {
         return;
     }
 
     // No GC in Gatekeeper's room
     let (cx, cy) = (gs.characters[cn].x, gs.characters[cn].y);
     if (39..=47).contains(&cx) && (594..=601).contains(&cy) {
-        gs.do_character_log(cn, FontColor::Red, "You must fight this battle alone.\n");
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
+            cn,
+            FontColor::Red,
+            "You must fight this battle alone.\n",
+        );
         return;
     }
 
     // Create companion
     let cc_opt = populate::pop_create_char(gs, CT_COMPANION as usize, true);
     if cc_opt.is_none() {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             FontColor::Red,
             "The ghost companion could not materialize.\n",
@@ -250,7 +299,9 @@ pub fn skill_ghost(gs: &mut GameState, cn: usize) {
     let (cc_x, cc_y) = (gs.characters[cn].x as usize, gs.characters[cn].y as usize);
     if !God::drop_char_fuzzy(gs, cc, cc_x, cc_y) {
         gs.characters[cc].used = USE_EMPTY;
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             FontColor::Red,
             "The ghost companion could not materialize.\n",
@@ -352,7 +403,7 @@ pub fn skill_ghost(gs: &mut GameState, cn: usize) {
     gs.characters[cc].data[CHD_TALKATIVE] =
         gs.character_templates[CT_COMPANION as usize].data[CHD_TALKATIVE];
 
-    let base = recompute_companion_stats(gs, cn, cc);
+    let base = recompute_companion_stats(&gs.items, &mut gs.characters, &gs.globals, cn, cc);
 
     let mut pts = 0i32;
 
@@ -431,7 +482,10 @@ pub fn skill_ghost(gs: &mut GameState, cn: usize) {
     // Make companion speak
     if co != 0 {
         let co_name = gs.characters[co].get_name().to_owned();
-        gs.do_sayx(
+        do_sayx(
+            &gs.map,
+            &mut gs.characters,
+            &mut gs.outbox,
             cc,
             &format!("#13#Yahoo! An enemy! Prepare to die, {}!", co_name),
         );
@@ -440,50 +494,75 @@ pub fn skill_ghost(gs: &mut GameState, cn: usize) {
         let cn_name = gs.characters[cn].get_name().to_owned();
         if rank < 6 {
             // GC not yet Master Sergeant
-            gs.do_sayx(cc, &format!("I shall defend you and obey your commands, {}. I will WAIT, FOLLOW , be QUIET or ATTACK for you and tell you WHAT TIME. You may also command me to TRANSFER my experience to you, though I'd rather you didn't.\n", cn_name));
+            do_sayx(
+                &gs.map,
+                &mut gs.characters,
+                &mut gs.outbox,
+                cc,
+                &format!(
+                    "I shall defend you and obey your commands, {}. I will WAIT, FOLLOW , be QUIET or ATTACK for you and tell you WHAT TIME. You may also command me to TRANSFER my experience to you, though I'd rather you didn't.\n",
+                    cn_name
+                ),
+            );
         } else {
-            gs.do_sayx(cc, &format!("Thank you for creating me, {}!\n", cn_name));
+            do_sayx(
+                &gs.map,
+                &mut gs.characters,
+                &mut gs.outbox,
+                cc,
+                &format!("Thank you for creating me, {}!\n", cn_name),
+            );
         }
     }
 
-    gs.do_update_char(cc);
+    do_update_char(&mut gs.characters, cc);
 
-    add_exhaust(gs, cn, TICKS * 4);
+    add_exhaust(
+        &gs.map,
+        &mut gs.items,
+        &gs.item_templates,
+        &mut gs.characters,
+        cn,
+        TICKS * 4,
+    );
 
     let (cc_x, cc_y) = (
         i32::from(gs.characters[cc].x),
         i32::from(gs.characters[cc].y),
     );
-    EffectManager::fx_add_effect(gs, 6, 0, cc_x, cc_y, 0);
+    EffectManager::fx_add_effect(&mut gs.effects, 6, 0, cc_x, cc_y, 0);
     let (cn_x, cn_y) = (
         i32::from(gs.characters[cn].x),
         i32::from(gs.characters[cn].y),
     );
-    EffectManager::fx_add_effect(gs, 7, 0, cn_x, cn_y, 0);
+    EffectManager::fx_add_effect(&mut gs.effects, 7, 0, cn_x, cn_y, 0);
 }
 
 /// Counts the live Ghost Companions `owner_id` has across both companion slots.
 ///
 /// # Arguments
 ///
-/// * `gs` - Game state.
+/// * `characters` - Character table.
 /// * `owner_id` - Character id whose companions are counted.
 ///
 /// # Returns
 ///
 /// * Number of companion slots (0–2) pointing to a distinct live, owned companion.
-pub(crate) fn owned_live_companion_count(gs: &GameState, owner_id: usize) -> i32 {
+pub(crate) fn owned_live_companion_count(
+    characters: &[core::types::Character],
+    owner_id: usize,
+) -> i32 {
     let mut count = 0;
     let mut seen = 0usize;
     for slot in [CHD_COMPANION, CHD_COMPANION2] {
-        let cc = gs.characters[owner_id].data[slot] as usize;
+        let cc = characters[owner_id].data[slot] as usize;
         if cc == 0 || cc == seen || !Character::is_sane_character(cc) {
             continue;
         }
-        if gs.characters[cc].data[63] == owner_id as i32
-            && gs.characters[cc].temp == CT_COMPANION as u16
-            && gs.characters[cc].used != USE_EMPTY
-            && (gs.characters[cc].flags & CharacterFlags::Body.bits()) == 0
+        if characters[cc].data[63] == owner_id as i32
+            && characters[cc].temp == CT_COMPANION as u16
+            && characters[cc].used != USE_EMPTY
+            && (characters[cc].flags & CharacterFlags::Body.bits()) == 0
         {
             count += 1;
             seen = cc;
@@ -496,14 +575,14 @@ pub(crate) fn owned_live_companion_count(gs: &GameState, owner_id: usize) -> i32
 ///
 /// # Arguments
 ///
-/// * `gs` - Game state.
+/// * `characters` - Character table.
 /// * `owner_id` - Character id to check for a live companion.
 ///
 /// # Returns
 ///
 /// * `true` if either companion slot points to a live, owned companion.
-fn owner_has_live_companion(gs: &GameState, owner_id: usize) -> bool {
-    owned_live_companion_count(gs, owner_id) > 0
+fn owner_has_live_companion(characters: &[core::types::Character], owner_id: usize) -> bool {
+    owned_live_companion_count(characters, owner_id) > 0
 }
 
 /// Revenant Conduit's Ghost Companion boost, in percent, for a modified
@@ -561,22 +640,33 @@ pub(crate) fn spectral_pact_redirect_pct(power: i32) -> i32 {
 ///
 /// # Arguments
 ///
-/// * `gs` - Game state.
+/// * `items` - Item table.
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
 /// * `owner_id` - Character id that just lost a companion.
-pub(crate) fn clear_companion_dependent_buffs_if_none_left(gs: &mut GameState, owner_id: usize) {
-    if !Character::is_sane_character(owner_id) || owner_has_live_companion(gs, owner_id) {
+pub(crate) fn clear_companion_dependent_buffs_if_none_left(
+    items: &mut [core::types::Item],
+    characters: &mut [core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    owner_id: usize,
+) {
+    if !Character::is_sane_character(owner_id) || owner_has_live_companion(characters, owner_id) {
         return;
     }
-    if remove_active_spell_temp(gs, owner_id, SK_REVENANT_CONDUIT2 as u16) {
-        gs.do_character_log(
+    if remove_active_spell_temp(items, characters, owner_id, SK_REVENANT_CONDUIT2 as u16) {
+        do_character_log(
+            characters,
+            outbox,
             owner_id,
             FontColor::Green,
             "With your ghost companion gone, the conduit closes.\n",
         );
         chlog!(owner_id, "Revenant Conduit closed (companion lost)");
     }
-    if remove_active_spell_temp(gs, owner_id, SK_SPECTRAL_PACT2 as u16) {
-        gs.do_character_log(
+    if remove_active_spell_temp(items, characters, owner_id, SK_SPECTRAL_PACT2 as u16) {
+        do_character_log(
+            characters,
+            outbox,
             owner_id,
             FontColor::Green,
             "With your ghost companion gone, the spectral pact fades.\n",
@@ -602,18 +692,35 @@ pub(crate) fn clear_companion_dependent_buffs_if_none_left(gs: &mut GameState, o
 pub fn skill_revenant_conduit(gs: &mut GameState, cn: usize) {
     // Recasting while the conduit is open closes it (toggle off). The boost is
     // removed, so re-stat existing companions back down immediately.
-    if has_active_spell_temp(gs, cn, SK_REVENANT_CONDUIT2 as u16) {
-        remove_active_spell_temp(gs, cn, SK_REVENANT_CONDUIT2 as u16);
-        restat_owned_companions(gs, cn);
-        gs.do_character_log(cn, FontColor::Green, "The conduit closes.\n");
+    if has_active_spell_temp(&gs.items, &gs.characters, cn, SK_REVENANT_CONDUIT2 as u16) {
+        remove_active_spell_temp(
+            &mut gs.items,
+            &mut gs.characters,
+            cn,
+            SK_REVENANT_CONDUIT2 as u16,
+        );
+        restat_owned_companions(&gs.items, &mut gs.characters, &gs.globals, cn);
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
+            cn,
+            FontColor::Green,
+            "The conduit closes.\n",
+        );
         chlog!(cn, "Uncast Revenant Conduit");
         return;
     }
     if gs.characters[cn].a_end < 25 * 1000 {
-        gs.do_character_log(cn, FontColor::Red, "You're too exhausted!\n");
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
+            cn,
+            FontColor::Red,
+            "You're too exhausted!\n",
+        );
         return;
     }
-    if spellcost(gs, cn, 17) != 0 {
+    if spellcost(&mut gs.characters, &mut gs.outbox, cn, 17) != 0 {
         return;
     }
 
@@ -621,7 +728,7 @@ pub fn skill_revenant_conduit(gs: &mut GameState, cn: usize) {
     let boost_pct = revenant_conduit_boost_pct(power);
     let duration = TICKS * 360;
 
-    let in_opt = God::create_item(gs, 1);
+    let in_opt = God::create_item(&mut gs.items, &gs.item_templates, &mut gs.characters, 1);
     if in_opt.is_none() {
         log::error!("god_create_item failed in skill_revenant_conduit");
         return;
@@ -641,8 +748,10 @@ pub fn skill_revenant_conduit(gs: &mut GameState, cn: usize) {
     item.temp = SK_REVENANT_CONDUIT2 as u16;
     item.power = boost_pct.max(1) as u32;
 
-    if add_spell(gs, cn, in_idx) == 0 {
-        gs.do_character_log(
+    if add_spell(&gs.map, &mut gs.items, &mut gs.characters, cn, in_idx) == 0 {
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             FontColor::Green,
             "Magical interference closes the conduit.\n",
@@ -651,16 +760,18 @@ pub fn skill_revenant_conduit(gs: &mut GameState, cn: usize) {
     }
 
     // Boost any companions the caster already has, not just future summons.
-    restat_owned_companions(gs, cn);
+    restat_owned_companions(&gs.items, &mut gs.characters, &gs.globals, cn);
 
-    gs.do_character_log(
+    do_character_log(
+        &gs.characters,
+        &mut gs.outbox,
         cn,
         FontColor::Green,
         "Cold spectral energy flows through you.\n",
     );
     chlog!(cn, "Cast Revenant Conduit (+{}% Ghost)", boost_pct);
     EffectManager::fx_add_effect(
-        gs,
+        &mut gs.effects,
         7,
         0,
         i32::from(gs.characters[cn].x),
@@ -674,10 +785,17 @@ pub fn skill_revenant_conduit(gs: &mut GameState, cn: usize) {
 ///
 /// # Arguments
 ///
-/// * `gs` - Game state.
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
 /// * `cn` - Caster character index (used only for the help-text reply).
-pub fn skill_kindred_spirit(gs: &mut GameState, cn: usize) {
-    gs.do_character_log(
+pub fn skill_kindred_spirit(
+    characters: &[core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+) {
+    do_character_log(
+        characters,
+        outbox,
         cn,
         FontColor::Green,
         "You use this skill automatically when you summon a ghost companion.\n",
@@ -689,10 +807,17 @@ pub fn skill_kindred_spirit(gs: &mut GameState, cn: usize) {
 ///
 /// # Arguments
 ///
-/// * `gs` - Game state.
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
 /// * `cn` - Caster character index (used only for the help-text reply).
-pub fn skill_spellcaster_kindred_spirit(gs: &mut GameState, cn: usize) {
-    gs.do_character_log(
+pub fn skill_spellcaster_kindred_spirit(
+    characters: &[core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+) {
+    do_character_log(
+        characters,
+        outbox,
         cn,
         FontColor::Green,
         "You use this skill automatically through your ghost companions.\n",
@@ -705,28 +830,47 @@ pub fn skill_spellcaster_kindred_spirit(gs: &mut GameState, cn: usize) {
 ///
 /// # Arguments
 ///
-/// * `gs` - Game state.
+/// * `map` - World map tiles.
+/// * `items` - Item table.
+/// * `item_templates` - Item template table.
+/// * `characters` - Character table.
+/// * `effects` - Effect table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
 /// * `cn` - Caster character index.
-pub fn skill_spectral_pact(gs: &mut GameState, cn: usize) {
-    if has_active_spell_temp(gs, cn, SK_SPECTRAL_PACT2 as u16) {
-        gs.do_character_log(cn, FontColor::Red, "The pact is already in force.\n");
+pub fn skill_spectral_pact(
+    map: &[core::types::Map],
+    items: &mut [core::types::Item],
+    item_templates: &[core::types::Item],
+    characters: &mut [core::types::Character],
+    effects: &mut [core::types::Effect],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+) {
+    if has_active_spell_temp(items, characters, cn, SK_SPECTRAL_PACT2 as u16) {
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            FontColor::Red,
+            "The pact is already in force.\n",
+        );
         return;
     }
-    if spellcost(gs, cn, 20) != 0 {
+    if spellcost(characters, outbox, cn, 20) != 0 {
         return;
     }
-    let power = i32::from(gs.characters[cn].skill[SK_SPECTRAL_PACT][5]);
+    let power = i32::from(characters[cn].skill[SK_SPECTRAL_PACT][5]);
     let redirect_pct = spectral_pact_redirect_pct(power);
     let duration = TICKS * 180;
 
-    let in_opt = God::create_item(gs, 1);
+    let in_opt = God::create_item(items, item_templates, characters, 1);
     if in_opt.is_none() {
         log::error!("god_create_item failed in skill_spectral_pact");
         return;
     }
     let in_idx = in_opt.unwrap();
 
-    let item = &mut gs.items[in_idx];
+    let item = &mut items[in_idx];
     let mut name_bytes = [0u8; 40];
     let name = b"Spectral Pact";
     let nlen = name.len().min(40);
@@ -739,8 +883,10 @@ pub fn skill_spectral_pact(gs: &mut GameState, cn: usize) {
     item.temp = SK_SPECTRAL_PACT2 as u16;
     item.power = redirect_pct.max(1) as u32;
 
-    if add_spell(gs, cn, in_idx) == 0 {
-        gs.do_character_log(
+    if add_spell(map, items, characters, cn, in_idx) == 0 {
+        do_character_log(
+            characters,
+            outbox,
             cn,
             FontColor::Green,
             "Magical interference breaks the pact.\n",
@@ -748,7 +894,9 @@ pub fn skill_spectral_pact(gs: &mut GameState, cn: usize) {
         return;
     }
 
-    gs.do_character_log(
+    do_character_log(
+        characters,
+        outbox,
         cn,
         FontColor::Green,
         &format!(
@@ -758,11 +906,11 @@ pub fn skill_spectral_pact(gs: &mut GameState, cn: usize) {
     );
     chlog!(cn, "Cast Spectral Pact ({}% redirect)", redirect_pct);
     EffectManager::fx_add_effect(
-        gs,
+        effects,
         7,
         0,
-        i32::from(gs.characters[cn].x),
-        i32::from(gs.characters[cn].y),
+        i32::from(characters[cn].x),
+        i32::from(characters[cn].y),
         0,
     );
 }
@@ -816,7 +964,10 @@ mod tests {
             gs.characters[companion].a_end = 100_000;
             gs.characters[companion].a_mana = 100_000;
 
-            assert_eq!(spellcost_blast(gs, companion, 10), 0);
+            assert_eq!(
+                spellcost_blast(&mut gs.characters, &mut gs.outbox, companion, 10),
+                0
+            );
 
             assert_eq!(gs.characters[companion].a_end, 90_000);
             assert_eq!(gs.characters[companion].a_mana, 100_000);
@@ -830,14 +981,25 @@ mod tests {
             attach_marker(gs, owner, 0, 10, SK_REVENANT_CONDUIT2 as u16);
             attach_marker(gs, owner, 1, 11, SK_SPECTRAL_PACT2 as u16);
 
-            clear_companion_dependent_buffs_if_none_left(gs, owner);
+            clear_companion_dependent_buffs_if_none_left(
+                &mut gs.items,
+                &mut gs.characters,
+                &mut gs.outbox,
+                owner,
+            );
 
             assert!(!has_active_spell_temp(
-                gs,
+                &gs.items,
+                &gs.characters,
                 owner,
                 SK_REVENANT_CONDUIT2 as u16
             ));
-            assert!(!has_active_spell_temp(gs, owner, SK_SPECTRAL_PACT2 as u16));
+            assert!(!has_active_spell_temp(
+                &gs.items,
+                &gs.characters,
+                owner,
+                SK_SPECTRAL_PACT2 as u16
+            ));
         });
     }
 
@@ -854,10 +1016,16 @@ mod tests {
             gs.characters[companion].data[63] = owner as i32;
             gs.characters[owner].data[CHD_COMPANION] = companion as i32;
 
-            clear_companion_dependent_buffs_if_none_left(gs, owner);
+            clear_companion_dependent_buffs_if_none_left(
+                &mut gs.items,
+                &mut gs.characters,
+                &mut gs.outbox,
+                owner,
+            );
 
             assert!(has_active_spell_temp(
-                gs,
+                &gs.items,
+                &gs.characters,
                 owner,
                 SK_REVENANT_CONDUIT2 as u16
             ));
@@ -868,17 +1036,17 @@ mod tests {
     fn owner_has_live_companion_ignores_bodies_and_foreign_companions() {
         with_test_gs(|gs| {
             let cn = owner(gs);
-            assert!(!owner_has_live_companion(gs, cn));
+            assert!(!owner_has_live_companion(&gs.characters, cn));
 
             let cc = add_companion(gs, cn);
-            assert!(owner_has_live_companion(gs, cn));
+            assert!(owner_has_live_companion(&gs.characters, cn));
 
             gs.characters[cc].flags |= CharacterFlags::Body.bits();
-            assert!(!owner_has_live_companion(gs, cn));
+            assert!(!owner_has_live_companion(&gs.characters, cn));
 
             gs.characters[cc].flags &= !CharacterFlags::Body.bits();
             gs.characters[cc].data[63] = 99;
-            assert!(!owner_has_live_companion(gs, cn));
+            assert!(!owner_has_live_companion(&gs.characters, cn));
         });
     }
 
@@ -889,7 +1057,7 @@ mod tests {
             let cc = add_companion(gs, cn);
             gs.characters[cn].skill[SK_GHOST][5] = 110;
 
-            restat_owned_companions(gs, cn);
+            restat_owned_companions(&gs.items, &mut gs.characters, &gs.globals, cn);
 
             // base = 110 * 4 / 11 = 40; attributes are base * 3 / attrib[3].
             assert!(gs.characters[cc].attrib.iter().all(|a| a[0] == 120));
@@ -962,14 +1130,14 @@ mod tests {
     fn owned_live_companion_count_counts_both_slots_once() {
         with_test_gs(|gs| {
             let cn = owner(gs);
-            assert_eq!(owned_live_companion_count(gs, cn), 0);
+            assert_eq!(owned_live_companion_count(&gs.characters, cn), 0);
 
             let cc = add_companion(gs, cn);
-            assert_eq!(owned_live_companion_count(gs, cn), 1);
+            assert_eq!(owned_live_companion_count(&gs.characters, cn), 1);
 
             // The same companion referenced from both slots counts once.
             gs.characters[cn].data[CHD_COMPANION2] = cc as i32;
-            assert_eq!(owned_live_companion_count(gs, cn), 1);
+            assert_eq!(owned_live_companion_count(&gs.characters, cn), 1);
 
             let cc2 = 3;
             gs.characters[cc2] = core::types::Character::default();
@@ -977,10 +1145,10 @@ mod tests {
             gs.characters[cc2].temp = CT_COMPANION as u16;
             gs.characters[cc2].data[63] = cn as i32;
             gs.characters[cn].data[CHD_COMPANION2] = cc2 as i32;
-            assert_eq!(owned_live_companion_count(gs, cn), 2);
+            assert_eq!(owned_live_companion_count(&gs.characters, cn), 2);
 
             gs.characters[cc2].flags |= CharacterFlags::Body.bits();
-            assert_eq!(owned_live_companion_count(gs, cn), 1);
+            assert_eq!(owned_live_companion_count(&gs.characters, cn), 1);
         });
     }
 
@@ -1006,14 +1174,30 @@ mod tests {
             gs.characters[cn].skill[SK_SPECTRAL_PACT][5] = 50;
             gs.characters[cn].a_mana = 50_000;
 
-            skill_spectral_pact(gs, cn);
+            skill_spectral_pact(
+                &gs.map,
+                &mut gs.items,
+                &gs.item_templates,
+                &mut gs.characters,
+                &mut gs.effects,
+                &mut gs.outbox,
+                cn,
+            );
 
             let in_ = active_spell_item(gs, cn, SK_SPECTRAL_PACT2).expect("pact");
             assert_eq!(gs.items[in_].power, 37);
             assert_eq!(gs.items[in_].active, (TICKS * 180) as u32);
             assert_eq!(gs.characters[cn].a_mana, 30_000);
 
-            skill_spectral_pact(gs, cn);
+            skill_spectral_pact(
+                &gs.map,
+                &mut gs.items,
+                &gs.item_templates,
+                &mut gs.characters,
+                &mut gs.effects,
+                &mut gs.outbox,
+                cn,
+            );
             assert_eq!(gs.characters[cn].a_mana, 30_000);
             assert_eq!(active_spell_item(gs, cn, SK_SPECTRAL_PACT2), Some(in_));
         });
@@ -1027,11 +1211,24 @@ mod tests {
 
             for (skill, expected) in [(150, 52), (300, 75), (350, 78), (500, 90), (800, 90)] {
                 gs.characters[cn].skill[SK_SPECTRAL_PACT][5] = skill;
-                skill_spectral_pact(gs, cn);
+                skill_spectral_pact(
+                    &gs.map,
+                    &mut gs.items,
+                    &gs.item_templates,
+                    &mut gs.characters,
+                    &mut gs.effects,
+                    &mut gs.outbox,
+                    cn,
+                );
 
                 let in_ = active_spell_item(gs, cn, SK_SPECTRAL_PACT2).expect("pact");
                 assert_eq!(gs.items[in_].power, expected, "skill {skill}");
-                remove_active_spell_temp(gs, cn, SK_SPECTRAL_PACT2 as u16);
+                remove_active_spell_temp(
+                    &mut gs.items,
+                    &mut gs.characters,
+                    cn,
+                    SK_SPECTRAL_PACT2 as u16,
+                );
             }
         });
     }

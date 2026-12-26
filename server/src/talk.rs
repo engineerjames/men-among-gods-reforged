@@ -1,3 +1,5 @@
+use crate::state::combat::may_attack_msg;
+use crate::state::logging::{do_character_log, do_sayx};
 use core::constants::{CT_COMPANION, NT_GOTMISS, SERVER_MAPX, SERVER_MAPY, TICKS};
 use core::ranks::Rank;
 use core::string_operations::c_string_to_str;
@@ -3123,21 +3125,20 @@ use crate::{driver, helpers};
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used by this function.
+/// * `characters` - Character table.
 /// * `cn` - Character index used by this function.
 /// * `co` - Target or counterpart character index used by this function.
 ///
 /// # Returns
 ///
 /// * Value returned by `obey`.
-pub fn obey(gs: &mut GameState, cn: usize, co: usize) -> i32 {
+pub fn obey(characters: &[core::types::Character], cn: usize, co: usize) -> i32 {
     // Check if co is the companion master (data[63])
-    if gs.characters[cn].data[63] == co as i32 {
+    if characters[cn].data[63] == co as i32 {
         return 1;
     }
     // Check kindred and obedience flags (data[26] & data[28])
-    if (gs.characters[cn].data[26] & gs.characters[co].kindred) != 0
-        && (gs.characters[cn].data[28] & 1) != 0
+    if (characters[cn].data[26] & characters[co].kindred) != 0 && (characters[cn].data[28] & 1) != 0
     {
         return 2;
     }
@@ -3150,28 +3151,51 @@ pub fn obey(gs: &mut GameState, cn: usize, co: usize) -> i32 {
 /// If no spells are found, the companion tells the master it has no spells.
 ///
 /// # Arguments
+/// * `map` - World map tiles.
+/// * `items` - Item table.
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
 /// * `cn` - Companion character (the one with spells)
 /// * `co` - Master character (viewer)
-pub fn answer_spellinfo(gs: &mut GameState, cn: usize, co: usize) {
-    if obey(gs, cn, co) != 1 {
+pub fn answer_spellinfo(
+    map: &[core::types::Map],
+    items: &[core::types::Item],
+    characters: &mut [core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+    co: usize,
+) {
+    if obey(characters, cn, co) != 1 {
         return;
     }
 
     let mut found = false;
 
     for n in 0..20 {
-        let spell_idx = gs.characters[cn].spell[n] as usize;
+        let spell_idx = characters[cn].spell[n] as usize;
         if spell_idx != 0 && core::types::Item::is_sane_item(spell_idx) {
-            let minutes = gs.items[spell_idx].active / (TICKS as u32 * 60);
-            let seconds = (gs.items[spell_idx].active / TICKS as u32) % 60;
-            let name = gs.items[spell_idx].get_name().to_owned();
-            gs.do_sayx(cn, &format!("{}, for {}m {}s.", name, minutes, seconds));
+            let minutes = items[spell_idx].active / (TICKS as u32 * 60);
+            let seconds = (items[spell_idx].active / TICKS as u32) % 60;
+            let name = items[spell_idx].get_name().to_owned();
+            do_sayx(
+                map,
+                characters,
+                outbox,
+                cn,
+                &format!("{}, for {}m {}s.", name, minutes, seconds),
+            );
             found = true;
         }
     }
 
     if !found {
-        gs.do_sayx(cn, "I have no spells on me at the moment.");
+        do_sayx(
+            map,
+            characters,
+            outbox,
+            cn,
+            "I have no spells on me at the moment.",
+        );
     }
 }
 
@@ -3185,7 +3209,7 @@ pub fn answer_spellinfo(gs: &mut GameState, cn: usize, co: usize) {
 /// * `cn` - Companion character to transfer (and destroy)
 /// * `co` - Master character who receives experience
 pub fn answer_transfer(gs: &mut GameState, cn: usize, co: usize) {
-    if obey(gs, cn, co) != 1 {
+    if obey(&gs.characters, cn, co) != 1 {
         return;
     }
 
@@ -3195,7 +3219,10 @@ pub fn answer_transfer(gs: &mut GameState, cn: usize, co: usize) {
     let (co_x, co_y) = (gs.characters[co].x, gs.characters[co].y);
     let master_name = gs.characters[co].get_name().to_owned();
 
-    gs.do_sayx(
+    do_sayx(
+        &gs.map,
+        &mut gs.characters,
+        &mut gs.outbox,
         cn,
         &format!(
             "I'd prefer to die in battle, {}. But I shall obey my master.",
@@ -3205,8 +3232,8 @@ pub fn answer_transfer(gs: &mut GameState, cn: usize, co: usize) {
 
     gs.do_give_exp(co, exp_to_give, 1, -1);
 
-    EffectManager::fx_add_effect(gs, 6, 0, i32::from(co_x), i32::from(co_y), 0);
-    EffectManager::fx_add_effect(gs, 7, 0, i32::from(cn_x), i32::from(cn_y), 0);
+    EffectManager::fx_add_effect(&mut gs.effects, 6, 0, i32::from(co_x), i32::from(co_y), 0);
+    EffectManager::fx_add_effect(&mut gs.effects, 7, 0, i32::from(cn_x), i32::from(cn_y), 0);
 
     driver::die_companion(gs, cn);
 
@@ -3228,15 +3255,23 @@ pub fn answer_transfer(gs: &mut GameState, cn: usize, co: usize) {
 /// - Companion speaks confirmation
 ///
 /// # Arguments
+/// * `map` - World map tiles.
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
 /// * `cn` - Companion character
 /// * `co` - Master character to follow
-pub fn answer_follow(gs: &mut GameState, cn: usize, co: usize) {
-    if obey(gs, cn, co) != 1 {
+pub fn answer_follow(
+    map: &[core::types::Map],
+    characters: &mut [core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+    co: usize,
+) {
+    if obey(characters, cn, co) != 1 {
         return;
     }
 
     let co_name = {
-        let characters = &mut gs.characters;
         // Clear data[80..92]
         for n in 80..92 {
             characters[cn].data[n] = 0;
@@ -3252,7 +3287,7 @@ pub fn answer_follow(gs: &mut GameState, cn: usize, co: usize) {
 
         characters[co].get_name().to_owned()
     };
-    gs.do_sayx(cn, &format!("Yes, {}!", co_name));
+    do_sayx(map, characters, outbox, cn, &format!("Yes, {}!", co_name));
 }
 
 /// Port of `answer_wait(int cn, int co)` from `talk.cpp`
@@ -3263,15 +3298,23 @@ pub fn answer_follow(gs: &mut GameState, cn: usize, co: usize) {
 /// - Companion speaks confirmation
 ///
 /// # Arguments
+/// * `map` - World map tiles.
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
 /// * `cn` - Companion character
 /// * `co` - Master character issuing the command
-pub fn answer_wait(gs: &mut GameState, cn: usize, co: usize) {
-    if obey(gs, cn, co) != 1 {
+pub fn answer_wait(
+    map: &[core::types::Map],
+    characters: &mut [core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+    co: usize,
+) {
+    if obey(characters, cn, co) != 1 {
         return;
     }
 
     let co_name = {
-        let characters = &mut gs.characters;
         // Clear data[80..92]
         for n in 80..92 {
             characters[cn].data[n] = 0;
@@ -3293,7 +3336,7 @@ pub fn answer_wait(gs: &mut GameState, cn: usize, co: usize) {
 
         characters[co].get_name().to_owned()
     };
-    gs.do_sayx(cn, &format!("Yes, {}!", co_name));
+    do_sayx(map, characters, outbox, cn, &format!("Yes, {}!", co_name));
 }
 
 /// Port of `answer_stop(int cn, int co)` from `talk.cpp`
@@ -3304,16 +3347,26 @@ pub fn answer_wait(gs: &mut GameState, cn: usize, co: usize) {
 /// - Companion acknowledges the command
 ///
 /// # Arguments
+/// * `map` - World map tiles.
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
+/// * `outbox` - Queue for outgoing player chat and sounds.
 /// * `cn` - Companion character
 /// * `co` - Master character issuing the command
-pub fn answer_stop(gs: &mut GameState, cn: usize, co: usize) {
-    if obey(gs, cn, co) == 0 {
+pub fn answer_stop(
+    map: &[core::types::Map],
+    characters: &mut [core::types::Character],
+    globals: &core::types::Global,
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+    co: usize,
+) {
+    if obey(characters, cn, co) == 0 {
         return;
     }
 
-    let ticker = gs.globals.ticker;
+    let ticker = globals.ticker;
     let co_name = {
-        let characters = &mut gs.characters;
         // Clear data[80..92]
         for n in 80..92 {
             characters[cn].data[n] = 0;
@@ -3328,7 +3381,13 @@ pub fn answer_stop(gs: &mut GameState, cn: usize, co: usize) {
 
         characters[co].get_name().to_owned()
     };
-    gs.do_sayx(cn, &format!("Yes master {}!", co_name));
+    do_sayx(
+        map,
+        characters,
+        outbox,
+        cn,
+        &format!("Yes master {}!", co_name),
+    );
 }
 
 /// Port of `answer_move(int cn, int co)` from `talk.cpp`
@@ -3339,15 +3398,23 @@ pub fn answer_stop(gs: &mut GameState, cn: usize, co: usize) {
 /// - Companion acknowledges the command
 ///
 /// # Arguments
+/// * `map` - World map tiles.
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
 /// * `cn` - Companion character
 /// * `co` - Master character issuing the command
-pub fn answer_move(gs: &mut GameState, cn: usize, co: usize) {
-    if obey(gs, cn, co) == 0 {
+pub fn answer_move(
+    map: &[core::types::Map],
+    characters: &mut [core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+    co: usize,
+) {
+    if obey(characters, cn, co) == 0 {
         return;
     }
 
     let co_name = {
-        let characters = &mut gs.characters;
         let cn_x = characters[cn].x;
         let cn_y = characters[cn].y;
 
@@ -3360,7 +3427,13 @@ pub fn answer_move(gs: &mut GameState, cn: usize, co: usize) {
 
         characters[co].get_name().to_owned()
     };
-    gs.do_sayx(cn, &format!("Yes master {}!", co_name));
+    do_sayx(
+        map,
+        characters,
+        outbox,
+        cn,
+        &format!("Yes master {}!", co_name),
+    );
 }
 
 /// Port of `answer_attack(int cn, int co, char* text)` from `talk.cpp`
@@ -3375,7 +3448,7 @@ pub fn answer_move(gs: &mut GameState, cn: usize, co: usize) {
 /// * `co` - Master character issuing the command
 /// * `text` - Spoken text containing the target name
 pub fn answer_attack(gs: &mut GameState, cn: usize, co: usize, text: &str) {
-    if obey(gs, cn, co) == 0 {
+    if obey(&gs.characters, cn, co) == 0 {
         return;
     }
 
@@ -3447,19 +3520,44 @@ pub fn answer_attack(gs: &mut GameState, cn: usize, co: usize, text: &str) {
 
         // Prevent attacks on self
         if best_target == co {
-            gs.do_sayx(cn, &format!("But {}, I would never attack you!", co_name));
+            do_sayx(
+                &gs.map,
+                &mut gs.characters,
+                &mut gs.outbox,
+                cn,
+                &format!("But {}, I would never attack you!", co_name),
+            );
             return;
         }
         if best_target == cn {
-            gs.do_sayx(
+            do_sayx(
+                &gs.map,
+                &mut gs.characters,
+                &mut gs.outbox,
                 cn,
                 &format!("You want me to attack myself? That's silly, {}!", co_name),
             );
             return;
         }
 
-        if !gs.may_attack_msg(co, best_target, false) {
-            gs.do_sayx(cn, &format!("The Gods would be angry if we did that, you didn't want to anger the Gods, {} did you?", co_name));
+        if !may_attack_msg(
+            &gs.map,
+            &gs.characters,
+            &mut gs.outbox,
+            co,
+            best_target,
+            false,
+        ) {
+            do_sayx(
+                &gs.map,
+                &mut gs.characters,
+                &mut gs.outbox,
+                cn,
+                &format!(
+                    "The Gods would be angry if we did that, you didn't want to anger the Gods, {} did you?",
+                    co_name
+                ),
+            );
             return;
         }
 
@@ -3477,7 +3575,10 @@ pub fn answer_attack(gs: &mut GameState, cn: usize, co: usize, text: &str) {
             characters_mut[cn].data[80] = idx as i32;
             characters_mut[cn].data[80] = best_target as i32;
         }
-        gs.do_sayx(
+        do_sayx(
+            &gs.map,
+            &mut gs.characters,
+            &mut gs.outbox,
             cn,
             &format!("Yes {}, I will kill {}!", co_name, target_name),
         );
@@ -3501,30 +3602,50 @@ pub fn answer_attack(gs: &mut GameState, cn: usize, co: usize, text: &str) {
 /// - If companion was talkative, silences it by clearing the CHD_TALKATIVE flag
 ///
 /// # Arguments
+/// * `map` - World map tiles.
+/// * `characters` - Character table.
+/// * `character_templates` - Character template table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
 /// * `cn` - Companion character
 /// * `co` - Master character
-pub fn answer_quiet(gs: &mut GameState, cn: usize, co: usize) {
-    let is_talkative = gs.characters[cn].data[core::constants::CHD_TALKATIVE] != 0;
+pub fn answer_quiet(
+    map: &[core::types::Map],
+    characters: &mut [core::types::Character],
+    character_templates: &[core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+    co: usize,
+) {
+    let is_talkative = characters[cn].data[core::constants::CHD_TALKATIVE] != 0;
     let template_talkative = {
-        let cn_temp = gs.characters[cn].temp as usize;
+        let cn_temp = characters[cn].temp as usize;
         if cn_temp < core::constants::MAXTCHARS {
-            gs.character_templates[cn_temp].data[core::constants::CHD_TALKATIVE]
+            character_templates[cn_temp].data[core::constants::CHD_TALKATIVE]
         } else {
             0
         }
     };
 
-    let co_name = gs.characters[co].get_name().to_owned();
+    let co_name = characters[co].get_name().to_owned();
 
     if !is_talkative {
-        gs.characters[cn].data[core::constants::CHD_TALKATIVE] = template_talkative;
-        gs.do_sayx(
+        characters[cn].data[core::constants::CHD_TALKATIVE] = template_talkative;
+        do_sayx(
+            map,
+            characters,
+            outbox,
             cn,
             &format!("Thank you, {}, for letting me talk again!", co_name),
         );
     } else {
-        gs.do_sayx(cn, &format!("Yes {}, I will shut up now.", co_name));
-        gs.characters[cn].data[core::constants::CHD_TALKATIVE] = 0;
+        do_sayx(
+            map,
+            characters,
+            outbox,
+            cn,
+            &format!("Yes {}, I will shut up now.", co_name),
+        );
+        characters[cn].data[core::constants::CHD_TALKATIVE] = 0;
     }
 }
 
@@ -3534,20 +3655,41 @@ pub fn answer_quiet(gs: &mut GameState, cn: usize, co: usize) {
 /// - Compares `a_hp` against derived thresholds and speaks an appropriate message
 ///
 /// # Arguments
+/// * `map` - World map tiles.
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
 /// * `cn` - Companion character whose health is reported
 /// * `co` - Master character listening
-pub fn answer_health(gs: &mut GameState, cn: usize, co: usize) {
-    let a_hp = gs.characters[cn].a_hp;
-    let hp5 = i32::from(gs.characters[cn].hp[5]);
+pub fn answer_health(
+    map: &[core::types::Map],
+    characters: &mut [core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+    co: usize,
+) {
+    let a_hp = characters[cn].a_hp;
+    let hp5 = i32::from(characters[cn].hp[5]);
     let hp_max = hp5 * 550;
-    let co_name = gs.characters[co].get_name().to_owned();
+    let co_name = characters[co].get_name().to_owned();
 
     if a_hp > hp_max {
-        gs.do_sayx(cn, &format!("I'm fine, {}.", co_name));
+        do_sayx(
+            map,
+            characters,
+            outbox,
+            cn,
+            &format!("I'm fine, {}.", co_name),
+        );
     } else if a_hp > (hp5 * 250) {
-        gs.do_sayx(cn, &format!("I don't feel so good, {}.", co_name));
+        do_sayx(
+            map,
+            characters,
+            outbox,
+            cn,
+            &format!("I don't feel so good, {}.", co_name),
+        );
     } else {
-        gs.do_sayx(cn, "I'm dying!!");
+        do_sayx(map, characters, outbox, cn, "I'm dying!!");
     }
 }
 
@@ -3557,15 +3699,26 @@ pub fn answer_health(gs: &mut GameState, cn: usize, co: usize) {
 /// - If NPC is a merchant, instructs player to ALT+right-click to buy/sell
 ///
 /// # Arguments
+/// * `map` - World map tiles.
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
 /// * `cn` - NPC being asked
 /// * `co` - Player asking
-pub fn answer_shop(gs: &mut GameState, cn: usize, co: usize) {
-    let is_merchant =
-        gs.characters[cn].flags & core::constants::CharacterFlags::Merchant.bits() != 0;
-    let co_name = gs.characters[co].get_name().to_owned();
+pub fn answer_shop(
+    map: &[core::types::Map],
+    characters: &mut [core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+    co: usize,
+) {
+    let is_merchant = characters[cn].flags & core::constants::CharacterFlags::Merchant.bits() != 0;
+    let co_name = characters[co].get_name().to_owned();
 
     if is_merchant {
-        gs.do_sayx(
+        do_sayx(
+            map,
+            characters,
+            outbox,
             cn,
             &format!(
                 "Hold down ALT and right click on me to buy or sell, {}.",
@@ -3573,7 +3726,13 @@ pub fn answer_shop(gs: &mut GameState, cn: usize, co: usize) {
             ),
         );
     } else {
-        gs.do_sayx(cn, &format!("I'm not a merchant, {}.", co_name));
+        do_sayx(
+            map,
+            characters,
+            outbox,
+            cn,
+            &format!("I'm not a merchant, {}.", co_name),
+        );
     }
 }
 
@@ -3591,7 +3750,14 @@ pub fn answer_greeting(gs: &mut GameState, cn: usize, co: usize) {
     }
     if !c_string_to_str(&gs.characters[cn].text[2]).starts_with('#') {
         let name = gs.characters[co].get_name().to_owned();
-        crate::driver::npc_saytext_n(gs, cn, 2, Some(&name));
+        crate::driver::npc_saytext_n(
+            &gs.map,
+            &mut gs.characters,
+            &mut gs.outbox,
+            cn,
+            2,
+            Some(&name),
+        );
     }
 }
 
@@ -3600,11 +3766,20 @@ pub fn answer_greeting(gs: &mut GameState, cn: usize, co: usize) {
 /// NPC replies with its displayed name ("I am <name>.").
 ///
 /// # Arguments
+/// * `map` - World map tiles.
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
 /// * `cn` - NPC character
 /// * `_co` - (unused) Player who asked
-pub fn answer_whoami(gs: &mut GameState, cn: usize, _co: usize) {
-    let name = gs.characters[cn].get_name().to_owned();
-    gs.do_sayx(cn, &format!("I am {}.", name));
+pub fn answer_whoami(
+    map: &[core::types::Map],
+    characters: &mut [core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+    _co: usize,
+) {
+    let name = characters[cn].get_name().to_owned();
+    do_sayx(map, characters, outbox, cn, &format!("I am {}.", name));
 }
 
 /// Port of `answer_where(int cn, int co)` from `talk.cpp`
@@ -3614,11 +3789,20 @@ pub fn answer_whoami(gs: &mut GameState, cn: usize, _co: usize) {
 /// Note: This currently uses a placeholder message; original implementation fetched area info.
 ///
 /// # Arguments
+/// * `map` - World map tiles.
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
 /// * `cn` - NPC character
 /// * `_co` - (unused) Player who asked
-pub fn answer_where(gs: &mut GameState, cn: usize, _co: usize) {
+pub fn answer_where(
+    map: &[core::types::Map],
+    characters: &mut [core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+    _co: usize,
+) {
     // TODO: Implement get_area function
-    gs.do_sayx(cn, "I am here."); // Placeholder until get_area is implemented
+    do_sayx(map, characters, outbox, cn, "I am here."); // Placeholder until get_area is implemented
 }
 
 /// Port of `answer_time(int cn, int co)` from `talk.cpp`
@@ -3627,10 +3811,21 @@ pub fn answer_where(gs: &mut GameState, cn: usize, _co: usize) {
 /// The day number is formatted with an ordinal suffix (st/nd/rd/th).
 ///
 /// # Arguments
+/// * `map` - World map tiles.
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
+/// * `outbox` - Queue for outgoing player chat and sounds.
 /// * `cn` - NPC character speaking
 /// * `_co` - (unused) Player who asked
-pub fn answer_time(gs: &mut GameState, cn: usize, _co: usize) {
-    let g = &gs.globals;
+pub fn answer_time(
+    map: &[core::types::Map],
+    characters: &mut [core::types::Character],
+    globals: &core::types::Global,
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+    _co: usize,
+) {
+    let g = globals;
     let (day, year, hour, minute) = (g.mdday, g.mdyear, g.mdtime / 3600, (g.mdtime / 60) % 60);
 
     let suffix = match day {
@@ -3640,7 +3835,10 @@ pub fn answer_time(gs: &mut GameState, cn: usize, _co: usize) {
         _ => "th",
     };
 
-    gs.do_sayx(
+    do_sayx(
+        map,
+        characters,
+        outbox,
         cn,
         &format!(
             "Today is the {}{} day of the Year {}. It is {}:{:02} Astonian Standard Time.\n",
@@ -3670,17 +3868,33 @@ pub fn stronghold_exp_per_pt(cn: &Character) -> i32 {
 /// exchange them for (gold, health, mana, experience).
 ///
 /// # Arguments
+/// * `map` - World map tiles.
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
 /// * `cn` - NPC character speaking
 /// * `co` - Player character whose points are described
 /// * `_know_idx` - Knowledge index that triggered this answer (unused)
-pub fn answer_points(gs: &mut GameState, cn: usize, co: usize, _know_idx: usize) {
-    let exp = stronghold_exp_per_pt(&gs.characters[co]);
-    let pts = gs.characters[co].stronghold_points();
+pub fn answer_points(
+    map: &[core::types::Map],
+    characters: &mut [core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+    co: usize,
+    _know_idx: usize,
+) {
+    let exp = stronghold_exp_per_pt(&characters[co]);
+    let pts = characters[co].stronghold_points();
 
-    gs.do_sayx(cn, &format!(
+    do_sayx(
+        map,
+        characters,
+        outbox,
+        cn,
+        &format!(
             "You have {} points. You can BUY GOLD at one coin per point, BUY HEALING potions for 6 points, BUY MANA potions for 9 points or BUY EXPerience at {} exp per point.",
             pts, exp
-        ));
+        ),
+    );
 }
 
 /// Port of `answer_buygold(int cn, int co)` from `talk.cpp`
@@ -3689,30 +3903,41 @@ pub fn answer_points(gs: &mut GameState, cn: usize, co: usize, _know_idx: usize)
 /// If the player has no points, the NPC refuses.
 ///
 /// # Arguments
+/// * `map` - World map tiles.
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
 /// * `cn` - NPC character handling the exchange
 /// * `co` - Player character spending points
-pub fn answer_buygold(gs: &mut GameState, cn: usize, co: usize) {
-    let mut pts = gs.characters[co].stronghold_points();
+pub fn answer_buygold(
+    map: &[core::types::Map],
+    characters: &mut [core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+    co: usize,
+) {
+    let mut pts = characters[co].stronghold_points();
     pts = pts.min(100);
 
     if pts < 1 {
-        gs.do_sayx(
-            cn,
-            &format!(
+        {
+            let message = &format!(
                 "But you don't have any points to spend, {}!",
-                gs.characters[co].get_name()
-            ),
-        );
+                characters[co].get_name()
+            );
+            do_sayx(map, characters, outbox, cn, message);
+        };
         return;
     }
 
     let co_name = {
-        let characters = &mut gs.characters;
         characters[co].data[41] += pts;
         characters[co].gold += pts * 100;
         characters[co].get_name().to_owned()
     };
-    gs.do_sayx(
+    do_sayx(
+        map,
+        characters,
+        outbox,
         cn,
         &format!(
             "There you are, {}. {} gold coins. Thank you for your help!",
@@ -3735,28 +3960,30 @@ pub fn answer_buyhealth(gs: &mut GameState, cn: usize, co: usize) {
     let pts = gs.characters[co].stronghold_points();
 
     if pts < 6 {
-        gs.do_sayx(
-            cn,
-            &format!(
+        {
+            let message = &format!(
                 "But you don't have enough points to spend, {}!",
                 gs.characters[co].get_name()
-            ),
-        );
+            );
+            do_sayx(&gs.map, &mut gs.characters, &mut gs.outbox, cn, message);
+        };
         return;
     }
 
     gs.characters[co].data[41] += 6;
 
-    if let Some(item_id) = God::create_item(gs, 101) {
+    if let Some(item_id) =
+        God::create_item(&mut gs.items, &gs.item_templates, &mut gs.characters, 101)
+    {
         God::give_character_item(gs, co, item_id);
 
-        gs.do_sayx(
-            cn,
-            &format!(
+        {
+            let message = &format!(
                 "There you are, {}. A healing potion. Thank you for your help!",
                 gs.characters[co].get_name()
-            ),
-        );
+            );
+            do_sayx(&gs.map, &mut gs.characters, &mut gs.outbox, cn, message);
+        };
 
         log::info!("Character {} bought healing potion from cityguard", co);
     }
@@ -3774,28 +4001,30 @@ pub fn answer_buymana(gs: &mut GameState, cn: usize, co: usize) {
     let pts = gs.characters[co].stronghold_points();
 
     if pts < 9 {
-        gs.do_sayx(
-            cn,
-            &format!(
+        {
+            let message = &format!(
                 "But you don't have enough points to spend, {}!",
                 gs.characters[co].get_name()
-            ),
-        );
+            );
+            do_sayx(&gs.map, &mut gs.characters, &mut gs.outbox, cn, message);
+        };
         return;
     }
 
     gs.characters[co].data[41] += 9;
 
-    if let Some(item_id) = God::create_item(gs, 102) {
+    if let Some(item_id) =
+        God::create_item(&mut gs.items, &gs.item_templates, &mut gs.characters, 102)
+    {
         God::give_character_item(gs, co, item_id);
 
-        gs.do_sayx(
-            cn,
-            &format!(
+        {
+            let message = &format!(
                 "There you are, {}. A mana potion. Thank you for your help!",
                 gs.characters[co].get_name()
-            ),
-        );
+            );
+            do_sayx(&gs.map, &mut gs.characters, &mut gs.outbox, cn, message);
+        };
 
         log::info!("Character {} bought mana potion from cityguard", co);
     }
@@ -3815,13 +4044,13 @@ pub fn answer_buyexp(gs: &mut GameState, cn: usize, co: usize) {
     let exp = stronghold_exp_per_pt(&gs.characters[co]);
 
     if pts < 1 {
-        gs.do_sayx(
-            cn,
-            &format!(
+        {
+            let message = &format!(
                 "But you don't have any points to spend, {}!",
                 gs.characters[co].get_name()
-            ),
-        );
+            );
+            do_sayx(&gs.map, &mut gs.characters, &mut gs.outbox, cn, message);
+        };
         return;
     }
 
@@ -3836,8 +4065,19 @@ pub fn answer_buyexp(gs: &mut GameState, cn: usize, co: usize) {
         characters[co].get_name().to_owned()
     };
     gs.do_check_new_level(co);
-    gs.do_sayx(cn, &format!("Now I'll teach you a bit about life, the world and everything, {}. Thank you for your help!", co_name));
-    gs.do_character_log(
+    do_sayx(
+        &gs.map,
+        &mut gs.characters,
+        &mut gs.outbox,
+        cn,
+        &format!(
+            "Now I'll teach you a bit about life, the world and everything, {}. Thank you for your help!",
+            co_name
+        ),
+    );
+    do_character_log(
+        &gs.characters,
+        &mut gs.outbox,
         co,
         core::types::FontColor::Yellow,
         &format!("You get {} experience points.", total_exp),
@@ -3871,25 +4111,60 @@ pub fn special_answer(
     know_idx: usize,
 ) {
     match special {
-        HEALTH => answer_health(gs, cn, co),
-        SHOP => answer_shop(gs, cn, co),
+        HEALTH => answer_health(&gs.map, &mut gs.characters, &mut gs.outbox, cn, co),
+        SHOP => answer_shop(&gs.map, &mut gs.characters, &mut gs.outbox, cn, co),
         GREET => answer_greeting(gs, cn, co),
-        WHOAMI => answer_whoami(gs, cn, co),
-        WHERE => answer_where(gs, cn, co),
-        STOP => answer_stop(gs, cn, co),
-        MOVE => answer_move(gs, cn, co),
+        WHOAMI => answer_whoami(&gs.map, &mut gs.characters, &mut gs.outbox, cn, co),
+        WHERE => answer_where(&gs.map, &mut gs.characters, &mut gs.outbox, cn, co),
+        STOP => answer_stop(
+            &gs.map,
+            &mut gs.characters,
+            &gs.globals,
+            &mut gs.outbox,
+            cn,
+            co,
+        ),
+        MOVE => answer_move(&gs.map, &mut gs.characters, &mut gs.outbox, cn, co),
         ATTACK => answer_attack(gs, cn, co, word),
-        WAIT => answer_wait(gs, cn, co),
-        FOLLOW => answer_follow(gs, cn, co),
-        TIME => answer_time(gs, cn, co),
-        POINTS => answer_points(gs, cn, co, know_idx),
-        BUYGOLD => answer_buygold(gs, cn, co),
+        WAIT => answer_wait(&gs.map, &mut gs.characters, &mut gs.outbox, cn, co),
+        FOLLOW => answer_follow(&gs.map, &mut gs.characters, &mut gs.outbox, cn, co),
+        TIME => answer_time(
+            &gs.map,
+            &mut gs.characters,
+            &gs.globals,
+            &mut gs.outbox,
+            cn,
+            co,
+        ),
+        POINTS => answer_points(
+            &gs.map,
+            &mut gs.characters,
+            &mut gs.outbox,
+            cn,
+            co,
+            know_idx,
+        ),
+        BUYGOLD => answer_buygold(&gs.map, &mut gs.characters, &mut gs.outbox, cn, co),
         BUYHEALTH => answer_buyhealth(gs, cn, co),
         BUYMANA => answer_buymana(gs, cn, co),
         BUYEXP => answer_buyexp(gs, cn, co),
         TRANSFER => answer_transfer(gs, cn, co),
-        SPELLINFO => answer_spellinfo(gs, cn, co),
-        QUIET => answer_quiet(gs, cn, co),
+        SPELLINFO => answer_spellinfo(
+            &gs.map,
+            &gs.items,
+            &mut gs.characters,
+            &mut gs.outbox,
+            cn,
+            co,
+        ),
+        QUIET => answer_quiet(
+            &gs.map,
+            &mut gs.characters,
+            &gs.character_templates,
+            &mut gs.outbox,
+            cn,
+            co,
+        ),
         _ => {}
     }
 }
@@ -4036,13 +4311,13 @@ pub fn npc_hear(gs: &mut GameState, cn: usize, co: usize, text: &str) {
         gs.characters[cn].data[27] = gs.globals.ticker;
 
         if !response.is_empty() {
-            gs.do_sayx(cn, &response);
+            do_sayx(&gs.map, &mut gs.characters, &mut gs.outbox, cn, &response);
         }
         return;
     }
 
     // Don't talk to enemies
-    if obey(gs, cn, co) == 0 {
+    if obey(&gs.characters, cn, co) == 0 {
         let mut is_enemy = false;
         {
             for n in 80..92 {
@@ -4196,7 +4471,11 @@ pub fn npc_hear(gs: &mut GameState, cn: usize, co: usize, text: &str) {
     // Determine if NPC should talk
     let talk_level = gs.characters[cn].data[core::constants::CHD_TALKATIVE]
         + if name_mentioned { 1 } else { 0 }
-        + if obey(gs, cn, co) != 0 { 20 } else { 0 };
+        + if obey(&gs.characters, cn, co) != 0 {
+            20
+        } else {
+            0
+        };
 
     if talk_level > 0 && best_conf > 0 {
         if let Some(nr) = best_nr {
@@ -4206,7 +4485,7 @@ pub fn npc_hear(gs: &mut GameState, cn: usize, co: usize, text: &str) {
                 let answer = know_entry
                     .answer
                     .replace("%s", gs.characters[co].get_name());
-                gs.do_sayx(cn, &answer);
+                do_sayx(&gs.map, &mut gs.characters, &mut gs.outbox, cn, &answer);
 
                 log::info!("Character {} answered \"{}\" with \"{}\"", cn, text, answer);
             } else {
@@ -4220,7 +4499,13 @@ pub fn npc_hear(gs: &mut GameState, cn: usize, co: usize, text: &str) {
             }
         }
     } else if name_mentioned && talk_level > 0 {
-        gs.do_sayx(cn, "I don't know about that.");
+        do_sayx(
+            &gs.map,
+            &mut gs.characters,
+            &mut gs.outbox,
+            cn,
+            "I don't know about that.",
+        );
     }
 
     if best_conf <= 0 && talk_level > 0 {

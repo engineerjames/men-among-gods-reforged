@@ -8,6 +8,8 @@ use crate::effect::EffectManager;
 use crate::game_state::GameState;
 use crate::god::God;
 use crate::helpers;
+use crate::state::combat::{may_aoe_attack, remember_pvp};
+use crate::state::logging::{do_area_sound, do_character_log};
 use core::constants::{CharacterFlags, ItemFlags, TICKS};
 use core::skills::{
     SK_CONTAGION, SK_CURSE, SK_DISARM, SK_GASH, SK_GUNPOWDER_FLASH, SK_INNER_STRENGTH,
@@ -37,11 +39,17 @@ pub fn warcry(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool {
         return false;
     }
 
-    if !gs.may_aoe_attack(cn, co) {
+    if !may_aoe_attack(&gs.map, &gs.characters, &mut gs.outbox, cn, co) {
         return false;
     }
 
-    if power < effective_resist(gs, cn, i32::from(gs.characters[co].skill[SK_RESIST][5])) {
+    if power
+        < effective_resist(
+            &gs.talent_runtime,
+            cn,
+            i32::from(gs.characters[co].skill[SK_RESIST][5]),
+        )
+    {
         return false;
     }
 
@@ -66,7 +74,7 @@ pub fn warcry(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool {
         );
     }
 
-    let in_opt = God::create_item(gs, 1);
+    let in_opt = God::create_item(&mut gs.items, &gs.item_templates, &mut gs.characters, 1);
     if in_opt.is_none() {
         log::error!("god_create_item failed in skill_warcry");
         return false;
@@ -87,9 +95,9 @@ pub fn warcry(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool {
         gs.items[in_idx].power = power as u32;
     }
 
-    add_spell(gs, co, in_idx);
+    add_spell(&gs.map, &mut gs.items, &mut gs.characters, co, in_idx);
 
-    let in2_opt = God::create_item(gs, 1);
+    let in2_opt = God::create_item(&mut gs.items, &gs.item_templates, &mut gs.characters, 1);
     if in2_opt.is_none() {
         log::error!("god_create_item failed in skill_warcry");
         return false;
@@ -112,13 +120,13 @@ pub fn warcry(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool {
         gs.items[in2].power = (power / 2) as u32;
     }
 
-    add_spell(gs, co, in2);
+    add_spell(&gs.map, &mut gs.items, &mut gs.characters, co, in2);
 
     let co_name = gs.characters[co].get_name().to_owned();
     chlog!(cn, "Cast Warcry on {}", co_name);
 
     EffectManager::fx_add_effect(
-        gs,
+        &mut gs.effects,
         5,
         0,
         i32::from(gs.characters[co].x),
@@ -141,7 +149,13 @@ pub fn warcry(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool {
 /// * Panics if `cn` is invalid or a scanned map index is invalid.
 pub fn skill_warcry(gs: &mut GameState, cn: usize) {
     if gs.characters[cn].a_end < 150 * 1000 {
-        gs.do_character_log(cn, core::types::FontColor::Red, "You're too exhausted!\n");
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
+            cn,
+            core::types::FontColor::Red,
+            "You're too exhausted!\n",
+        );
         return;
     }
 
@@ -169,9 +183,11 @@ pub fn skill_warcry(gs: &mut GameState, cn: usize) {
             let co = gs.map[m].ch as usize;
             if co != 0 {
                 if warcry(gs, cn, co, power) {
-                    gs.remember_pvp(cn, co);
+                    remember_pvp(&gs.map, &mut gs.characters, &gs.globals, cn, co);
                     let name = gs.characters[cn].get_name().to_owned();
-                    gs.do_character_log(
+                    do_character_log(
+                        &gs.characters,
+                        &mut gs.outbox,
                         co,
                         core::types::FontColor::Green,
                         &format!(
@@ -182,7 +198,9 @@ pub fn skill_warcry(gs: &mut GameState, cn: usize) {
                     hit += 1;
                 } else {
                     let name = gs.characters[cn].get_name().to_owned();
-                    gs.do_character_log(
+                    do_character_log(
+                        &gs.characters,
+                        &mut gs.outbox,
                         co,
                         core::types::FontColor::Green,
                         &format!("You hear {}'s warcry.\n", name),
@@ -192,7 +210,9 @@ pub fn skill_warcry(gs: &mut GameState, cn: usize) {
             }
         }
     }
-    gs.do_character_log(
+    do_character_log(
+        &gs.characters,
+        &mut gs.outbox,
         cn,
         core::types::FontColor::Green,
         &format!(
@@ -226,17 +246,22 @@ pub(crate) fn is_seeing_red_blocked_temp(temp: u16) -> bool {
 ///
 /// # Arguments
 ///
-/// * `gs` - Game state holding spell slots and item table.
+/// * `items` - Item table.
+/// * `characters` - Character table.
 /// * `cn` - Character index to inspect.
 ///
 /// # Returns
 ///
 /// * `true` if a Seeing Red buff (not just its cooldown marker) is present in
 ///   `character.spell[]`.
-pub(crate) fn has_active_seeing_red(gs: &GameState, cn: usize) -> bool {
+pub(crate) fn has_active_seeing_red(
+    items: &[core::types::Item],
+    characters: &[core::types::Character],
+    cn: usize,
+) -> bool {
     for n in 0..20 {
-        let in_ = gs.characters[cn].spell[n] as usize;
-        if in_ != 0 && gs.items[in_].temp == SK_SEEING_RED2 as u16 {
+        let in_ = characters[cn].spell[n] as usize;
+        if in_ != 0 && items[in_].temp == SK_SEEING_RED2 as u16 {
             return true;
         }
     }
@@ -249,32 +274,51 @@ pub(crate) fn has_active_seeing_red(gs: &GameState, cn: usize) -> bool {
 ///
 /// # Arguments
 ///
-/// * `gs` - Game state.
+/// * `map` - World map tiles.
+/// * `items` - Item table.
+/// * `item_templates` - Item template table.
+/// * `characters` - Character table.
+/// * `effects` - Effect table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
 /// * `cn` - Caster character index.
-pub fn skill_rains_of_renewal(gs: &mut GameState, cn: usize) {
+pub fn skill_rains_of_renewal(
+    map: &[core::types::Map],
+    items: &mut [core::types::Item],
+    item_templates: &[core::types::Item],
+    characters: &mut [core::types::Character],
+    effects: &mut [core::types::Effect],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+) {
     // The heal-over-time item itself carries the `SK_RAINS_OF_RENEWAL` temp,
     // so it doubles as the cooldown marker: recasting is blocked until the
     // current rains run out.
-    if skill_on_cooldown(gs, cn, SK_RAINS_OF_RENEWAL as u16) {
+    if skill_on_cooldown(items, characters, outbox, cn, SK_RAINS_OF_RENEWAL as u16) {
         return;
     }
-    if gs.characters[cn].a_end < 50 * 1000 {
-        gs.do_character_log(cn, FontColor::Red, "You're too exhausted!\n");
+    if characters[cn].a_end < 50 * 1000 {
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            FontColor::Red,
+            "You're too exhausted!\n",
+        );
         return;
     }
-    gs.characters[cn].a_end -= 50 * 1000;
+    characters[cn].a_end -= 50 * 1000;
 
-    let power = i32::from(gs.characters[cn].skill[SK_RAINS_OF_RENEWAL][5]);
+    let power = i32::from(characters[cn].skill[SK_RAINS_OF_RENEWAL][5]);
     let duration = TICKS * 60;
 
-    let in_opt = God::create_item(gs, 1);
+    let in_opt = God::create_item(items, item_templates, characters, 1);
     if in_opt.is_none() {
         log::error!("god_create_item failed in skill_rains_of_renewal");
         return;
     }
     let in_idx = in_opt.unwrap();
 
-    let item = &mut gs.items[in_idx];
+    let item = &mut items[in_idx];
     let mut name_bytes = [0u8; 40];
     let name = b"Rains of Renewal";
     let nlen = name.len().min(40);
@@ -287,8 +331,10 @@ pub fn skill_rains_of_renewal(gs: &mut GameState, cn: usize) {
     item.temp = SK_RAINS_OF_RENEWAL as u16;
     item.power = power.max(1) as u32;
 
-    if add_spell(gs, cn, in_idx) == 0 {
-        gs.do_character_log(
+    if add_spell(map, items, characters, cn, in_idx) == 0 {
+        do_character_log(
+            characters,
+            outbox,
             cn,
             FontColor::Green,
             "Magical interference neutralised your blessing.\n",
@@ -296,14 +342,20 @@ pub fn skill_rains_of_renewal(gs: &mut GameState, cn: usize) {
         return;
     }
 
-    gs.do_character_log(cn, FontColor::Green, "Renewing rains wash over you.\n");
+    do_character_log(
+        characters,
+        outbox,
+        cn,
+        FontColor::Green,
+        "Renewing rains wash over you.\n",
+    );
     chlog!(cn, "Cast Rains of Renewal");
     EffectManager::fx_add_effect(
-        gs,
+        effects,
         7,
         0,
-        i32::from(gs.characters[cn].x),
-        i32::from(gs.characters[cn].y),
+        i32::from(characters[cn].x),
+        i32::from(characters[cn].y),
         0,
     );
 }
@@ -371,24 +423,46 @@ pub(crate) fn inner_strength_bonus(power: i32) -> i16 {
 /// * `gs` - Game state.
 /// * `cn` - Caster character index.
 pub fn skill_gash(gs: &mut GameState, cn: usize) {
-    let co = resolve_offensive_target(gs, cn);
+    let co = resolve_offensive_target(
+        &gs.map,
+        &gs.items,
+        &gs.characters,
+        &gs.globals,
+        &mut gs.see_map,
+        &mut gs.vis,
+        cn,
+    );
     if !hostile_cast_preflight(gs, cn, co, "You cannot gash yourself.\n") {
         return;
     }
-    if skill_on_cooldown(gs, cn, SK_GASH as u16) {
+    if skill_on_cooldown(
+        &gs.items,
+        &gs.characters,
+        &mut gs.outbox,
+        cn,
+        SK_GASH as u16,
+    ) {
         return;
     }
     let dx = (i32::from(gs.characters[cn].x) - i32::from(gs.characters[co].x)).abs();
     let dy = (i32::from(gs.characters[cn].y) - i32::from(gs.characters[co].y)).abs();
     if dx > 1 || dy > 1 {
-        gs.do_character_log(cn, FontColor::Red, "Your target is too far away.\n");
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
+            cn,
+            FontColor::Red,
+            "Your target is too far away.\n",
+        );
         return;
     }
 
     // Self damage: 5% of current HP, halved by the talent buff (a_hp is stored in 1/1000ths).
     let self_dam_units = (gs.characters[cn].a_hp / 40).max(1);
     if gs.characters[cn].a_hp <= self_dam_units {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             FontColor::Red,
             "You are too wounded to gash yourself.\n",
@@ -404,10 +478,18 @@ pub fn skill_gash(gs: &mut GameState, cn: usize) {
 
     let applied = gs.do_hurt(cn, co, dam, 0);
     if applied < 1 {
-        gs.do_character_log(cn, FontColor::Green, "Your blow glances off harmlessly.\n");
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
+            cn,
+            FontColor::Green,
+            "Your blow glances off harmlessly.\n",
+        );
     } else {
         let name = gs.characters[co].get_name().to_owned();
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             FontColor::Green,
             &format!("You gash {} for {} HP.\n", name, applied),
@@ -417,10 +499,28 @@ pub fn skill_gash(gs: &mut GameState, cn: usize) {
 
     let tx = i32::from(gs.characters[co].x);
     let ty = i32::from(gs.characters[co].y);
-    gs.do_area_sound(co, 0, tx, ty, i32::from(gs.characters[cn].sound) + 4);
-    EffectManager::fx_add_effect(gs, 5, 0, tx, ty, 0);
+    do_area_sound(
+        &gs.map,
+        &gs.characters,
+        &mut gs.outbox,
+        co,
+        0,
+        tx,
+        ty,
+        i32::from(gs.characters[cn].sound) + 4,
+    );
+    EffectManager::fx_add_effect(&mut gs.effects, 5, 0, tx, ty, 0);
 
-    add_skill_cooldown(gs, cn, TICKS * 10, SK_GASH as u16, b"Gash Cooldown");
+    add_skill_cooldown(
+        &gs.map,
+        &mut gs.items,
+        &gs.item_templates,
+        &mut gs.characters,
+        cn,
+        TICKS * 10,
+        SK_GASH as u16,
+        b"Gash Cooldown",
+    );
 }
 
 /// Active self-buff: Sun's Blessing. No resource cost. The buff is shorter
@@ -428,26 +528,39 @@ pub fn skill_gash(gs: &mut GameState, cn: usize) {
 ///
 /// # Arguments
 ///
-/// * `gs` - Game state.
+/// * `map` - World map tiles.
+/// * `items` - Item table.
+/// * `item_templates` - Item template table.
+/// * `characters` - Character table.
+/// * `effects` - Effect table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
 /// * `cn` - Caster character index.
-pub fn skill_suns_blessing(gs: &mut GameState, cn: usize) {
-    if skill_on_cooldown(gs, cn, SK_SUNS_BLESSING as u16) {
+pub fn skill_suns_blessing(
+    map: &[core::types::Map],
+    items: &mut [core::types::Item],
+    item_templates: &[core::types::Item],
+    characters: &mut [core::types::Character],
+    effects: &mut [core::types::Effect],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+) {
+    if skill_on_cooldown(items, characters, outbox, cn, SK_SUNS_BLESSING as u16) {
         return;
     }
-    let power = unbuffed_skill_power(gs, cn, SK_SUNS_BLESSING);
+    let power = unbuffed_skill_power(items, characters, cn, SK_SUNS_BLESSING);
     let bonus = suns_blessing_bonus(power);
     let gear_bonus = suns_blessing_gear_bonus(power);
     let buff_duration = TICKS * 45;
     let cooldown_len = TICKS * 55;
 
-    let in_opt = God::create_item(gs, 1);
+    let in_opt = God::create_item(items, item_templates, characters, 1);
     if in_opt.is_none() {
         log::error!("god_create_item failed in skill_suns_blessing");
         return;
     }
     let in_idx = in_opt.unwrap();
 
-    let item = &mut gs.items[in_idx];
+    let item = &mut items[in_idx];
     let mut name_bytes = [0u8; 40];
     let name = b"Sun's Blessing";
     let nlen = name.len().min(40);
@@ -465,8 +578,10 @@ pub fn skill_suns_blessing(gs: &mut GameState, cn: usize) {
     item.armor[1] = gear_bonus;
     item.weapon[1] = gear_bonus;
 
-    if add_spell(gs, cn, in_idx) == 0 {
-        gs.do_character_log(
+    if add_spell(map, items, characters, cn, in_idx) == 0 {
+        do_character_log(
+            characters,
+            outbox,
             cn,
             FontColor::Green,
             "Magical interference neutralised your blessing.\n",
@@ -475,25 +590,30 @@ pub fn skill_suns_blessing(gs: &mut GameState, cn: usize) {
     }
 
     add_skill_cooldown(
-        gs,
+        map,
+        items,
+        item_templates,
+        characters,
         cn,
         cooldown_len,
         SK_SUNS_BLESSING as u16,
         b"Sun's Blessing Cooldown",
     );
 
-    gs.do_character_log(
+    do_character_log(
+        characters,
+        outbox,
         cn,
         FontColor::Green,
         "The sun's blessing strengthens you.\n",
     );
     chlog!(cn, "Cast Sun's Blessing");
     EffectManager::fx_add_effect(
-        gs,
+        effects,
         6,
         0,
-        i32::from(gs.characters[cn].x),
-        i32::from(gs.characters[cn].y),
+        i32::from(characters[cn].x),
+        i32::from(characters[cn].y),
         0,
     );
 }
@@ -504,33 +624,52 @@ pub fn skill_suns_blessing(gs: &mut GameState, cn: usize) {
 ///
 /// # Arguments
 ///
-/// * `gs` - Game state.
+/// * `map` - World map tiles.
+/// * `items` - Item table.
+/// * `item_templates` - Item template table.
+/// * `characters` - Character table.
+/// * `effects` - Effect table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
 /// * `cn` - Caster character index.
-pub fn skill_seeing_red(gs: &mut GameState, cn: usize) {
-    if skill_on_cooldown(gs, cn, SK_SEEING_RED as u16) {
+pub fn skill_seeing_red(
+    map: &[core::types::Map],
+    items: &mut [core::types::Item],
+    item_templates: &[core::types::Item],
+    characters: &mut [core::types::Character],
+    effects: &mut [core::types::Effect],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+) {
+    if skill_on_cooldown(items, characters, outbox, cn, SK_SEEING_RED as u16) {
         return;
     }
-    if gs.characters[cn].a_end < 75 * 1000 {
-        gs.do_character_log(cn, FontColor::Red, "You're too exhausted!\n");
+    if characters[cn].a_end < 75 * 1000 {
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            FontColor::Red,
+            "You're too exhausted!\n",
+        );
         return;
     }
-    gs.characters[cn].a_end -= 75 * 1000;
+    characters[cn].a_end -= 75 * 1000;
 
-    let power = i32::from(gs.characters[cn].skill[SK_SEEING_RED][5]);
+    let power = i32::from(characters[cn].skill[SK_SEEING_RED][5]);
     // Flat weapon[1] bonus of 3x the caster's current weapon value, i8-capped
     // at 127 (reached at weapon value 43).
-    let weapon = (i32::from(gs.characters[cn].weapon) * 3).clamp(3, 127) as i8;
+    let weapon = (i32::from(characters[cn].weapon) * 3).clamp(3, 127) as i8;
     let duration = TICKS * (15 + (power / 5).clamp(0, 75));
     let cooldown_len = TICKS * 60;
 
-    let in_opt = God::create_item(gs, 1);
+    let in_opt = God::create_item(items, item_templates, characters, 1);
     if in_opt.is_none() {
         log::error!("god_create_item failed in skill_seeing_red");
         return;
     }
     let in_idx = in_opt.unwrap();
 
-    let item = &mut gs.items[in_idx];
+    let item = &mut items[in_idx];
     let mut name_bytes = [0u8; 40];
     let name = b"Seeing Red";
     let nlen = name.len().min(40);
@@ -544,8 +683,10 @@ pub fn skill_seeing_red(gs: &mut GameState, cn: usize) {
     item.power = power.max(1) as u32;
     item.weapon[1] = weapon;
 
-    if add_spell(gs, cn, in_idx) == 0 {
-        gs.do_character_log(
+    if add_spell(map, items, characters, cn, in_idx) == 0 {
+        do_character_log(
+            characters,
+            outbox,
             cn,
             FontColor::Green,
             "Magical interference neutralised your fury.\n",
@@ -554,21 +695,30 @@ pub fn skill_seeing_red(gs: &mut GameState, cn: usize) {
     }
 
     add_skill_cooldown(
-        gs,
+        map,
+        items,
+        item_templates,
+        characters,
         cn,
         cooldown_len,
         SK_SEEING_RED as u16,
         b"Seeing Red Cooldown",
     );
 
-    gs.do_character_log(cn, FontColor::Green, "You are seeing red!\n");
+    do_character_log(
+        characters,
+        outbox,
+        cn,
+        FontColor::Green,
+        "You are seeing red!\n",
+    );
     chlog!(cn, "Cast Seeing Red");
     EffectManager::fx_add_effect(
-        gs,
+        effects,
         5,
         0,
-        i32::from(gs.characters[cn].x),
-        i32::from(gs.characters[cn].y),
+        i32::from(characters[cn].x),
+        i32::from(characters[cn].y),
         0,
     );
 }
@@ -581,11 +731,23 @@ pub fn skill_seeing_red(gs: &mut GameState, cn: usize) {
 /// * `gs` - Game state.
 /// * `cn` - Caster character index.
 pub fn skill_thunderous_fury(gs: &mut GameState, cn: usize) {
-    if skill_on_cooldown(gs, cn, SK_THUNDEROUS_FURY as u16) {
+    if skill_on_cooldown(
+        &gs.items,
+        &gs.characters,
+        &mut gs.outbox,
+        cn,
+        SK_THUNDEROUS_FURY as u16,
+    ) {
         return;
     }
     if gs.characters[cn].a_end < 250 * 1000 {
-        gs.do_character_log(cn, FontColor::Red, "You're too exhausted!\n");
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
+            cn,
+            FontColor::Red,
+            "You're too exhausted!\n",
+        );
         return;
     }
     gs.characters[cn].a_end -= 250 * 1000;
@@ -615,9 +777,11 @@ pub fn skill_thunderous_fury(gs: &mut GameState, cn: usize) {
                 continue;
             }
             if warcry(gs, cn, co, power) {
-                gs.remember_pvp(cn, co);
+                remember_pvp(&gs.map, &mut gs.characters, &gs.globals, cn, co);
                 let name = gs.characters[cn].get_name().to_owned();
-                gs.do_character_log(
+                do_character_log(
+                    &gs.characters,
+                    &mut gs.outbox,
                     co,
                     FontColor::Green,
                     &format!("{}'s thunderous fury crashes over you!\n", name),
@@ -627,7 +791,7 @@ pub fn skill_thunderous_fury(gs: &mut GameState, cn: usize) {
                 let _ = gs.do_hurt(cn, co, dam, 1);
                 let tx = i32::from(gs.characters[co].x);
                 let ty = i32::from(gs.characters[co].y);
-                EffectManager::fx_add_effect(gs, 5, 0, tx, ty, 0);
+                EffectManager::fx_add_effect(&mut gs.effects, 5, 0, tx, ty, 0);
                 hit += 1;
             } else {
                 miss += 1;
@@ -635,7 +799,9 @@ pub fn skill_thunderous_fury(gs: &mut GameState, cn: usize) {
         }
     }
 
-    gs.do_character_log(
+    do_character_log(
+        &gs.characters,
+        &mut gs.outbox,
         cn,
         FontColor::Green,
         &format!(
@@ -647,7 +813,10 @@ pub fn skill_thunderous_fury(gs: &mut GameState, cn: usize) {
     chlog!(cn, "Cast Thunderous Fury ({} hits)", hit);
 
     add_skill_cooldown(
-        gs,
+        &gs.map,
+        &mut gs.items,
+        &gs.item_templates,
+        &mut gs.characters,
         cn,
         TICKS * 30,
         SK_THUNDEROUS_FURY as u16,
@@ -663,11 +832,23 @@ pub fn skill_thunderous_fury(gs: &mut GameState, cn: usize) {
 /// * `gs` - Game state.
 /// * `cn` - Caster character index.
 pub fn skill_inner_strength(gs: &mut GameState, cn: usize) {
-    if skill_on_cooldown(gs, cn, SK_INNER_STRENGTH as u16) {
+    if skill_on_cooldown(
+        &gs.items,
+        &gs.characters,
+        &mut gs.outbox,
+        cn,
+        SK_INNER_STRENGTH as u16,
+    ) {
         return;
     }
     if gs.characters[cn].a_end < 200 * 1000 {
-        gs.do_character_log(cn, FontColor::Red, "You're too exhausted!\n");
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
+            cn,
+            FontColor::Red,
+            "You're too exhausted!\n",
+        );
         return;
     }
     gs.characters[cn].a_end -= 200 * 1000;
@@ -677,7 +858,7 @@ pub fn skill_inner_strength(gs: &mut GameState, cn: usize) {
     let buff_duration = TICKS * 90;
 
     // Self weapon-skill buff item.
-    let in_opt = God::create_item(gs, 1);
+    let in_opt = God::create_item(&mut gs.items, &gs.item_templates, &mut gs.characters, 1);
     if in_opt.is_none() {
         log::error!("god_create_item failed in skill_inner_strength");
         return;
@@ -698,8 +879,10 @@ pub fn skill_inner_strength(gs: &mut GameState, cn: usize) {
     item.power = power.max(1) as u32;
     item.skill[SK_WEAPON][1] = buff_amount;
 
-    if add_spell(gs, cn, in_idx) == 0 {
-        gs.do_character_log(
+    if add_spell(&gs.map, &mut gs.items, &mut gs.characters, cn, in_idx) == 0 {
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             FontColor::Green,
             "Magical interference neutralised your shout.\n",
@@ -730,7 +913,7 @@ pub fn skill_inner_strength(gs: &mut GameState, cn: usize) {
                 continue;
             }
             if warcry(gs, cn, co, power) {
-                gs.remember_pvp(cn, co);
+                remember_pvp(&gs.map, &mut gs.characters, &gs.globals, cn, co);
                 hit += 1;
             } else {
                 miss += 1;
@@ -738,7 +921,9 @@ pub fn skill_inner_strength(gs: &mut GameState, cn: usize) {
         }
     }
 
-    gs.do_character_log(
+    do_character_log(
+        &gs.characters,
+        &mut gs.outbox,
         cn,
         FontColor::Green,
         &format!(
@@ -750,7 +935,10 @@ pub fn skill_inner_strength(gs: &mut GameState, cn: usize) {
     chlog!(cn, "Cast Inner Strength ({} hits)", hit);
 
     add_skill_cooldown(
-        gs,
+        &gs.map,
+        &mut gs.items,
+        &gs.item_templates,
+        &mut gs.characters,
         cn,
         TICKS * 30,
         SK_INNER_STRENGTH as u16,
@@ -862,18 +1050,42 @@ mod tests {
             gs.characters[cn].skill[SK_RAINS_OF_RENEWAL][5] = 0;
             gs.characters[cn].a_end = 49_000;
 
-            skill_rains_of_renewal(gs, cn);
+            skill_rains_of_renewal(
+                &gs.map,
+                &mut gs.items,
+                &gs.item_templates,
+                &mut gs.characters,
+                &mut gs.effects,
+                &mut gs.outbox,
+                cn,
+            );
             assert_eq!(gs.characters[cn].a_end, 49_000);
             assert!(active_spell_item(gs, cn, SK_RAINS_OF_RENEWAL).is_none());
 
             gs.characters[cn].a_end = 120_000;
-            skill_rains_of_renewal(gs, cn);
+            skill_rains_of_renewal(
+                &gs.map,
+                &mut gs.items,
+                &gs.item_templates,
+                &mut gs.characters,
+                &mut gs.effects,
+                &mut gs.outbox,
+                cn,
+            );
             let in_ = active_spell_item(gs, cn, SK_RAINS_OF_RENEWAL).expect("rains");
             assert_eq!(gs.items[in_].power, 1);
             assert_eq!(gs.items[in_].active, (TICKS * 60) as u32);
             assert_eq!(gs.characters[cn].a_end, 70_000);
 
-            skill_rains_of_renewal(gs, cn);
+            skill_rains_of_renewal(
+                &gs.map,
+                &mut gs.items,
+                &gs.item_templates,
+                &mut gs.characters,
+                &mut gs.effects,
+                &mut gs.outbox,
+                cn,
+            );
             assert_eq!(gs.characters[cn].a_end, 70_000);
             assert_eq!(active_spell_item(gs, cn, SK_RAINS_OF_RENEWAL), Some(in_));
         });
@@ -885,7 +1097,15 @@ mod tests {
             let (cn, _co) = caster_and_target(gs);
             gs.characters[cn].skill[SK_SUNS_BLESSING][5] = 40;
 
-            skill_suns_blessing(gs, cn);
+            skill_suns_blessing(
+                &gs.map,
+                &mut gs.items,
+                &gs.item_templates,
+                &mut gs.characters,
+                &mut gs.effects,
+                &mut gs.outbox,
+                cn,
+            );
 
             let buff = active_spell_item(gs, cn, SK_SUNS_BLESSING2).expect("buff");
             assert!(gs.items[buff].attrib.iter().all(|a| a[1] == 17));
@@ -896,7 +1116,15 @@ mod tests {
             let cooldown = active_spell_item(gs, cn, SK_SUNS_BLESSING).expect("cooldown");
             assert_eq!(gs.items[cooldown].active, (TICKS * 55) as u32);
 
-            skill_suns_blessing(gs, cn);
+            skill_suns_blessing(
+                &gs.map,
+                &mut gs.items,
+                &gs.item_templates,
+                &mut gs.characters,
+                &mut gs.effects,
+                &mut gs.outbox,
+                cn,
+            );
             assert_eq!(active_spell_item(gs, cn, SK_SUNS_BLESSING2), Some(buff));
         });
     }
@@ -907,7 +1135,15 @@ mod tests {
             let (cn, _co) = caster_and_target(gs);
             gs.characters[cn].skill[SK_SUNS_BLESSING][5] = 1000;
 
-            skill_suns_blessing(gs, cn);
+            skill_suns_blessing(
+                &gs.map,
+                &mut gs.items,
+                &gs.item_templates,
+                &mut gs.characters,
+                &mut gs.effects,
+                &mut gs.outbox,
+                cn,
+            );
 
             let buff = active_spell_item(gs, cn, SK_SUNS_BLESSING2).expect("buff");
             assert!(gs.items[buff].attrib.iter().all(|a| a[1] == 120));
@@ -961,7 +1197,16 @@ mod tests {
             assert!(active_spell_item(gs, cn, SK_GASH).is_none());
 
             gs.characters[cn].a_hp = 100_000;
-            add_skill_cooldown(gs, cn, 10, SK_GASH as u16, b"Gash Cooldown");
+            add_skill_cooldown(
+                &gs.map,
+                &mut gs.items,
+                &gs.item_templates,
+                &mut gs.characters,
+                cn,
+                10,
+                SK_GASH as u16,
+                b"Gash Cooldown",
+            );
             skill_gash(gs, cn);
             assert_eq!(gs.characters[cn].a_hp, 100_000);
         });
@@ -973,13 +1218,21 @@ mod tests {
             let (cn, _co) = caster_and_target(gs);
             gs.characters[cn].a_end = 74_000;
 
-            skill_seeing_red(gs, cn);
+            skill_seeing_red(
+                &gs.map,
+                &mut gs.items,
+                &gs.item_templates,
+                &mut gs.characters,
+                &mut gs.effects,
+                &mut gs.outbox,
+                cn,
+            );
             skill_thunderous_fury(gs, cn);
             skill_inner_strength(gs, cn);
 
             assert_eq!(gs.characters[cn].a_end, 74_000);
             assert!(gs.characters[cn].spell.iter().all(|&s| s == 0));
-            assert!(!is_exhausted(gs, cn));
+            assert!(!is_exhausted(&gs.items, &gs.characters, &mut gs.outbox, cn));
         });
     }
 
@@ -991,11 +1244,25 @@ mod tests {
             gs.characters[cn].weapon = 10;
             gs.characters[cn].a_end = 100_000;
 
-            skill_seeing_red(gs, cn);
+            skill_seeing_red(
+                &gs.map,
+                &mut gs.items,
+                &gs.item_templates,
+                &mut gs.characters,
+                &mut gs.effects,
+                &mut gs.outbox,
+                cn,
+            );
 
             assert_eq!(gs.characters[cn].a_end, 25_000);
-            assert!(has_active_seeing_red(gs, cn));
-            assert!(skill_on_cooldown(gs, cn, SK_SEEING_RED as u16));
+            assert!(has_active_seeing_red(&gs.items, &gs.characters, cn));
+            assert!(skill_on_cooldown(
+                &gs.items,
+                &gs.characters,
+                &mut gs.outbox,
+                cn,
+                SK_SEEING_RED as u16
+            ));
 
             // The cooldown marker must not replace the buff item.
             let buff = active_spell_item(gs, cn, SK_SEEING_RED2).expect("buff");
@@ -1006,7 +1273,15 @@ mod tests {
             assert_eq!(gs.items[cooldown].active, (TICKS * 60) as u32);
 
             gs.characters[cn].a_end = 100_000;
-            skill_seeing_red(gs, cn);
+            skill_seeing_red(
+                &gs.map,
+                &mut gs.items,
+                &gs.item_templates,
+                &mut gs.characters,
+                &mut gs.effects,
+                &mut gs.outbox,
+                cn,
+            );
             assert_eq!(gs.characters[cn].a_end, 100_000);
         });
     }
@@ -1039,7 +1314,13 @@ mod tests {
 
             assert_eq!(gs.characters[cn].a_end, 100_000);
             assert!(active_spell_item(gs, co, SK_WARCRY2).is_some());
-            assert!(skill_on_cooldown(gs, cn, SK_INNER_STRENGTH as u16));
+            assert!(skill_on_cooldown(
+                &gs.items,
+                &gs.characters,
+                &mut gs.outbox,
+                cn,
+                SK_INNER_STRENGTH as u16
+            ));
 
             // The cooldown marker must not replace the buff item.
             let buff = active_spell_item(gs, cn, SK_INNER_STRENGTH2).expect("buff");
@@ -1055,9 +1336,18 @@ mod tests {
     fn seeing_red_cooldown_alone_does_not_block_debuffs() {
         with_test_gs(|gs| {
             let (cn, _co) = caster_and_target(gs);
-            add_skill_cooldown(gs, cn, TICKS * 60, SK_SEEING_RED as u16, b"Cooldown");
+            add_skill_cooldown(
+                &gs.map,
+                &mut gs.items,
+                &gs.item_templates,
+                &mut gs.characters,
+                cn,
+                TICKS * 60,
+                SK_SEEING_RED as u16,
+                b"Cooldown",
+            );
 
-            assert!(!has_active_seeing_red(gs, cn));
+            assert!(!has_active_seeing_red(&gs.items, &gs.characters, cn));
         });
     }
 

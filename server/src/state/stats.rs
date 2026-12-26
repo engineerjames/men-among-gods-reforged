@@ -1,3 +1,7 @@
+use crate::state::communication::do_shout;
+use crate::state::logging::{do_area_log, do_character_log, do_sayx};
+use crate::state::player_actions::do_char_score;
+use crate::state::visibility::do_add_light;
 use core::constants::{
     CharacterFlags, ItemFlags, MAX_SPEEDTAB_SPEED_INDEX, MAXCHARS, MIN_SPEEDTAB_INDEX, PL_WEAPON,
     WN_LHAND,
@@ -32,63 +36,6 @@ pub(crate) const PARRY_BIT: i32 = 0x2000_0000;
 pub(crate) const PARRY_MITIGATION_PERCENT: i32 = 45;
 
 impl GameState {
-    /// Heals a ghost companion's owner from damage dealt while Revenant Conduit is active.
-    ///
-    /// The conduit marker stores the ghost-skill boost percentage. Its healing
-    /// percentage is one third of that value, scaling from 10% to 50% as the
-    /// boost rises from +30% to +150% over conduit skill 0–100.
-    ///
-    /// # Arguments
-    ///
-    /// * `attacker` - Character index that dealt the damage.
-    /// * `damage` - Post-mitigation damage in internal thousandths-of-HP units.
-    fn apply_revenant_conduit_heal(&mut self, attacker: usize, damage: i32) {
-        if damage <= 0 || self.characters[attacker].temp != core::constants::CT_COMPANION as u16 {
-            return;
-        }
-
-        let owner = self.characters[attacker].data[63] as usize;
-        if owner == 0
-            || !core::types::Character::is_sane_character(owner)
-            || self.characters[owner].used != core::constants::USE_ACTIVE
-            || (self.characters[owner].flags & CharacterFlags::Player.bits()) == 0
-        {
-            return;
-        }
-
-        let conduit_boost = self.characters[owner].spell[..20]
-            .iter()
-            .map(|&spell| spell as usize)
-            .find(|&item| {
-                item != 0
-                    && self.items[item].used == core::constants::USE_ACTIVE
-                    && self.items[item].active > 0
-                    && self.items[item].temp == skills::SK_REVENANT_CONDUIT2 as u16
-            })
-            .map(|item| self.items[item].power as i32)
-            .unwrap_or(0);
-        let heal_percent = (conduit_boost / 3).clamp(0, 50);
-        if heal_percent == 0 {
-            return;
-        }
-
-        let heal = damage.saturating_mul(heal_percent) / 100;
-        let max_hp = i32::from(self.characters[owner].hp[5]) * 1000;
-        self.characters[owner].a_hp = self.characters[owner].a_hp.saturating_add(heal).min(max_hp);
-    }
-
-    /// Helper function to check if character wears a specific item
-    /// Port of part of `really_update_char`
-    pub(crate) fn char_wears_item(&mut self, cn: usize, item_template: u16) -> bool {
-        for n in 0..20 {
-            let item_idx = self.characters[cn].worn[n];
-            if item_idx != 0 && self.items[item_idx as usize].temp == item_template {
-                return true;
-            }
-        }
-        false
-    }
-
     /// Port of `really_update_char(int cn)` from `svr_do.cpp`
     ///
     /// Recalculates all character stats from base values, worn items, and
@@ -114,8 +61,8 @@ impl GameState {
         // Check for NOMAGIC map flag
         let char_x = self.characters[cn].x;
         let char_y = self.characters[cn].y;
-        let wears_466 = self.char_wears_item(cn, 466);
-        let wears_481 = self.char_wears_item(cn, 481);
+        let wears_466 = char_wears_item(&self.items, &self.characters, cn, 466);
+        let wears_481 = char_wears_item(&self.items, &self.characters, cn, 481);
 
         let map_index = char_x as usize + char_y as usize * core::constants::SERVER_MAPX as usize;
         let has_nomagic_flag =
@@ -127,8 +74,14 @@ impl GameState {
 
             if !already_has_nomagic {
                 self.characters[cn].flags |= CharacterFlags::NoMagic.bits();
-                self.remove_spells(cn);
-                self.do_character_log(cn, FontColor::Green, "You feel your magic fail.\n");
+                remove_spells(&mut self.items, &mut self.characters, cn);
+                do_character_log(
+                    &self.characters,
+                    &mut self.outbox,
+                    cn,
+                    FontColor::Green,
+                    "You feel your magic fail.\n",
+                );
             }
         } else {
             let has_nomagic = self.characters[cn].flags & CharacterFlags::NoMagic.bits() != 0;
@@ -136,7 +89,13 @@ impl GameState {
             if has_nomagic {
                 self.characters[cn].flags &= !CharacterFlags::NoMagic.bits();
                 self.characters[cn].set_do_update_flags();
-                self.do_character_log(cn, FontColor::Green, "You feel your magic return.\n");
+                do_character_log(
+                    &self.characters,
+                    &mut self.outbox,
+                    cn,
+                    FontColor::Green,
+                    "You feel your magic return.\n",
+                );
             }
         }
 
@@ -401,13 +360,21 @@ impl GameState {
 
             if infra == 15 && !has_infrared {
                 self.characters[cn].flags |= CharacterFlags::Infrared.bits();
-                self.do_character_log(cn, FontColor::Green, "You can see in the dark!\n");
+                do_character_log(
+                    &self.characters,
+                    &mut self.outbox,
+                    cn,
+                    FontColor::Green,
+                    "You can see in the dark!\n",
+                );
             } else if infra != 15 && has_infrared {
                 let is_god = self.characters[cn].flags & CharacterFlags::God.bits() != 0;
 
                 if !is_god {
                     self.characters[cn].flags &= !CharacterFlags::Infrared.bits();
-                    self.do_character_log(
+                    do_character_log(
+                        &self.characters,
+                        &mut self.outbox,
                         cn,
                         FontColor::Red,
                         "You can no longer see in the dark!\n",
@@ -532,7 +499,13 @@ impl GameState {
                 let map_char = self.map[idx].ch;
 
                 if map_char == cn as u32 {
-                    self.do_add_light(
+                    do_add_light(
+                        &mut self.map,
+                        &self.items,
+                        &self.characters,
+                        &self.globals,
+                        &mut self.see_map,
+                        &mut self.vis,
                         i32::from(x),
                         i32::from(y),
                         i32::from(new_light) - i32::from(old_light),
@@ -778,7 +751,13 @@ impl GameState {
             self.characters[cn].mode = 0;
             self.characters[cn].set_do_update_flags();
 
-            self.do_character_log(cn, FontColor::Red, "You're exhausted.\n");
+            do_character_log(
+                &self.characters,
+                &mut self.outbox,
+                cn,
+                FontColor::Red,
+                "You're exhausted.\n",
+            );
         }
 
         // Decrement escape timer
@@ -831,12 +810,17 @@ impl GameState {
                 if killed {
                     let spell_name = self.items[spell_item as usize].get_name().to_owned();
                     log::info!("Character {} killed by spell: {}", cn, spell_name);
-                    self.do_character_log(
+                    do_character_log(
+                        &self.characters,
+                        &mut self.outbox,
                         cn,
                         FontColor::Red,
                         &format!("The {} killed you!\n", spell_name),
                     );
-                    self.do_area_log(
+                    do_area_log(
+                        &self.map,
+                        &self.characters,
+                        &mut self.outbox,
                         cn,
                         0,
                         0,
@@ -881,7 +865,9 @@ impl GameState {
                     let companion_owner = self.characters[cn].data[63];
 
                     if is_player_or_usurp {
-                        self.do_character_log(
+                        do_character_log(
+                            &self.characters,
+                            &mut self.outbox,
                             cn,
                             FontColor::Red,
                             &format!("{} is about to run out.\n", spell_name),
@@ -903,7 +889,10 @@ impl GameState {
                                 {
                                     let co_name = self.characters[co].get_name().to_owned();
 
-                                    self.do_sayx(
+                                    do_sayx(
+                                        &self.map,
+                                        &mut self.characters,
+                                        &mut self.outbox,
                                         cn,
                                         format!(
                                             "My spell {} is running out, {}.",
@@ -982,14 +971,22 @@ impl GameState {
                         if self.characters[cn].a_hp < 500 {
                             self.characters[cn].a_hp = 500;
                             let spell_name = self.items[spell_item as usize].get_name().to_owned();
-                            self.do_character_log(
+                            do_character_log(
+                                &self.characters,
+                                &mut self.outbox,
                                 cn,
                                 FontColor::Red,
                                 &format!("The {} killed you!\n", spell_name),
                             );
                             // A lethal DoT tick still credits the caster with the
                             // kill experience they would have earned in melee.
-                            let payout = self.kill_exp_payout(caster, cn);
+                            let payout = kill_exp_payout(
+                                &self.map,
+                                &self.items,
+                                &self.characters,
+                                caster,
+                                cn,
+                            );
                             self.do_character_killed(cn, caster, false);
                             if let Some((exp, rank)) = payout {
                                 self.do_give_exp(caster, exp, 1, rank);
@@ -1028,7 +1025,8 @@ impl GameState {
                     let active_i = active as i32;
                     let elapsed = duration - active_i;
                     if elapsed > 0 && elapsed % core::constants::TICKS == 0 {
-                        let companions = driver::skill::owned_live_companion_count(self, cn);
+                        let companions =
+                            driver::skill::owned_live_companion_count(&self.characters, cn);
                         let drain = 1000 * companions.max(1);
                         self.characters[cn].a_end -= drain;
                         if self.characters[cn].a_end <= 0 {
@@ -1059,7 +1057,7 @@ impl GameState {
                                 && !is_invisible
                             {
                                 EffectManager::fx_add_effect(
-                                    self,
+                                    &mut self.effects,
                                     12,
                                     0,
                                     i32::from(old_x),
@@ -1068,7 +1066,7 @@ impl GameState {
                                 );
 
                                 EffectManager::fx_add_effect(
-                                    self,
+                                    &mut self.effects,
                                     12,
                                     0,
                                     dest_x as i32,
@@ -1087,7 +1085,9 @@ impl GameState {
                             self.characters[cn].dir = core::constants::DX_DOWN;
                         }
                     } else {
-                        self.do_character_log(
+                        do_character_log(
+                            &self.characters,
+                            &mut self.outbox,
                             cn,
                             FontColor::Red,
                             &format!("{} ran out.\n", spell_name),
@@ -1095,7 +1095,12 @@ impl GameState {
                     }
 
                     if item_temp == skills::SK_REVENANT_CONDUIT2 as u16 {
-                        driver::skill::restat_owned_companions(self, cn);
+                        driver::skill::restat_owned_companions(
+                            &self.items,
+                            &mut self.characters,
+                            &self.globals,
+                            cn,
+                        );
                     }
 
                     // Remove spell
@@ -1126,210 +1131,16 @@ impl GameState {
         let is_player = self.characters[cn].flags & CharacterFlags::Player.bits() != 0;
 
         if used == core::constants::USE_ACTIVE && is_player {
-            driver::char_item_expire(self, cn);
+            driver::char_item_expire(
+                &self.map,
+                &mut self.items,
+                &mut self.characters,
+                &self.globals,
+                &mut self.outbox,
+                &mut self.ice_cloak_clock,
+                cn,
+            );
         }
-    }
-
-    /// Set the update/save flags for a character (port of `do_update_char`)
-    pub(crate) fn do_update_char(&mut self, cn: usize) {
-        self.characters[cn].set_do_update_flags();
-    }
-
-    /// Remove all active spell items from a character (port of `remove_spells`)
-    pub(crate) fn remove_spells(&mut self, cn: usize) {
-        for n in 0..20 {
-            let spell_item = self.characters[cn].spell[n];
-            if spell_item == 0 {
-                continue;
-            }
-            let in_idx = spell_item as usize;
-            if in_idx < self.items.len() {
-                self.items[in_idx].used = core::constants::USE_EMPTY;
-            }
-            self.characters[cn].spell[n] = 0;
-        }
-        self.do_update_char(cn);
-    }
-
-    /// Port of `do_raise_attrib(cn, nr)` from `svr_do.cpp`.
-    ///
-    /// Attempts to raise a base attribute using available character points.
-    /// Validates bounds and point cost before incrementing the attribute and
-    /// deducting points.
-    ///
-    /// # Arguments
-    /// * `cn` - Character id
-    /// * `attrib` - Attribute index (0..4)
-    ///
-    /// # Returns
-    /// * `true` if the attribute was raised, `false` otherwise
-    pub(crate) fn do_raise_attrib(&mut self, cn: usize, attrib: i32) -> bool {
-        let attrib_idx = attrib as usize;
-        if attrib_idx >= 5 {
-            return false;
-        }
-
-        let current_val = self.characters[cn].attrib[attrib_idx][0];
-        let max_val = self.characters[cn].attrib[attrib_idx][2];
-        let diff = self.characters[cn].attrib[attrib_idx][3];
-        let available_points = self.characters[cn].points;
-
-        // Can't raise if current value is 0 or already at max
-        if current_val == 0 || current_val >= max_val {
-            return false;
-        }
-
-        // Calculate points needed to raise this attribute
-        let points_needed = points::attrib_needed(i32::from(current_val), i32::from(diff));
-
-        if points_needed > available_points {
-            return false;
-        }
-
-        // Spend points and raise attribute
-        self.characters[cn].points -= points_needed;
-        self.characters[cn].attrib[attrib_idx][0] += 1;
-
-        true
-    }
-
-    /// Port of `do_raise_hp(cn)` from `svr_do.cpp`.
-    ///
-    /// Attempts to increase the character's base HP at the cost of
-    /// character points. Performs validation and updates derived stats.
-    ///
-    /// # Arguments
-    /// * `cn` - Character id
-    ///
-    /// # Returns
-    /// * `true` on success, `false` on failure
-    pub(crate) fn do_raise_hp(&mut self, cn: usize) -> bool {
-        let current_val = self.characters[cn].hp[0];
-        let max_val = self.characters[cn].hp[2];
-        let diff = self.characters[cn].hp[3];
-        let available_points = self.characters[cn].points;
-
-        if current_val == 0 || current_val >= max_val {
-            return false;
-        }
-
-        let points_needed = points::hp_needed(i32::from(current_val), i32::from(diff));
-
-        if points_needed > available_points {
-            return false;
-        }
-
-        self.characters[cn].points -= points_needed;
-        self.characters[cn].hp[0] += 1;
-
-        true
-    }
-
-    /// Port of `do_raise_end(cn)` from `svr_do.cpp`.
-    ///
-    /// Attempts to increase the character's base endurance using available
-    /// character points. Updates derived stats on success.
-    ///
-    /// # Arguments
-    /// * `cn` - Character id
-    ///
-    /// # Returns
-    /// * `true` on success, `false` on failure
-    pub(crate) fn do_raise_end(&mut self, cn: usize) -> bool {
-        let current_val = self.characters[cn].end[0];
-        let max_val = self.characters[cn].end[2];
-        let diff = self.characters[cn].end[3];
-        let available_points = self.characters[cn].points;
-
-        if current_val == 0 || current_val >= max_val {
-            return false;
-        }
-
-        let points_needed = points::end_needed(i32::from(current_val), i32::from(diff));
-
-        if points_needed > available_points {
-            return false;
-        }
-
-        self.characters[cn].points -= points_needed;
-        self.characters[cn].end[0] += 1;
-
-        self.do_update_char(cn);
-
-        true
-    }
-
-    /// Port of `do_raise_mana(cn)` from `svr_do.cpp`.
-    ///
-    /// Attempts to increase the character's base mana using available
-    /// character points. Validates and updates derived statistics.
-    ///
-    /// # Arguments
-    /// * `cn` - Character id
-    ///
-    /// # Returns
-    /// * `true` on success, `false` on failure
-    pub(crate) fn do_raise_mana(&mut self, cn: usize) -> bool {
-        let current_val = self.characters[cn].mana[0];
-        let max_val = self.characters[cn].mana[2];
-        let diff = self.characters[cn].mana[3];
-        let available_points = self.characters[cn].points;
-
-        if current_val == 0 || current_val >= max_val {
-            return false;
-        }
-
-        let points_needed = points::mana_needed(i32::from(current_val), i32::from(diff));
-
-        if points_needed > available_points {
-            return false;
-        }
-
-        self.characters[cn].points -= points_needed;
-        self.characters[cn].mana[0] += 1;
-
-        self.do_update_char(cn);
-
-        true
-    }
-
-    /// Port of `do_raise_skill(cn, nr)` from `svr_do.cpp`.
-    ///
-    /// Attempts to raise a skill for the character using available points.
-    /// Validates bounds, costs and updates the character on success.
-    ///
-    /// # Arguments
-    /// * `cn` - Character id
-    /// * `skill` - Skill index (0..49)
-    ///
-    /// # Returns
-    /// * `true` when the skill was increased, `false` otherwise
-    pub(crate) fn do_raise_skill(&mut self, cn: usize, skill: i32) -> bool {
-        let skill_idx = skill as usize;
-        if skill_idx >= skills::MAX_SKILLS {
-            return false;
-        }
-
-        let current_val = self.characters[cn].skill[skill_idx][0];
-        let max_val = self.characters[cn].skill[skill_idx][2];
-        let diff = self.characters[cn].skill[skill_idx][3];
-        let available_points = self.characters[cn].points;
-
-        if current_val == 0 || current_val >= max_val {
-            return false;
-        }
-
-        let points_needed = points::skill_needed(i32::from(current_val), i32::from(diff));
-
-        if points_needed > available_points {
-            return false;
-        }
-
-        self.characters[cn].points -= points_needed;
-        self.characters[cn].skill[skill_idx][0] += 1;
-        self.characters[cn].set_do_update_flags();
-
-        true
     }
 
     /// Port of `do_check_new_level(cn)` from `svr_do.cpp`.
@@ -1393,7 +1204,9 @@ impl GameState {
 
             // Log level up message
             if diff == 1 {
-                self.do_character_log(
+                do_character_log(
+                    &self.characters,
+                    &mut self.outbox,
                     cn,
                     core::types::FontColor::Yellow,
                     &format!(
@@ -1404,7 +1217,9 @@ impl GameState {
                     ),
                 );
             } else {
-                self.do_character_log(
+                do_character_log(
+                    &self.characters,
+                    &mut self.outbox,
                     cn,
                     core::types::FontColor::Yellow,
                     &format!(
@@ -1418,13 +1233,17 @@ impl GameState {
             }
 
             if talent_points == 1 {
-                self.do_character_log(
+                do_character_log(
+                    &self.characters,
+                    &mut self.outbox,
                     cn,
                     core::types::FontColor::Yellow,
                     "You gained 1 talent point. Open the Talents panel to spend it.\n",
                 );
             } else if talent_points > 1 {
-                self.do_character_log(
+                do_character_log(
+                    &self.characters,
+                    &mut self.outbox,
                     cn,
                     core::types::FontColor::Yellow,
                     &format!(
@@ -1465,7 +1284,13 @@ impl GameState {
                     char_name, rank_name
                 );
 
-                self.do_shout(herald_cn, &message);
+                do_shout(
+                    &mut self.characters,
+                    &mut self.outbox,
+                    &self.god_password,
+                    herald_cn,
+                    &message,
+                );
             }
 
             // Award stat increases
@@ -1473,7 +1298,7 @@ impl GameState {
             self.characters[cn].end[1] = (end * rank) as u16;
             self.characters[cn].mana[1] = (mana * rank) as u16;
 
-            self.do_update_char(cn);
+            do_update_char(&mut self.characters, cn);
 
             // Push the new rank to the API-side character record right away so
             // the character-selection screen shows the correct rank sigil
@@ -1487,184 +1312,6 @@ impl GameState {
                 crate::player::commands::send_set_char_rune_state(self, player_id);
             }
         }
-    }
-
-    /// Computes the experience payout owed to `killer` for slaying `victim`.
-    ///
-    /// Must be called *before* [`GameState::do_character_killed`] because the
-    /// payout depends on the victim's pre-death state. Used by melee/spell
-    /// kills and by damage-over-time effects that finish a target off.
-    ///
-    /// # Arguments
-    ///
-    /// * `killer` - Character credited with the kill (`0` when there is none).
-    /// * `victim` - Character that is about to die.
-    ///
-    /// # Returns
-    ///
-    /// * `Some((exp, rank))` to hand to [`GameState::do_give_exp`], or `None`
-    ///   when the kill pays nothing (self kills, players, companions, arena
-    ///   duels, or a follower killing its owner's target).
-    pub(crate) fn kill_exp_payout(&mut self, killer: usize, victim: usize) -> Option<(i32, i32)> {
-        if killer == 0
-            || killer == victim
-            || !core::types::Character::is_sane_character(killer)
-            || !core::types::Character::is_sane_character(victim)
-        {
-            return None;
-        }
-
-        // A follower gets nothing for finishing off its owner's target.
-        if (self.characters[killer].flags & CharacterFlags::Player.bits()) == 0
-            && self.characters[killer].data[63] == victim as i32
-        {
-            return None;
-        }
-        // Killing players or (non-thrall) companions never pays out.
-        if (self.characters[victim].flags & CharacterFlags::Player.bits()) != 0 {
-            return None;
-        }
-        if self.characters[victim].temp == core::constants::CT_COMPANION as u16
-            && (self.characters[victim].flags & CharacterFlags::Thrall.bits()) == 0
-        {
-            return None;
-        }
-
-        // Combined map flags for arena checks (C includes both co/cn positions).
-        let victim_idx = (i32::from(self.characters[victim].x)
-            + i32::from(self.characters[victim].y) * core::constants::SERVER_MAPX)
-            as usize;
-        let killer_idx = (i32::from(self.characters[killer].x)
-            + i32::from(self.characters[killer].y) * core::constants::SERVER_MAPX)
-            as usize;
-        let mf_flags = self.map[victim_idx].flags | self.map[killer_idx].flags;
-        if (mf_flags & u64::from(core::constants::MF_ARENA)) != 0 {
-            return None;
-        }
-
-        let mut exp = self.do_char_score(victim);
-        let rank = core::ranks::points2rank(self.characters[victim].points_tot as u32) as i32;
-
-        // Buffed victims are worth more, unless they meditate.
-        let has_medit = self.characters[victim].skill[skills::SK_MEDIT][0] != 0;
-        if !has_medit {
-            let spells = self.characters[victim].spell;
-            for &spell_ref in &spells[..20] {
-                let in_idx = spell_ref as usize;
-                if in_idx == 0 {
-                    continue;
-                }
-                let item_temp = self.items[in_idx].temp;
-                if item_temp == skills::SK_PROTECT as u16
-                    || item_temp == skills::SK_ENHANCE as u16
-                    || item_temp == skills::SK_BLESS as u16
-                {
-                    exp += exp / 5;
-                }
-            }
-        }
-
-        Some((exp, rank))
-    }
-
-    /// Mitigation half of `do_hurt`: wears the victim's armor pieces, drains
-    /// any Magic Shield, then subtracts armor and scales the result by damage
-    /// type into thousandths of HP.
-    ///
-    /// # Arguments
-    /// * `co` - Target character id
-    /// * `dam` - Raw damage value
-    /// * `type_hurt` - Damage type code (0 melee, 1/2 spell, 3 true damage)
-    ///
-    /// # Returns
-    /// Post-armor damage in thousandths of HP (never negative).
-    fn mitigate_hurt(&mut self, co: usize, dam: i32, type_hurt: i32) -> i32 {
-        let mut dam = dam;
-
-        // If a real player got hit, damage armour pieces
-        let co_is_player = (self.characters[co].flags & CharacterFlags::Player.bits()) != 0;
-        if co_is_player {
-            driver::item_damage_armor(self, co, dam);
-        }
-
-        // Handle magical shields (SK_MSHIELD)
-        let co_armor = self.characters[co].armor;
-        let spells = self.characters[co].spell;
-        let mut shield_updates: Vec<(usize, usize, i32, bool)> = Vec::new(); // (slot, item_idx, new_active, kill)
-
-        for (n, &spell_ref) in spells[..20].iter().enumerate() {
-            let in_idx = spell_ref as usize;
-            if in_idx == 0 {
-                continue;
-            }
-
-            let (item_temp, item_active) = if in_idx < self.items.len() {
-                (self.items[in_idx].temp, self.items[in_idx].active)
-            } else {
-                (0u16, 0u32)
-            };
-
-            if item_temp == skills::SK_MSHIELD as u16 {
-                let active = item_active as i32;
-                let (shield_armor, _) = driver::skill::mshield_strength(item_active);
-                // Each point of damage drains 5 legacy (18 TPS) ticks of shield.
-                let tmp = core::constants::scale_legacy_ticks(
-                    (dam + i32::from(shield_armor) - i32::from(co_armor)) * 5,
-                );
-
-                if tmp > 0 {
-                    if tmp >= active {
-                        shield_updates.push((n, in_idx, 0, true));
-                    } else {
-                        shield_updates.push((n, in_idx, active - tmp, false));
-                    }
-                }
-            }
-        }
-
-        // Apply shield updates
-        if !shield_updates.is_empty() {
-            for (slot, in_idx, new_active, kill) in shield_updates {
-                if kill {
-                    self.characters[co].spell[slot] = 0;
-                    if in_idx < self.items.len() {
-                        self.items[in_idx].used = core::constants::USE_EMPTY;
-                    }
-                    self.do_update_char(co);
-                } else {
-                    if in_idx < self.items.len() {
-                        self.items[in_idx].active = new_active as u32;
-                        (self.items[in_idx].armor[1], self.items[in_idx].power) =
-                            driver::skill::mshield_strength(new_active as u32);
-                    }
-                    self.do_update_char(co);
-                }
-            }
-        }
-
-        // Re-read armor after shield updates, matching C behavior.
-        let co_armor = self.characters[co].armor;
-
-        // Compute damage scaling by type
-        if type_hurt == 0 {
-            dam -= i32::from(co_armor);
-            if dam < 0 {
-                dam = 0;
-            } else {
-                dam *= 250;
-            }
-        } else if type_hurt == 3 {
-            dam *= 1000;
-        } else {
-            dam -= i32::from(co_armor);
-            if dam < 0 {
-                dam = 0;
-            } else {
-                dam *= 750;
-            }
-        }
-
-        dam
     }
 
     /// Spectral Pact: moves `item.power` percent of the victim's post-armor
@@ -1774,7 +1421,14 @@ impl GameState {
         let mut dam = if is_pact_redirect {
             dam
         } else {
-            self.mitigate_hurt(co, dam, type_hurt)
+            mitigate_hurt(
+                &mut self.items,
+                &mut self.characters,
+                &mut self.outbox,
+                co,
+                dam,
+                type_hurt,
+            )
         };
         if is_parried {
             dam = dam * (100 - PARRY_MITIGATION_PERCENT) / 100;
@@ -1878,7 +1532,7 @@ impl GameState {
                     | core::constants::MF_GFX_INJURED2;
             }
             crate::effect::EffectManager::fx_add_effect(
-                self,
+                &mut self.effects,
                 i32::from(core::constants::FX_INJURED),
                 8,
                 i32::from(co_x),
@@ -1912,10 +1566,19 @@ impl GameState {
             self.characters[co].luck /= 2;
             self.characters[co].data[44] += 1; // saved counter
 
-            self.do_character_log(co, core::types::FontColor::Yellow, "A god reached down and saved you from the killing blow. You must have done the gods a favor sometime in the past!\n");
+            do_character_log(
+                &self.characters,
+                &mut self.outbox,
+                co,
+                core::types::FontColor::Yellow,
+                "A god reached down and saved you from the killing blow. You must have done the gods a favor sometime in the past!\n",
+            );
             let co_x = self.characters[co].x;
             let co_y = self.characters[co].y;
-            self.do_area_log(
+            do_area_log(
+                &self.map,
+                &self.characters,
+                &mut self.outbox,
                 co,
                 0,
                 i32::from(co_x),
@@ -1927,7 +1590,7 @@ impl GameState {
                 ),
             );
             crate::effect::EffectManager::fx_add_effect(
-                self,
+                &mut self.effects,
                 6,
                 0,
                 i32::from(co_x),
@@ -1940,7 +1603,7 @@ impl GameState {
             let new_x = self.characters[co].x;
             let new_y = self.characters[co].y;
             crate::effect::EffectManager::fx_add_effect(
-                self,
+                &mut self.effects,
                 6,
                 0,
                 i32::from(new_x),
@@ -1976,12 +1639,14 @@ impl GameState {
         // ghost companion's actual post-mitigation damage to its owner.
         let applied_damage = dam.min(self.characters[co].a_hp.max(0));
         self.characters[co].a_hp -= dam;
-        self.apply_revenant_conduit_heal(cn, applied_damage);
+        apply_revenant_conduit_heal(&self.items, &mut self.characters, cn, applied_damage);
 
         // Warn about low HP
         let cur_hp = self.characters[co].a_hp;
         if (500..8000).contains(&cur_hp) {
-            self.do_character_log(
+            do_character_log(
+                &self.characters,
+                &mut self.outbox,
                 co,
                 core::types::FontColor::Red,
                 "You're almost dead... Give running a try!\n",
@@ -1993,7 +1658,10 @@ impl GameState {
             let cn_x = i32::from(self.characters[cn].x);
             let cn_y = i32::from(self.characters[cn].y);
             let co_name = self.characters[co].get_name().to_owned();
-            self.do_area_log(
+            do_area_log(
+                &self.map,
+                &self.characters,
+                &mut self.outbox,
                 cn,
                 co,
                 cn_x,
@@ -2002,20 +1670,26 @@ impl GameState {
                 &format!("{} is dead!\n", co_name),
             );
             let cn_name = self.characters[cn].get_name().to_owned();
-            self.do_character_log(
+            do_character_log(
+                &self.characters,
+                &mut self.outbox,
                 cn,
                 core::types::FontColor::Red,
                 &format!("You killed {}.\n", co_name),
             );
 
             if (self.characters[cn].flags & CharacterFlags::Invisible.bits()) != 0 {
-                self.do_character_log(
+                do_character_log(
+                    &self.characters,
+                    &mut self.outbox,
                     co,
                     core::types::FontColor::Red,
                     "Oh dear, that blow was fatal. Somebody killed you...\n",
                 );
             } else {
-                self.do_character_log(
+                do_character_log(
+                    &self.characters,
+                    &mut self.outbox,
                     co,
                     core::types::FontColor::Red,
                     &format!("Oh dear, that blow was fatal. {} killed you...\n", cn_name),
@@ -2046,7 +1720,7 @@ impl GameState {
 
             // Score and EXP handing (defer to helpers/stubs)
             let payout = if type_hurt != 2 {
-                self.kill_exp_payout(cn, co)
+                kill_exp_payout(&self.map, &self.items, &self.characters, cn, co)
             } else {
                 None
             };
@@ -2072,6 +1746,504 @@ impl GameState {
 
         dam / 1000
     }
+}
+/// Heals a ghost companion's owner from damage dealt while Revenant Conduit is active.
+///
+/// The conduit marker stores the ghost-skill boost percentage. Its healing
+/// percentage is one third of that value, scaling from 10% to 50% as the
+/// boost rises from +30% to +150% over conduit skill 0–100.
+///
+/// # Arguments
+///
+/// * `items` - Item table.
+/// * `characters` - Character table.
+/// * `attacker` - Character index that dealt the damage.
+/// * `damage` - Post-mitigation damage in internal thousandths-of-HP units.
+fn apply_revenant_conduit_heal(
+    items: &[core::types::Item],
+    characters: &mut [core::types::Character],
+    attacker: usize,
+    damage: i32,
+) {
+    if damage <= 0 || characters[attacker].temp != core::constants::CT_COMPANION as u16 {
+        return;
+    }
+
+    let owner = characters[attacker].data[63] as usize;
+    if owner == 0
+        || !core::types::Character::is_sane_character(owner)
+        || characters[owner].used != core::constants::USE_ACTIVE
+        || (characters[owner].flags & CharacterFlags::Player.bits()) == 0
+    {
+        return;
+    }
+
+    let conduit_boost = characters[owner].spell[..20]
+        .iter()
+        .map(|&spell| spell as usize)
+        .find(|&item| {
+            item != 0
+                && items[item].used == core::constants::USE_ACTIVE
+                && items[item].active > 0
+                && items[item].temp == skills::SK_REVENANT_CONDUIT2 as u16
+        })
+        .map(|item| items[item].power as i32)
+        .unwrap_or(0);
+    let heal_percent = (conduit_boost / 3).clamp(0, 50);
+    if heal_percent == 0 {
+        return;
+    }
+
+    let heal = damage.saturating_mul(heal_percent) / 100;
+    let max_hp = i32::from(characters[owner].hp[5]) * 1000;
+    characters[owner].a_hp = characters[owner].a_hp.saturating_add(heal).min(max_hp);
+}
+
+/// Helper function to check if character wears a specific item
+/// Port of part of `really_update_char`
+///
+/// # Arguments
+///
+/// * `items` - Item table.
+/// * `characters` - Character table.
+pub(crate) fn char_wears_item(
+    items: &[core::types::Item],
+    characters: &[core::types::Character],
+    cn: usize,
+    item_template: u16,
+) -> bool {
+    for n in 0..20 {
+        let item_idx = characters[cn].worn[n];
+        if item_idx != 0 && items[item_idx as usize].temp == item_template {
+            return true;
+        }
+    }
+    false
+}
+
+/// Set the update/save flags for a character (port of `do_update_char`)
+///
+/// # Arguments
+///
+/// * `characters` - Character table.
+pub(crate) fn do_update_char(characters: &mut [core::types::Character], cn: usize) {
+    characters[cn].set_do_update_flags();
+}
+
+/// Remove all active spell items from a character (port of `remove_spells`)
+///
+/// # Arguments
+///
+/// * `items` - Item table.
+/// * `characters` - Character table.
+pub(crate) fn remove_spells(
+    items: &mut [core::types::Item],
+    characters: &mut [core::types::Character],
+    cn: usize,
+) {
+    for n in 0..20 {
+        let spell_item = characters[cn].spell[n];
+        if spell_item == 0 {
+            continue;
+        }
+        let in_idx = spell_item as usize;
+        if in_idx < items.len() {
+            items[in_idx].used = core::constants::USE_EMPTY;
+        }
+        characters[cn].spell[n] = 0;
+    }
+    do_update_char(characters, cn);
+}
+
+/// Port of `do_raise_attrib(cn, nr)` from `svr_do.cpp`.
+///
+/// Attempts to raise a base attribute using available character points.
+/// Validates bounds and point cost before incrementing the attribute and
+/// deducting points.
+///
+/// # Arguments
+/// * `characters` - Character table.
+/// * `cn` - Character id
+/// * `attrib` - Attribute index (0..4)
+///
+/// # Returns
+/// * `true` if the attribute was raised, `false` otherwise
+pub(crate) fn do_raise_attrib(
+    characters: &mut [core::types::Character],
+    cn: usize,
+    attrib: i32,
+) -> bool {
+    let attrib_idx = attrib as usize;
+    if attrib_idx >= 5 {
+        return false;
+    }
+
+    let current_val = characters[cn].attrib[attrib_idx][0];
+    let max_val = characters[cn].attrib[attrib_idx][2];
+    let diff = characters[cn].attrib[attrib_idx][3];
+    let available_points = characters[cn].points;
+
+    // Can't raise if current value is 0 or already at max
+    if current_val == 0 || current_val >= max_val {
+        return false;
+    }
+
+    // Calculate points needed to raise this attribute
+    let points_needed = points::attrib_needed(i32::from(current_val), i32::from(diff));
+
+    if points_needed > available_points {
+        return false;
+    }
+
+    // Spend points and raise attribute
+    characters[cn].points -= points_needed;
+    characters[cn].attrib[attrib_idx][0] += 1;
+
+    true
+}
+
+/// Port of `do_raise_hp(cn)` from `svr_do.cpp`.
+///
+/// Attempts to increase the character's base HP at the cost of
+/// character points. Performs validation and updates derived stats.
+///
+/// # Arguments
+/// * `characters` - Character table.
+/// * `cn` - Character id
+///
+/// # Returns
+/// * `true` on success, `false` on failure
+pub(crate) fn do_raise_hp(characters: &mut [core::types::Character], cn: usize) -> bool {
+    let current_val = characters[cn].hp[0];
+    let max_val = characters[cn].hp[2];
+    let diff = characters[cn].hp[3];
+    let available_points = characters[cn].points;
+
+    if current_val == 0 || current_val >= max_val {
+        return false;
+    }
+
+    let points_needed = points::hp_needed(i32::from(current_val), i32::from(diff));
+
+    if points_needed > available_points {
+        return false;
+    }
+
+    characters[cn].points -= points_needed;
+    characters[cn].hp[0] += 1;
+
+    true
+}
+
+/// Port of `do_raise_end(cn)` from `svr_do.cpp`.
+///
+/// Attempts to increase the character's base endurance using available
+/// character points. Updates derived stats on success.
+///
+/// # Arguments
+/// * `characters` - Character table.
+/// * `cn` - Character id
+///
+/// # Returns
+/// * `true` on success, `false` on failure
+pub(crate) fn do_raise_end(characters: &mut [core::types::Character], cn: usize) -> bool {
+    let current_val = characters[cn].end[0];
+    let max_val = characters[cn].end[2];
+    let diff = characters[cn].end[3];
+    let available_points = characters[cn].points;
+
+    if current_val == 0 || current_val >= max_val {
+        return false;
+    }
+
+    let points_needed = points::end_needed(i32::from(current_val), i32::from(diff));
+
+    if points_needed > available_points {
+        return false;
+    }
+
+    characters[cn].points -= points_needed;
+    characters[cn].end[0] += 1;
+
+    do_update_char(characters, cn);
+
+    true
+}
+
+/// Port of `do_raise_mana(cn)` from `svr_do.cpp`.
+///
+/// Attempts to increase the character's base mana using available
+/// character points. Validates and updates derived statistics.
+///
+/// # Arguments
+/// * `characters` - Character table.
+/// * `cn` - Character id
+///
+/// # Returns
+/// * `true` on success, `false` on failure
+pub(crate) fn do_raise_mana(characters: &mut [core::types::Character], cn: usize) -> bool {
+    let current_val = characters[cn].mana[0];
+    let max_val = characters[cn].mana[2];
+    let diff = characters[cn].mana[3];
+    let available_points = characters[cn].points;
+
+    if current_val == 0 || current_val >= max_val {
+        return false;
+    }
+
+    let points_needed = points::mana_needed(i32::from(current_val), i32::from(diff));
+
+    if points_needed > available_points {
+        return false;
+    }
+
+    characters[cn].points -= points_needed;
+    characters[cn].mana[0] += 1;
+
+    do_update_char(characters, cn);
+
+    true
+}
+
+/// Port of `do_raise_skill(cn, nr)` from `svr_do.cpp`.
+///
+/// Attempts to raise a skill for the character using available points.
+/// Validates bounds, costs and updates the character on success.
+///
+/// # Arguments
+/// * `characters` - Character table.
+/// * `cn` - Character id
+/// * `skill` - Skill index (0..49)
+///
+/// # Returns
+/// * `true` when the skill was increased, `false` otherwise
+pub(crate) fn do_raise_skill(
+    characters: &mut [core::types::Character],
+    cn: usize,
+    skill: i32,
+) -> bool {
+    let skill_idx = skill as usize;
+    if skill_idx >= skills::MAX_SKILLS {
+        return false;
+    }
+
+    let current_val = characters[cn].skill[skill_idx][0];
+    let max_val = characters[cn].skill[skill_idx][2];
+    let diff = characters[cn].skill[skill_idx][3];
+    let available_points = characters[cn].points;
+
+    if current_val == 0 || current_val >= max_val {
+        return false;
+    }
+
+    let points_needed = points::skill_needed(i32::from(current_val), i32::from(diff));
+
+    if points_needed > available_points {
+        return false;
+    }
+
+    characters[cn].points -= points_needed;
+    characters[cn].skill[skill_idx][0] += 1;
+    characters[cn].set_do_update_flags();
+
+    true
+}
+
+/// Computes the experience payout owed to `killer` for slaying `victim`.
+///
+/// Must be called *before* [`GameState::do_character_killed`] because the
+/// payout depends on the victim's pre-death state. Used by melee/spell
+/// kills and by damage-over-time effects that finish a target off.
+///
+/// # Arguments
+///
+/// * `map` - World map tiles.
+/// * `items` - Item table.
+/// * `characters` - Character table.
+/// * `killer` - Character credited with the kill (`0` when there is none).
+/// * `victim` - Character that is about to die.
+///
+/// # Returns
+///
+/// * `Some((exp, rank))` to hand to [`GameState::do_give_exp`], or `None`
+///   when the kill pays nothing (self kills, players, companions, arena
+///   duels, or a follower killing its owner's target).
+pub(crate) fn kill_exp_payout(
+    map: &[core::types::Map],
+    items: &[core::types::Item],
+    characters: &[core::types::Character],
+    killer: usize,
+    victim: usize,
+) -> Option<(i32, i32)> {
+    if killer == 0
+        || killer == victim
+        || !core::types::Character::is_sane_character(killer)
+        || !core::types::Character::is_sane_character(victim)
+    {
+        return None;
+    }
+
+    // A follower gets nothing for finishing off its owner's target.
+    if (characters[killer].flags & CharacterFlags::Player.bits()) == 0
+        && characters[killer].data[63] == victim as i32
+    {
+        return None;
+    }
+    // Killing players or (non-thrall) companions never pays out.
+    if (characters[victim].flags & CharacterFlags::Player.bits()) != 0 {
+        return None;
+    }
+    if characters[victim].temp == core::constants::CT_COMPANION as u16
+        && (characters[victim].flags & CharacterFlags::Thrall.bits()) == 0
+    {
+        return None;
+    }
+
+    // Combined map flags for arena checks (C includes both co/cn positions).
+    let victim_idx = (i32::from(characters[victim].x)
+        + i32::from(characters[victim].y) * core::constants::SERVER_MAPX)
+        as usize;
+    let killer_idx = (i32::from(characters[killer].x)
+        + i32::from(characters[killer].y) * core::constants::SERVER_MAPX)
+        as usize;
+    let mf_flags = map[victim_idx].flags | map[killer_idx].flags;
+    if (mf_flags & u64::from(core::constants::MF_ARENA)) != 0 {
+        return None;
+    }
+
+    let mut exp = do_char_score(characters, victim);
+    let rank = core::ranks::points2rank(characters[victim].points_tot as u32) as i32;
+
+    // Buffed victims are worth more, unless they meditate.
+    let has_medit = characters[victim].skill[skills::SK_MEDIT][0] != 0;
+    if !has_medit {
+        let spells = characters[victim].spell;
+        for &spell_ref in &spells[..20] {
+            let in_idx = spell_ref as usize;
+            if in_idx == 0 {
+                continue;
+            }
+            let item_temp = items[in_idx].temp;
+            if item_temp == skills::SK_PROTECT as u16
+                || item_temp == skills::SK_ENHANCE as u16
+                || item_temp == skills::SK_BLESS as u16
+            {
+                exp += exp / 5;
+            }
+        }
+    }
+
+    Some((exp, rank))
+}
+
+/// Mitigation half of `do_hurt`: wears the victim's armor pieces, drains
+/// any Magic Shield, then subtracts armor and scales the result by damage
+/// type into thousandths of HP.
+///
+/// # Arguments
+/// * `items` - Item table.
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
+/// * `co` - Target character id
+/// * `dam` - Raw damage value
+/// * `type_hurt` - Damage type code (0 melee, 1/2 spell, 3 true damage)
+///
+/// # Returns
+/// Post-armor damage in thousandths of HP (never negative).
+fn mitigate_hurt(
+    items: &mut [core::types::Item],
+    characters: &mut [core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    co: usize,
+    dam: i32,
+    type_hurt: i32,
+) -> i32 {
+    let mut dam = dam;
+
+    // If a real player got hit, damage armour pieces
+    let co_is_player = (characters[co].flags & CharacterFlags::Player.bits()) != 0;
+    if co_is_player {
+        driver::item_damage_armor(items, characters, outbox, co, dam);
+    }
+
+    // Handle magical shields (SK_MSHIELD)
+    let co_armor = characters[co].armor;
+    let spells = characters[co].spell;
+    let mut shield_updates: Vec<(usize, usize, i32, bool)> = Vec::new(); // (slot, item_idx, new_active, kill)
+
+    for (n, &spell_ref) in spells[..20].iter().enumerate() {
+        let in_idx = spell_ref as usize;
+        if in_idx == 0 {
+            continue;
+        }
+
+        let (item_temp, item_active) = if in_idx < items.len() {
+            (items[in_idx].temp, items[in_idx].active)
+        } else {
+            (0u16, 0u32)
+        };
+
+        if item_temp == skills::SK_MSHIELD as u16 {
+            let active = item_active as i32;
+            let (shield_armor, _) = driver::skill::mshield_strength(item_active);
+            // Each point of damage drains 5 legacy (18 TPS) ticks of shield.
+            let tmp = core::constants::scale_legacy_ticks(
+                (dam + i32::from(shield_armor) - i32::from(co_armor)) * 5,
+            );
+
+            if tmp > 0 {
+                if tmp >= active {
+                    shield_updates.push((n, in_idx, 0, true));
+                } else {
+                    shield_updates.push((n, in_idx, active - tmp, false));
+                }
+            }
+        }
+    }
+
+    // Apply shield updates
+    if !shield_updates.is_empty() {
+        for (slot, in_idx, new_active, kill) in shield_updates {
+            if kill {
+                characters[co].spell[slot] = 0;
+                if in_idx < items.len() {
+                    items[in_idx].used = core::constants::USE_EMPTY;
+                }
+                do_update_char(characters, co);
+            } else {
+                if in_idx < items.len() {
+                    items[in_idx].active = new_active as u32;
+                    (items[in_idx].armor[1], items[in_idx].power) =
+                        driver::skill::mshield_strength(new_active as u32);
+                }
+                do_update_char(characters, co);
+            }
+        }
+    }
+
+    // Re-read armor after shield updates, matching C behavior.
+    let co_armor = characters[co].armor;
+
+    // Compute damage scaling by type
+    if type_hurt == 0 {
+        dam -= i32::from(co_armor);
+        if dam < 0 {
+            dam = 0;
+        } else {
+            dam *= 250;
+        }
+    } else if type_hurt == 3 {
+        dam *= 1000;
+    } else {
+        dam -= i32::from(co_armor);
+        if dam < 0 {
+            dam = 0;
+        } else {
+            dam *= 750;
+        }
+    }
+
+    dam
 }
 
 #[cfg(test)]
@@ -2160,11 +2332,11 @@ mod tests {
             gs.characters[owner].a_hp = 10_000;
 
             add_revenant_conduit_marker(gs, owner, 30);
-            gs.apply_revenant_conduit_heal(companion, 20_000);
+            super::apply_revenant_conduit_heal(&gs.items, &mut gs.characters, companion, 20_000);
             assert_eq!(gs.characters[owner].a_hp, 12_000);
 
             gs.items[10].power = 150;
-            gs.apply_revenant_conduit_heal(companion, 20_000);
+            super::apply_revenant_conduit_heal(&gs.items, &mut gs.characters, companion, 20_000);
             assert_eq!(gs.characters[owner].a_hp, 22_000);
         });
     }
@@ -2181,16 +2353,16 @@ mod tests {
             gs.characters[owner].hp[5] = 100;
             gs.characters[owner].a_hp = 90_000;
 
-            gs.apply_revenant_conduit_heal(companion, 20_000);
+            super::apply_revenant_conduit_heal(&gs.items, &mut gs.characters, companion, 20_000);
             assert_eq!(gs.characters[owner].a_hp, 90_000);
 
             add_revenant_conduit_marker(gs, owner, 150);
-            gs.apply_revenant_conduit_heal(companion, 40_000);
+            super::apply_revenant_conduit_heal(&gs.items, &mut gs.characters, companion, 40_000);
             assert_eq!(gs.characters[owner].a_hp, 100_000);
 
             gs.items[10].active = 0;
             gs.characters[owner].a_hp = 50_000;
-            gs.apply_revenant_conduit_heal(companion, 40_000);
+            super::apply_revenant_conduit_heal(&gs.items, &mut gs.characters, companion, 40_000);
             assert_eq!(gs.characters[owner].a_hp, 50_000);
         });
     }
@@ -2393,7 +2565,7 @@ mod tests {
             gs.characters[cn].skill[idx][SkillIndex::RaiseDifficulty as usize] = 5;
             gs.characters[cn].points = 1_000_000;
 
-            assert!(gs.do_raise_skill(cn, idx as i32));
+            assert!(super::do_raise_skill(&mut gs.characters, cn, idx as i32));
             assert_eq!(
                 gs.characters[cn].skill[idx][SkillIndex::BaseValue as usize],
                 2
@@ -2406,7 +2578,11 @@ mod tests {
         with_test_gs(|gs| {
             let (cn, _nr) = add_test_player(gs);
             gs.characters[cn].points = 1_000_000;
-            assert!(!gs.do_raise_skill(cn, skills::MAX_SKILLS as i32));
+            assert!(!super::do_raise_skill(
+                &mut gs.characters,
+                cn,
+                skills::MAX_SKILLS as i32
+            ));
         });
     }
 
@@ -2454,7 +2630,15 @@ mod tests {
                         gs.characters[cn].spell[n] = 0;
                     }
                 }
-                driver::skill_suns_blessing(gs, cn);
+                driver::skill_suns_blessing(
+                    &gs.map,
+                    &mut gs.items,
+                    &gs.item_templates,
+                    &mut gs.characters,
+                    &mut gs.effects,
+                    &mut gs.outbox,
+                    cn,
+                );
                 gs.really_update_char(cn);
                 let buff = (0..20)
                     .map(|n| gs.characters[cn].spell[n] as usize)

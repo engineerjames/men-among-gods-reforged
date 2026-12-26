@@ -3,6 +3,8 @@ use crate::game_state::GameState;
 use crate::god::God;
 use crate::helpers::{self};
 use crate::populate;
+use crate::state::logging::do_character_log;
+use crate::state::visibility::do_add_light;
 use core::constants::{CharacterFlags, DX_RIGHT, MAXITEM, MAXSKILL, TICKS, USE_EMPTY};
 
 /// Handles the legacy `boost_char` item-use hook.
@@ -51,7 +53,9 @@ pub fn boost_char(gs: &mut GameState, cn: usize, divi: usize) -> bool {
     gs.characters[cn].reference = gs.characters[cn].name;
 
     // Create soulstone
-    if let Some(in_idx) = God::create_item(gs, 1146) {
+    if let Some(in_idx) =
+        God::create_item(&mut gs.items, &gs.item_templates, &mut gs.characters, 1146)
+    {
         let (exp, rank) = {
             let exp = gs.characters[cn].points_tot as u32 / 10
                 + crate::helpers::random_mod(gs.characters[cn].points_tot as u32 / 20 + 1);
@@ -161,7 +165,7 @@ pub fn spawn_penta_enemy(gs: &mut GameState, item_idx: usize) -> i32 {
 
     // Try to drop character
     if !God::drop_char_fuzzy(gs, cn, x as usize, y as usize) {
-        God::destroy_items(gs, cn);
+        God::destroy_items(&mut gs.items, &mut gs.characters, cn);
         gs.characters[cn].used = USE_EMPTY;
         return 0;
     }
@@ -198,7 +202,9 @@ pub fn solved_pentagram(gs: &mut GameState, cn: usize, item_idx: usize) -> bool 
     crate::player::commands::resend_completion_data_for_character(gs, cn);
 
     // Log to character
-    gs.do_character_log(
+    do_character_log(
+        &gs.characters,
+        &mut gs.outbox,
         cn,
         core::types::FontColor::Green,
         &format!(
@@ -237,7 +243,9 @@ pub fn solved_pentagram(gs: &mut GameState, cn: usize, item_idx: usize) -> bool 
 
         // Notify other active players
         if active != 0 && n != cn {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 n,
                 core::types::FontColor::Green,
                 &format!("{} solved the pentagram quest!\n", cn_name),
@@ -250,7 +258,7 @@ pub fn solved_pentagram(gs: &mut GameState, cn: usize, item_idx: usize) -> bool 
             gs.characters[n].data[18] = 0;
         }
 
-        if area::is_in_pentagram_quest(gs, n) {
+        if area::is_in_pentagram_quest(&gs.characters, n) {
             characters_in_pents += 1;
         }
     }
@@ -267,7 +275,13 @@ pub fn solved_pentagram(gs: &mut GameState, cn: usize, item_idx: usize) -> bool 
             && gs.items[n].light[0] != gs.items[n].light[1]
             && gs.items[n].x > 0
         {
-            gs.do_add_light(
+            do_add_light(
+                &mut gs.map,
+                &gs.items,
+                &gs.characters,
+                &gs.globals,
+                &mut gs.see_map,
+                &mut gs.vis,
                 i32::from(gs.items[n].x),
                 i32::from(gs.items[n].y),
                 i32::from(gs.items[n].light[1]) - i32::from(gs.items[n].light[0]),
@@ -314,7 +328,9 @@ pub fn use_pentagram(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     let active = gs.items[item_idx].active;
     if active != 0 {
         if cn != 0 {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Green,
                 "This pentagram is already active.\n",
@@ -372,7 +388,9 @@ pub fn use_pentagram(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     };
 
     if r1 as u32 > r2 {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Green,
             &format!(
@@ -392,7 +410,9 @@ pub fn use_pentagram(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     };
 
     let exp_points = (v * v) / 7 + 1;
-    gs.do_character_log(
+    do_character_log(
+        &gs.characters,
+        &mut gs.outbox,
         cn,
         core::types::FontColor::Yellow,
         &format!(
@@ -480,13 +500,21 @@ pub fn use_pentagram(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
 
     // Display top 5 pentagrams
     if b[0] != 0 {
-        gs.do_character_log(cn, core::types::FontColor::Yellow, "You're holding:\n");
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
+            cn,
+            core::types::FontColor::Yellow,
+            "You're holding:\n",
+        );
     }
 
     for n in 0..5 {
         if b[n] != 0 {
             let points = (bv[n] * bv[n]) / 7 + 1;
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Yellow,
                 &format!(
@@ -502,7 +530,9 @@ pub fn use_pentagram(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
 
     gs.characters[cn].data[18] = exp;
 
-    gs.do_character_log(
+    do_character_log(
+        &gs.characters,
+        &mut gs.outbox,
         cn,
         core::types::FontColor::Yellow,
         &format!(
@@ -510,7 +540,9 @@ pub fn use_pentagram(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
             exp
         ),
     );
-    gs.do_character_log(
+    do_character_log(
+        &gs.characters,
+        &mut gs.outbox,
         cn,
         core::types::FontColor::Yellow,
         &format!(
@@ -563,7 +595,9 @@ pub fn use_pentagram(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used by this legacy driver hook.
+/// * `items` - Item table.
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
 /// * `cn` - Character index executing this legacy driver hook.
 /// * `item_idx` - Value passed through to the legacy `use_blook_pentagram` hook.
 ///
@@ -574,21 +608,28 @@ pub fn use_pentagram(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
 /// # Panics
 ///
 /// * Panics if any legacy id or index parameter used by `use_blook_pentagram` is outside the corresponding game-state collection.
-pub fn use_blook_pentagram(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
+pub fn use_blook_pentagram(
+    items: &mut [core::types::Item],
+    characters: &[core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+    item_idx: usize,
+) -> bool {
     if cn == 0 {
         return false;
     }
 
-    gs.do_character_log(
+    do_character_log(
+        characters,
+        outbox,
         cn,
         core::types::FontColor::Green,
         "You try to wipe off the blood, but it seems to be coming back slowly.\n",
     );
 
     // Set blood state and update sprite
-    gs.items[item_idx].data[0] = 1;
-    gs.items[item_idx].sprite[0] =
-        gs.items[item_idx].data[1] as i16 + gs.items[item_idx].data[0] as i16;
+    items[item_idx].data[0] = 1;
+    items[item_idx].sprite[0] = items[item_idx].data[1] as i16 + items[item_idx].data[0] as i16;
 
     true
 }
@@ -643,14 +684,14 @@ pub fn pentagram(gs: &mut GameState, item_idx: usize) {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used by this legacy driver hook.
+/// * `items` - Item table.
 /// * `item_idx` - Value passed through to the legacy `expire_blood_penta` hook.
 ///
 /// # Panics
 ///
 /// * Panics if any legacy id or index parameter used by `expire_blood_penta` is outside the corresponding game-state collection.
-pub fn expire_blood_penta(gs: &mut GameState, item_idx: usize) {
-    let item = &mut gs.items[item_idx];
+pub fn expire_blood_penta(items: &mut [core::types::Item], item_idx: usize) {
+    let item = &mut items[item_idx];
     if item.data[0] != 0 {
         item.data[0] += 1;
         if item.data[0] > 7 {
@@ -786,7 +827,13 @@ mod tests {
             gs.items[1].data[1] = 40;
             gs.items[1].sprite[0] = 40;
 
-            assert!(use_blook_pentagram(gs, cn, 1));
+            assert!(use_blook_pentagram(
+                &mut gs.items,
+                &gs.characters,
+                &mut gs.outbox,
+                cn,
+                1
+            ));
 
             assert_eq!(gs.items[1].data[0], 1);
             assert_eq!(gs.items[1].sprite[0], 41);
@@ -801,11 +848,11 @@ mod tests {
             gs.items[1].data[0] = 6;
             gs.items[1].data[1] = 100;
 
-            expire_blood_penta(gs, 1);
+            expire_blood_penta(&mut gs.items, 1);
             assert_eq!(gs.items[1].data[0], 7);
             assert_eq!(gs.items[1].sprite[0], 107);
 
-            expire_blood_penta(gs, 1);
+            expire_blood_penta(&mut gs.items, 1);
             assert_eq!(gs.items[1].data[0], 0);
             assert_eq!(gs.items[1].sprite[0], 100);
         });
@@ -820,7 +867,7 @@ mod tests {
             gs.items[1].data[1] = 100;
             gs.items[1].sprite[0] = 77;
 
-            expire_blood_penta(gs, 1);
+            expire_blood_penta(&mut gs.items, 1);
 
             assert_eq!(gs.items[1].data[0], 0);
             assert_eq!(gs.items[1].sprite[0], 77);

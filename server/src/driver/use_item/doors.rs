@@ -2,6 +2,8 @@ use super::{item_damage_citem, use_driver};
 use crate::game_state::GameState;
 use crate::god::God;
 use crate::helpers::{self};
+use crate::state::logging::{do_area_sound, do_character_log};
+use crate::state::visibility::{add_lights, do_add_light, remove_lights, reset_go};
 use core::constants::{ItemFlags, SERVER_MAPX, USE_EMPTY};
 use core::skills::{self};
 use core::traits;
@@ -10,7 +12,8 @@ use core::traits;
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used by this legacy driver hook.
+/// * `map` - World map tiles.
+/// * `items` - Item table.
 /// * `_cn` - Character index reserved for this legacy driver hook.
 /// * `item_idx` - Value passed through to the legacy `sub_door_driver` hook.
 ///
@@ -21,8 +24,13 @@ use core::traits;
 /// # Panics
 ///
 /// * Panics if any legacy id or index parameter used by `sub_door_driver` is outside the corresponding game-state collection.
-pub fn sub_door_driver(gs: &mut GameState, _cn: usize, item_idx: usize) -> bool {
-    let item = &gs.items[item_idx];
+pub fn sub_door_driver(
+    map: &[core::types::Map],
+    items: &[core::types::Item],
+    _cn: usize,
+    item_idx: usize,
+) -> bool {
+    let item = &items[item_idx];
 
     if item.data[0] == 65500 {
         return false;
@@ -35,12 +43,12 @@ pub fn sub_door_driver(gs: &mut GameState, _cn: usize, item_idx: usize) -> bool 
         let loctab: [usize; 4] = [344487, 343463, 344488, 343464];
 
         for (n, map_idx) in loctab.iter().copied().enumerate() {
-            let in2 = gs.map[map_idx].it as usize;
-            if in2 == 0 || gs.items[in2].data[1] != n as u32 {
+            let in2 = map[map_idx].it as usize;
+            if in2 == 0 || items[in2].data[1] != n as u32 {
                 continue;
             }
 
-            match gs.items[in2].temp {
+            match items[in2].temp {
                 761 => star += 1,
                 762 => circle += 1,
                 763 => empty += 1,
@@ -89,7 +97,7 @@ pub fn use_door(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
             if cn == 0 {
                 lock = true;
             } else if lock_code >= 65500 {
-                lock = sub_door_driver(gs, cn, item_idx);
+                lock = sub_door_driver(&gs.map, &gs.items, cn, item_idx);
             } else {
                 let character = &gs.characters[cn];
                 let citem = character.citem as usize;
@@ -127,13 +135,15 @@ pub fn use_door(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
                         if power == 0 || skill >= (power + helpers::random_mod(20)) as u16 {
                             lock = true;
                         } else {
-                            gs.do_character_log(
+                            do_character_log(
+                                &gs.characters,
+                                &mut gs.outbox,
                                 cn,
                                 core::types::FontColor::Blue,
                                 "You failed to pick the lock.\n",
                             );
                         }
-                        item_damage_citem(gs, cn, 1);
+                        item_damage_citem(&mut gs.items, &mut gs.characters, &mut gs.outbox, cn, 1);
                     }
                 }
             }
@@ -146,7 +156,9 @@ pub fn use_door(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
 
     // If door is locked and player doesn't have key, exit early
     if locked_without_key {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Blue,
             "It's locked and you don't have the right key.\n",
@@ -164,7 +176,13 @@ pub fn use_door(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
             gs.characters[cn].citem = 0;
             gs.items[consumed_item_idx].used = USE_EMPTY;
         }
-        gs.do_character_log(cn, core::types::FontColor::Yellow, "The key vanished.\n");
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
+            cn,
+            core::types::FontColor::Yellow,
+            "The key vanished.\n",
+        );
     }
 
     let (item_x, item_y, temp, active) = {
@@ -177,9 +195,27 @@ pub fn use_door(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
         )
     };
 
-    gs.reset_go(item_x, item_y);
-    gs.remove_lights(item_x, item_y);
-    gs.do_area_sound(0, 0, item_x, item_y, 10);
+    reset_go(&gs.map, &mut gs.see_map, &mut gs.vis, item_x, item_y);
+    remove_lights(
+        &mut gs.map,
+        &mut gs.items,
+        &gs.characters,
+        &gs.globals,
+        &mut gs.see_map,
+        &mut gs.vis,
+        item_x,
+        item_y,
+    );
+    do_area_sound(
+        &gs.map,
+        &gs.characters,
+        &mut gs.outbox,
+        0,
+        0,
+        item_x,
+        item_y,
+        10,
+    );
 
     if active == 0 {
         let item = &mut gs.items[item_idx];
@@ -194,8 +230,17 @@ pub fn use_door(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
         }
     }
 
-    gs.reset_go(item_x, item_y);
-    gs.add_lights(item_x, item_y);
+    reset_go(&gs.map, &mut gs.see_map, &mut gs.vis, item_x, item_y);
+    add_lights(
+        &mut gs.map,
+        &mut gs.items,
+        &gs.characters,
+        &gs.globals,
+        &mut gs.see_map,
+        &mut gs.vis,
+        item_x,
+        item_y,
+    );
     let ch = &gs.characters[cn];
     gs.do_area_notify(
         cn as i32,
@@ -255,7 +300,17 @@ pub fn use_lever(gs: &mut GameState, _cn: usize, item_idx: usize) -> bool {
     if light0 != light1 {
         let x = i32::from(gs.items[in2 as usize].x);
         let y = i32::from(gs.items[in2 as usize].y);
-        gs.do_add_light(x, y, i32::from(light1) - i32::from(light0));
+        do_add_light(
+            &mut gs.map,
+            &gs.items,
+            &gs.characters,
+            &gs.globals,
+            &mut gs.see_map,
+            &mut gs.vis,
+            x,
+            y,
+            i32::from(light1) - i32::from(light0),
+        );
     }
 
     true
@@ -281,7 +336,9 @@ pub fn use_seyan_door(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
         // Check if character is Seyan'Du
         let is_seyan = { (gs.characters[cn].kindred & traits::KIN_SEYAN_DU as i32) != 0 };
         if !is_seyan {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Red,
                 "You have the feeling this isn't meant for you.\n",
@@ -297,7 +354,7 @@ pub fn use_seyan_door(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used by this legacy driver hook.
+/// * `items` - Item table.
 /// * `cn` - Character index executing this legacy driver hook.
 /// * `item_idx` - Value passed through to the legacy `use_rotate` hook.
 ///
@@ -308,20 +365,19 @@ pub fn use_seyan_door(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
 /// # Panics
 ///
 /// * Panics if any legacy id or index parameter used by `use_rotate` is outside the corresponding game-state collection.
-pub fn use_rotate(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
+pub fn use_rotate(items: &mut [core::types::Item], cn: usize, item_idx: usize) -> bool {
     if cn == 0 {
         return false;
     }
 
     // Rotate item: increment data[1] (0-3), update sprite
 
-    gs.items[item_idx].data[1] += 1;
-    if gs.items[item_idx].data[1] > 3 {
-        gs.items[item_idx].data[1] = 0;
+    items[item_idx].data[1] += 1;
+    if items[item_idx].data[1] > 3 {
+        items[item_idx].data[1] = 0;
     }
-    gs.items[item_idx].sprite[0] =
-        gs.items[item_idx].data[0] as i16 + gs.items[item_idx].data[1] as i16;
-    gs.items[item_idx].flags |= ItemFlags::IF_UPDATE.bits();
+    items[item_idx].sprite[0] = items[item_idx].data[0] as i16 + items[item_idx].data[1] as i16;
+    items[item_idx].flags |= ItemFlags::IF_UPDATE.bits();
 
     true
 }
@@ -353,13 +409,21 @@ pub fn use_lab8_key(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
 
     let citem = gs.characters[cn].citem as usize;
     if citem == 0 || (citem & 0x80000000) != 0 {
-        gs.do_character_log(cn, core::types::FontColor::Yellow, "Nothing happens.\n");
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
+            cn,
+            core::types::FontColor::Yellow,
+            "Nothing happens.\n",
+        );
         return false;
     }
 
     let carried = gs.items[item_idx].carried;
     if carried == 0 {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Red,
             "Too difficult to do on the ground.\n",
@@ -387,7 +451,9 @@ pub fn use_lab8_key(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     };
 
     if result_template == 0 {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Red,
             "Those don't fit together.\n",
@@ -405,13 +471,18 @@ pub fn use_lab8_key(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     log::info!("Added {} to {}", citem_name, item_name);
 
     // Remove both old parts
-    God::take_from_char(gs, item_idx, cn);
+    God::take_from_char(&mut gs.items, &mut gs.characters, item_idx, cn);
     gs.items[item_idx].used = USE_EMPTY;
     gs.characters[cn].citem = 0;
     gs.items[citem].used = USE_EMPTY;
 
     // Create and give new key
-    let new_key = God::create_item(gs, result_template as usize);
+    let new_key = God::create_item(
+        &mut gs.items,
+        &gs.item_templates,
+        &mut gs.characters,
+        result_template as usize,
+    );
     gs.items[new_key.unwrap()].flags |= core::constants::ItemFlags::IF_UPDATE.bits();
 
     God::give_character_item(gs, cn, new_key.unwrap());
@@ -555,7 +626,7 @@ mod tests {
             gs.items[item_idx].data[0] = 100;
             gs.items[item_idx].data[1] = 3;
 
-            assert!(use_rotate(gs, cn, item_idx));
+            assert!(use_rotate(&mut gs.items, cn, item_idx));
             assert_eq!(gs.items[item_idx].data[1], 0);
             assert_eq!(gs.items[item_idx].sprite[0], 100);
             assert_ne!(gs.items[item_idx].flags & ItemFlags::IF_UPDATE.bits(), 0);

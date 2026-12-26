@@ -2,6 +2,8 @@ use super::templar::{has_active_seeing_red, is_seeing_red_blocked_temp};
 use crate::game_state::GameState;
 use crate::god::God;
 use crate::player_logging;
+use crate::state::logging::{char_play_sound, do_character_log};
+use crate::state::stats::do_update_char;
 use core::constants::{CharacterFlags, DX_DOWN, DX_LEFT, DX_RIGHT, DX_UP, ItemFlags};
 use core::skills::{SK_BLAST, SK_CONCEN};
 use core::traits::{
@@ -38,7 +40,8 @@ pub fn player_or_ghost(cn: &Character, cn_idx: usize, co: &Character) -> bool {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state containing character mana and skills.
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
 /// * `cn` - Caster character index.
 /// * `cost` - Base spell cost in whole mana units.
 ///
@@ -49,13 +52,18 @@ pub fn player_or_ghost(cn: &Character, cn_idx: usize, co: &Character) -> bool {
 /// # Panics
 ///
 /// * Panics if `cn` is not a valid character index.
-pub fn spellcost(gs: &mut GameState, cn: usize, cost: i32) -> i32 {
+pub fn spellcost(
+    characters: &mut [core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+    cost: i32,
+) -> i32 {
     // Ported from C++ spellcost(int cn, int cost)
     // concentrate:
     let mut cost = cost;
-    let concen_skill = gs.characters[cn].skill[SK_CONCEN][0];
+    let concen_skill = characters[cn].skill[SK_CONCEN][0];
     if concen_skill != 0 {
-        let concen_val = gs.characters[cn].skill[SK_CONCEN][5];
+        let concen_val = characters[cn].skill[SK_CONCEN][5];
         let t = cost * i32::from(concen_val) / 300;
         if t > cost {
             cost = 1;
@@ -63,7 +71,7 @@ pub fn spellcost(gs: &mut GameState, cn: usize, cost: i32) -> i32 {
             cost -= t;
         }
     }
-    let a_mana = gs.characters[cn].a_mana;
+    let a_mana = characters[cn].a_mana;
     if cost * 1000 > a_mana {
         player_logging::log_event(
             cn,
@@ -71,14 +79,16 @@ pub fn spellcost(gs: &mut GameState, cn: usize, cost: i32) -> i32 {
             player_logging::PlayerLogOutcome::Rejected,
             "insufficient_mana",
         );
-        gs.do_character_log(
+        do_character_log(
+            characters,
+            outbox,
             cn,
             core::types::FontColor::Red,
             "You don't have enough mana.\n",
         );
         return -1;
     }
-    gs.characters[cn].a_mana = a_mana - cost * 1000;
+    characters[cn].a_mana = a_mana - cost * 1000;
     0
 }
 
@@ -86,15 +96,21 @@ pub fn spellcost(gs: &mut GameState, cn: usize, cost: i32) -> i32 {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state containing character endurance.
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
 /// * `cn` - Caster character index.
 /// * `cost` - Base endurance cost in whole endurance units.
 ///
 /// # Returns
 ///
 /// * `0` when endurance was consumed successfully, or `-1` when the caster lacks endurance.
-pub fn spellcost_endurance(gs: &mut GameState, cn: usize, cost: i32) -> i32 {
-    let a_end = gs.characters[cn].a_end;
+pub fn spellcost_endurance(
+    characters: &mut [core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+    cost: i32,
+) -> i32 {
+    let a_end = characters[cn].a_end;
     if cost * 1000 > a_end {
         player_logging::log_event(
             cn,
@@ -102,10 +118,16 @@ pub fn spellcost_endurance(gs: &mut GameState, cn: usize, cost: i32) -> i32 {
             player_logging::PlayerLogOutcome::Rejected,
             "insufficient_endurance",
         );
-        gs.do_character_log(cn, FontColor::Red, "You're too exhausted!\n");
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            FontColor::Red,
+            "You're too exhausted!\n",
+        );
         return -1;
     }
-    gs.characters[cn].a_end = a_end - cost * 1000;
+    characters[cn].a_end = a_end - cost * 1000;
     0
 }
 
@@ -113,7 +135,8 @@ pub fn spellcost_endurance(gs: &mut GameState, cn: usize, cost: i32) -> i32 {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used for caster state and failure messages.
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
 /// * `cn` - Caster character index.
 /// * `skill` - Caster skill value used for the check.
 /// * `d20` - Base d20 threshold before luck adjustment.
@@ -126,9 +149,22 @@ pub fn spellcost_endurance(gs: &mut GameState, cn: usize, cost: i32) -> i32 {
 /// # Panics
 ///
 /// * Panics if `cn` is not a valid character index.
-pub fn chance_base(gs: &mut GameState, cn: usize, skill: i32, d20: i32, power: i32) -> i32 {
-    if !focus_roll_passes(gs, cn, skill, d20, power) {
-        gs.do_character_log(cn, core::types::FontColor::Red, "You lost your focus!\n");
+pub fn chance_base(
+    characters: &[core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+    skill: i32,
+    d20: i32,
+    power: i32,
+) -> i32 {
+    if !focus_roll_passes(characters, cn, skill, d20, power) {
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            core::types::FontColor::Red,
+            "You lost your focus!\n",
+        );
         return -1;
     }
     0
@@ -141,7 +177,7 @@ pub fn chance_base(gs: &mut GameState, cn: usize, skill: i32, d20: i32, power: i
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used for caster flags and luck.
+/// * `characters` - Character table.
 /// * `cn` - Caster character index.
 /// * `skill` - Caster skill value used for the check.
 /// * `d20` - Base d20 threshold before luck adjustment.
@@ -155,7 +191,7 @@ pub fn chance_base(gs: &mut GameState, cn: usize, skill: i32, d20: i32, power: i
 ///
 /// * Panics if `cn` is not a valid character index.
 pub(crate) fn focus_roll_passes(
-    gs: &GameState,
+    characters: &[core::types::Character],
     cn: usize,
     skill: i32,
     d20: i32,
@@ -163,7 +199,7 @@ pub(crate) fn focus_roll_passes(
 ) -> bool {
     // Ported from C++ chance_base(int cn, int skill, int d20, int power)
     let mut chance = d20 * skill / std::cmp::max(1, power);
-    let (flags, luck) = (gs.characters[cn].flags, gs.characters[cn].luck);
+    let (flags, luck) = (characters[cn].flags, characters[cn].luck);
     if (flags & CharacterFlags::Player.bits()) != 0 && luck < 0 {
         chance += luck / 500 - 1;
     }
@@ -178,14 +214,13 @@ pub(crate) fn focus_roll_passes(
 ///
 /// # Arguments
 ///
-/// * `_gs` - Game state reserved for compatibility with the legacy signature.
 /// * `power` - Incoming spell power.
 /// * `immun` - Target immunity skill value.
 ///
 /// # Returns
 ///
 /// * Effective spell power after immunity mitigation, with a minimum of `1`.
-pub fn spell_immunity(_gs: &GameState, power: i32, immun: i32) -> i32 {
+pub fn spell_immunity(power: i32, immun: i32) -> i32 {
     // Ported from C++ spell_immunity(int power, int immun)
     let immun = immun / 2;
     if power <= immun { 1 } else { power - immun }
@@ -230,15 +265,19 @@ pub(crate) fn skill_knee_300(power: i32, at_0: i32, at_300: i32) -> i32 {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used to read the caster's cached talent bonuses.
+/// * `talent_runtime` - Per-character talent runtime bonuses.
 /// * `caster_cn` - Caster character index.
 /// * `raw_resist` - Target's raw `SK_RESIST` value before penetration.
 ///
 /// # Returns
 ///
 /// * `raw_resist` scaled down by `100 / (100 + penetration_percent)`.
-pub fn effective_resist(gs: &GameState, caster_cn: usize, raw_resist: i32) -> i32 {
-    let pct = gs.talent_runtime[caster_cn].spell_penetration_percent;
+pub fn effective_resist(
+    talent_runtime: &[crate::game_state::TalentRuntimeBonuses],
+    caster_cn: usize,
+    raw_resist: i32,
+) -> i32 {
+    let pct = talent_runtime[caster_cn].spell_penetration_percent;
     if pct == 0 {
         return raw_resist;
     }
@@ -249,14 +288,14 @@ pub fn effective_resist(gs: &GameState, caster_cn: usize, raw_resist: i32) -> i3
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state containing global moon-phase flags.
+/// * `globals` - Global server state.
 /// * `power` - Base spell power.
 /// * `kindred` - Caster kindred bitfield.
 ///
 /// # Returns
 ///
 /// * Modified spell power after kindred and moon-phase adjustments.
-pub fn spell_race_mod(gs: &GameState, power: i32, kindred: i32) -> i32 {
+pub fn spell_race_mod(globals: &core::types::Global, power: i32, kindred: i32) -> i32 {
     // Ported from C++ spell_race_mod(int power, int kindred)
 
     let mut modf;
@@ -278,10 +317,10 @@ pub fn spell_race_mod(gs: &GameState, power: i32, kindred: i32) -> i32 {
         modf = 1.00;
     }
 
-    if gs.globals.newmoon != 0 {
+    if globals.newmoon != 0 {
         modf -= 0.15;
     }
-    if gs.globals.fullmoon != 0 {
+    if globals.fullmoon != 0 {
         modf += 0.15;
     }
 
@@ -295,7 +334,9 @@ pub fn spell_race_mod(gs: &GameState, power: i32, kindred: i32) -> i32 {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state containing characters, items, and map flags.
+/// * `map` - World map tiles.
+/// * `items` - Item table.
+/// * `characters` - Character table.
 /// * `cn` - Target character index receiving the spell.
 /// * `in_` - Spell item index to attach.
 ///
@@ -306,45 +347,51 @@ pub fn spell_race_mod(gs: &GameState, power: i32, kindred: i32) -> i32 {
 /// # Panics
 ///
 /// * Panics if `cn`, `in_`, an active spell item index, or the character's map position is invalid.
-pub fn add_spell(gs: &mut GameState, cn: usize, in_: usize) -> i32 {
+pub fn add_spell(
+    map: &[core::types::Map],
+    items: &mut [core::types::Item],
+    characters: &mut [core::types::Character],
+    cn: usize,
+    in_: usize,
+) -> i32 {
     // Ported from C++ add_spell(int cn, int in)
     let mut n = 0;
     let in2: usize;
     let mut weak = 999;
     let mut weakest = 99;
     let mut rejected = false;
-    let m = gs.characters[cn].x as usize
-        + gs.characters[cn].y as usize * core::constants::SERVER_MAPX as usize;
-    let nomagic = gs.map[m].flags & CharacterFlags::NoMagic.bits() != 0;
+    let m = characters[cn].x as usize
+        + characters[cn].y as usize * core::constants::SERVER_MAPX as usize;
+    let nomagic = map[m].flags & CharacterFlags::NoMagic.bits() != 0;
     if nomagic {
         return 0;
     }
     // Seeing Red grants immunity to new stun/slow/curse/disarm style debuffs
     // while active. Cooldown / passive temps fall outside this list, so the
     // recipient's own Seeing Red marker is never rejected here.
-    if is_seeing_red_blocked_temp(gs.items[in_].temp) && has_active_seeing_red(gs, cn) {
-        gs.items[in_].used = core::constants::USE_EMPTY;
+    if is_seeing_red_blocked_temp(items[in_].temp) && has_active_seeing_red(items, characters, cn) {
+        items[in_].used = core::constants::USE_EMPTY;
         return 0;
     }
     // Overwrite spells if same spell is cast twice and the new spell is more powerful
     let mut found = false;
 
     for i in 0..20 {
-        if gs.characters[cn].spell[i] != 0 {
-            let it_in2 = gs.characters[cn].spell[i] as usize;
-            let temp_in2 = gs.items[it_in2].temp;
-            let temp_in = gs.items[in_].temp;
+        if characters[cn].spell[i] != 0 {
+            let it_in2 = characters[cn].spell[i] as usize;
+            let temp_in2 = items[it_in2].temp;
+            let temp_in = items[in_].temp;
             if temp_in2 == temp_in {
-                let power_in = gs.items[in_].power;
-                let power_in2 = gs.items[it_in2].power;
-                let active_in2 = gs.items[it_in2].active;
+                let power_in = items[in_].power;
+                let power_in2 = items[it_in2].power;
+                let active_in2 = items[it_in2].active;
                 if power_in < power_in2 && active_in2 > core::constants::TICKS as u32 * 60 {
-                    gs.items[in_].used = core::constants::USE_EMPTY;
+                    items[in_].used = core::constants::USE_EMPTY;
                     rejected = true;
                     found = true;
                     break;
                 }
-                gs.items[it_in2].used = core::constants::USE_EMPTY;
+                items[it_in2].used = core::constants::USE_EMPTY;
                 n = i;
                 found = true;
                 break;
@@ -360,34 +407,34 @@ pub fn add_spell(gs: &mut GameState, cn: usize, in_: usize) -> i32 {
         // Find empty slot or weakest spell
         let mut empty_found = false;
         for i in 0..20 {
-            if gs.characters[cn].spell[i] == 0 {
+            if characters[cn].spell[i] == 0 {
                 n = i;
                 empty_found = true;
                 break;
             }
-            let it_in2 = gs.characters[cn].spell[i] as usize;
-            let power_in2 = gs.items[it_in2].power;
+            let it_in2 = characters[cn].spell[i] as usize;
+            let power_in2 = items[it_in2].power;
             if power_in2 < weak {
                 weak = power_in2;
                 weakest = i;
             }
         }
         if !empty_found {
-            let power_in = gs.items[in_].power;
+            let power_in = items[in_].power;
             if weak < 999 && weak < power_in {
                 n = weakest;
-                in2 = gs.characters[cn].spell[n] as usize;
-                gs.items[in2].used = core::constants::USE_EMPTY;
+                in2 = characters[cn].spell[n] as usize;
+                items[in2].used = core::constants::USE_EMPTY;
             } else {
-                gs.items[in_].used = core::constants::USE_EMPTY;
+                items[in_].used = core::constants::USE_EMPTY;
                 return 0;
             }
         }
     }
     // Assign spell
-    gs.characters[cn].spell[n] = in_ as u32;
-    gs.items[in_].carried = cn as u16;
-    gs.do_update_char(cn);
+    characters[cn].spell[n] = in_ as u32;
+    items[in_].carried = cn as u16;
+    do_update_char(characters, cn);
     1
 }
 
@@ -395,7 +442,9 @@ pub fn add_spell(gs: &mut GameState, cn: usize, in_: usize) -> i32 {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state containing character spell slots and items.
+/// * `items` - Item table.
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
 /// * `cn` - Character index to inspect.
 ///
 /// # Returns
@@ -405,13 +454,20 @@ pub fn add_spell(gs: &mut GameState, cn: usize, in_: usize) -> i32 {
 /// # Panics
 ///
 /// * Panics if `cn` or an active spell item index is invalid.
-pub fn is_exhausted(gs: &mut GameState, cn: usize) -> bool {
+pub fn is_exhausted(
+    items: &[core::types::Item],
+    characters: &[core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+) -> bool {
     for n in 0..20 {
-        let in_ = gs.characters[cn].spell[n] as usize;
+        let in_ = characters[cn].spell[n] as usize;
         if in_ != 0 {
-            let temp = gs.items[in_].temp;
+            let temp = items[in_].temp;
             if temp == SK_BLAST as u16 {
-                gs.do_character_log(
+                do_character_log(
+                    characters,
+                    outbox,
                     cn,
                     core::types::FontColor::Red,
                     "You are still exhausted from your last spell!\n",
@@ -427,22 +483,32 @@ pub fn is_exhausted(gs: &mut GameState, cn: usize) -> bool {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used to create and attach the exhaustion item.
+/// * `map` - World map tiles.
+/// * `items` - Item table.
+/// * `item_templates` - Item template table.
+/// * `characters` - Character table.
 /// * `cn` - Character index receiving exhaustion.
 /// * `exhaust_length` - Exhaustion duration in ticks.
 ///
 /// # Panics
 ///
 /// * Panics if `cn` is invalid or the created item index becomes invalid.
-pub fn add_exhaust(gs: &mut GameState, cn: usize, exhaust_length: i32) {
+pub fn add_exhaust(
+    map: &[core::types::Map],
+    items: &mut [core::types::Item],
+    item_templates: &[core::types::Item],
+    characters: &mut [core::types::Character],
+    cn: usize,
+    exhaust_length: i32,
+) {
     // Ported from C++ add_exhaust(int cn, int len)
-    let in_ = God::create_item(gs, 1);
+    let in_ = God::create_item(items, item_templates, characters, 1);
     if in_.is_none() {
         log::error!("god_create_item failed in add_exhaust");
         return;
     }
     {
-        let item = &mut gs.items[in_.unwrap()];
+        let item = &mut items[in_.unwrap()];
         let mut name_bytes = [0u8; 40];
         let name = b"Spell Exhaustion";
         let len = name.len().min(40);
@@ -455,32 +521,46 @@ pub fn add_exhaust(gs: &mut GameState, cn: usize, exhaust_length: i32) {
         item.temp = SK_BLAST as u16;
         item.power = 255;
     }
-    add_spell(gs, cn, in_.unwrap());
+    add_spell(map, items, characters, cn, in_.unwrap());
 }
 
 /// Converts an item template effect into an active spell on a character.
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used to copy item bonuses and attach the spell.
+/// * `map` - World map tiles.
+/// * `items` - Item table.
+/// * `item_templates` - Item template table.
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
 /// * `cn` - Character index receiving the copied spell effect.
 /// * `in2` - Source item index providing spell metadata and bonuses.
 ///
 /// # Panics
 ///
 /// * Panics if `cn`, `in2`, or the created spell item index is invalid.
-pub fn spell_from_item(gs: &mut GameState, cn: usize, in2: usize) {
+pub fn spell_from_item(
+    map: &[core::types::Map],
+    items: &mut [core::types::Item],
+    item_templates: &[core::types::Item],
+    characters: &mut [core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+    in2: usize,
+) {
     // Ported from C++ spell_from_item(int cn, int in2)
-    let flags = gs.characters[cn].flags;
+    let flags = characters[cn].flags;
     if (flags & CharacterFlags::NoMagic.bits()) != 0 {
-        gs.do_character_log(
+        do_character_log(
+            characters,
+            outbox,
             cn,
             core::types::FontColor::Red,
             "The magic didn't work! Must be external influences.\n",
         );
         return;
     }
-    let in_ = God::create_item(gs, 1);
+    let in_ = God::create_item(items, item_templates, characters, 1);
     if in_.is_none() {
         log::error!("god_create_item failed in skill_from_item");
         return;
@@ -488,51 +568,59 @@ pub fn spell_from_item(gs: &mut GameState, cn: usize, in2: usize) {
 
     let in_ = in_.unwrap();
     {
-        gs.items[in_].name = gs.items[in2].name;
-        gs.items[in_].flags |= ItemFlags::IF_SPELL.bits();
-        gs.items[in_].armor[1] = gs.items[in2].armor[1];
-        gs.items[in_].weapon[1] = gs.items[in2].weapon[1];
-        gs.items[in_].hp[1] = gs.items[in2].hp[1];
-        gs.items[in_].end[1] = gs.items[in2].end[1];
-        gs.items[in_].mana[1] = gs.items[in2].mana[1];
-        gs.items[in_].sprite_override = gs.items[in2].sprite_override;
+        items[in_].name = items[in2].name;
+        items[in_].flags |= ItemFlags::IF_SPELL.bits();
+        items[in_].armor[1] = items[in2].armor[1];
+        items[in_].weapon[1] = items[in2].weapon[1];
+        items[in_].hp[1] = items[in2].hp[1];
+        items[in_].end[1] = items[in2].end[1];
+        items[in_].mana[1] = items[in2].mana[1];
+        items[in_].sprite_override = items[in2].sprite_override;
         for n in 0..5 {
-            gs.items[in_].attrib[n][1] = gs.items[in2].attrib[n][1];
+            items[in_].attrib[n][1] = items[in2].attrib[n][1];
         }
         for n in 0..core::skills::MAX_SKILLS {
-            gs.items[in_].skill[n][1] = gs.items[in2].skill[n][1];
+            items[in_].skill[n][1] = items[in2].skill[n][1];
         }
-        let data0 = gs.items[in2].data[0];
+        let data0 = items[in2].data[0];
         if data0 != 0 {
-            gs.items[in_].sprite[1] = data0 as i16;
+            items[in_].sprite[1] = data0 as i16;
         } else {
-            gs.items[in_].sprite[1] = 93;
+            items[in_].sprite[1] = 93;
         }
         // Source items (eyes, potions, god weapons) aren't IF_SPELL, so the
         // timer migration never touched them: their durations are 18 TPS ticks.
-        let duration = core::constants::scale_legacy_ticks_u32(gs.items[in2].duration);
-        gs.items[in_].duration = duration;
-        gs.items[in_].active = duration;
-        let data1 = gs.items[in2].data[1];
+        let duration = core::constants::scale_legacy_ticks_u32(items[in2].duration);
+        items[in_].duration = duration;
+        items[in_].active = duration;
+        let data1 = items[in2].data[1];
         if data1 != 0 {
-            gs.items[in_].temp = data1 as u16;
+            items[in_].temp = data1 as u16;
         } else {
-            gs.items[in_].temp = 101;
+            items[in_].temp = 101;
         }
-        gs.items[in_].power = gs.items[in2].power;
+        items[in_].power = items[in2].power;
     }
-    if add_spell(gs, cn, in_) == 0 {
-        let name = gs.items[in_].get_name().to_owned();
-        gs.do_character_log(
+    if add_spell(map, items, characters, cn, in_) == 0 {
+        let name = items[in_].get_name().to_owned();
+        do_character_log(
+            characters,
+            outbox,
             cn,
             core::types::FontColor::Green,
             &format!("Magical interference neutralised the {}'s effect.\n", name,),
         );
         return;
     }
-    gs.do_character_log(cn, core::types::FontColor::Green, "You feel changed.\n");
-    let sound = gs.characters[cn].sound;
-    GameState::char_play_sound(gs, cn, i32::from(sound) + 1, -150, 0);
+    do_character_log(
+        characters,
+        outbox,
+        cn,
+        core::types::FontColor::Green,
+        "You feel changed.\n",
+    );
+    let sound = characters[cn].sound;
+    char_play_sound(outbox, cn, i32::from(sound) + 1, -150, 0);
 }
 
 /// Final skill value with the attribute bonuses of active spell items removed.
@@ -542,21 +630,27 @@ pub fn spell_from_item(gs: &mut GameState, cn: usize, in2: usize) {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state.
+/// * `items` - Item table.
+/// * `characters` - Character table.
 /// * `cn` - Character whose skill is read.
 /// * `skill` - Skill index.
 ///
 /// # Returns
 ///
 /// * Skill power as if no spell item were granting attribute bonuses.
-pub(super) fn unbuffed_skill_power(gs: &GameState, cn: usize, skill: usize) -> i32 {
-    let ch = &gs.characters[cn];
+pub(super) fn unbuffed_skill_power(
+    items: &[core::types::Item],
+    characters: &[core::types::Character],
+    cn: usize,
+    skill: usize,
+) -> i32 {
+    let ch = &characters[cn];
     let (mut buffed, mut base) = (0, 0);
     for a in core::skills::get_skill_attribs(skill) {
         let spell_bonus: i32 = ch.spell[..20]
             .iter()
             .filter(|&&s| s != 0)
-            .map(|&s| i32::from(gs.items[s as usize].attrib[a][1]))
+            .map(|&s| i32::from(items[s as usize].attrib[a][1]))
             .sum();
         buffed += i32::from(ch.attrib[a][5]);
         base += i32::from(ch.attrib[a][5]) - spell_bonus;
@@ -601,7 +695,7 @@ pub fn remove_spells(gs: &mut GameState, cn: usize) {
         gs.items[in_idx].used = core::constants::USE_EMPTY;
         gs.characters[cn].spell[n] = 0;
     }
-    gs.do_update_char(cn);
+    do_update_char(&mut gs.characters, cn);
 }
 
 /// Returns whether one character is facing another adjacent character.
@@ -660,20 +754,27 @@ pub fn is_back(cn: &Character, co: &Character) -> bool {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used for character logging.
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
 /// * `cn` - Character index receiving the failure message.
 ///
 /// # Panics
 ///
 /// * Panics if `cn` is not a valid character index.
-pub fn nomagic(gs: &mut GameState, cn: usize) {
+pub fn nomagic(
+    characters: &[core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+) {
     player_logging::log_event(
         cn,
         player_logging::PlayerLogCategory::Spell,
         player_logging::PlayerLogOutcome::Rejected,
         "magic_disabled",
     );
-    gs.do_character_log(
+    do_character_log(
+        characters,
+        outbox,
         cn,
         FontColor::Green,
         "Your magic fails. You seem to be unable to cast spells.\n",
@@ -685,7 +786,9 @@ pub fn nomagic(gs: &mut GameState, cn: usize) {
 ///
 /// # Arguments
 ///
-/// * `gs` - Mutable reference to the game state.
+/// * `items` - Item table.
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
 /// * `cn` - Character index to inspect.
 /// * `skill_temp` - The `temp` value of the cooldown spell-item to look for
 ///   (typically the originating skill constant such as `SK_DELIVER_DEATH`).
@@ -693,11 +796,23 @@ pub fn nomagic(gs: &mut GameState, cn: usize) {
 /// # Returns
 ///
 /// * `true` if a matching cooldown spell-item is still present.
-pub(super) fn skill_on_cooldown(gs: &mut GameState, cn: usize, skill_temp: u16) -> bool {
+pub(super) fn skill_on_cooldown(
+    items: &[core::types::Item],
+    characters: &[core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+    skill_temp: u16,
+) -> bool {
     for n in 0..20 {
-        let in_ = gs.characters[cn].spell[n] as usize;
-        if in_ != 0 && gs.items[in_].temp == skill_temp {
-            gs.do_character_log(cn, FontColor::Red, "That ability is still recharging.\n");
+        let in_ = characters[cn].spell[n] as usize;
+        if in_ != 0 && items[in_].temp == skill_temp {
+            do_character_log(
+                characters,
+                outbox,
+                cn,
+                FontColor::Red,
+                "That ability is still recharging.\n",
+            );
             return true;
         }
     }
@@ -713,19 +828,25 @@ pub(super) fn skill_on_cooldown(gs: &mut GameState, cn: usize, skill_temp: u16) 
 ///
 /// # Arguments
 ///
-/// * `gs` - Mutable reference to the game state.
+/// * `map` - World map tiles.
+/// * `items` - Item table.
+/// * `item_templates` - Item template table.
+/// * `characters` - Character table.
 /// * `cn` - Character index to receive the cooldown marker.
 /// * `len` - Cooldown duration in ticks.
 /// * `skill_temp` - Originating skill constant stored in `item.temp`.
 /// * `name` - Display name used when the cooldown is reported (must fit 40 bytes).
 pub(super) fn add_skill_cooldown(
-    gs: &mut GameState,
+    map: &[core::types::Map],
+    items: &mut [core::types::Item],
+    item_templates: &[core::types::Item],
+    characters: &mut [core::types::Character],
     cn: usize,
     len: i32,
     skill_temp: u16,
     name: &[u8],
 ) {
-    let in_ = match God::create_item(gs, 1) {
+    let in_ = match God::create_item(items, item_templates, characters, 1) {
         Some(i) => i,
         None => {
             log::error!("god_create_item failed in add_skill_cooldown");
@@ -733,7 +854,7 @@ pub(super) fn add_skill_cooldown(
         }
     };
 
-    let item = &mut gs.items[in_];
+    let item = &mut items[in_];
     let mut name_bytes = [0u8; 40];
     let nlen = name.len().min(40);
     name_bytes[..nlen].copy_from_slice(&name[..nlen]);
@@ -745,7 +866,7 @@ pub(super) fn add_skill_cooldown(
     item.temp = skill_temp;
     item.power = 255;
 
-    add_spell(gs, cn, in_);
+    add_spell(map, items, characters, cn, in_);
 }
 
 /// Returns whether `cn` currently has an active spell-item whose `temp`
@@ -757,17 +878,23 @@ pub(super) fn add_skill_cooldown(
 ///
 /// # Arguments
 ///
-/// * `gs` - Game state holding spell slots and item table.
+/// * `items` - Item table.
+/// * `characters` - Character table.
 /// * `cn` - Character index to inspect.
 /// * `skill_temp` - The `temp` value to look for in `character.spell[]`.
 ///
 /// # Returns
 ///
 /// * `true` when an entry with a matching temp is present.
-pub(crate) fn has_active_spell_temp(gs: &GameState, cn: usize, skill_temp: u16) -> bool {
+pub(crate) fn has_active_spell_temp(
+    items: &[core::types::Item],
+    characters: &[core::types::Character],
+    cn: usize,
+    skill_temp: u16,
+) -> bool {
     for n in 0..20 {
-        let in_ = gs.characters[cn].spell[n] as usize;
-        if in_ != 0 && gs.items[in_].temp == skill_temp {
+        let in_ = characters[cn].spell[n] as usize;
+        if in_ != 0 && items[in_].temp == skill_temp {
             return true;
         }
     }
@@ -782,25 +909,31 @@ pub(crate) fn has_active_spell_temp(gs: &GameState, cn: usize, skill_temp: u16) 
 ///
 /// # Arguments
 ///
-/// * `gs` - Game state.
+/// * `items` - Item table.
+/// * `characters` - Character table.
 /// * `cn` - Caster character index.
 /// * `skill_temp` - The `item.temp` marker to remove.
 ///
 /// # Returns
 ///
 /// * `true` if at least one matching spell slot was removed.
-pub(crate) fn remove_active_spell_temp(gs: &mut GameState, cn: usize, skill_temp: u16) -> bool {
+pub(crate) fn remove_active_spell_temp(
+    items: &mut [core::types::Item],
+    characters: &mut [core::types::Character],
+    cn: usize,
+    skill_temp: u16,
+) -> bool {
     let mut removed = false;
     for n in 0..20 {
-        let in_ = gs.characters[cn].spell[n] as usize;
-        if in_ != 0 && gs.items[in_].temp == skill_temp {
-            gs.items[in_].used = core::constants::USE_EMPTY;
-            gs.characters[cn].spell[n] = 0;
+        let in_ = characters[cn].spell[n] as usize;
+        if in_ != 0 && items[in_].temp == skill_temp {
+            items[in_].used = core::constants::USE_EMPTY;
+            characters[cn].spell[n] = 0;
             removed = true;
         }
     }
     if removed {
-        gs.do_update_char(cn);
+        do_update_char(characters, cn);
     }
     removed
 }
@@ -838,10 +971,25 @@ mod tests {
     fn has_active_spell_temp_detects_present_marker() {
         with_test_gs(|gs| {
             let (cn, _nr) = add_test_player(gs);
-            assert!(!has_active_spell_temp(gs, cn, SK_REVENANT_CONDUIT2 as u16));
+            assert!(!has_active_spell_temp(
+                &gs.items,
+                &gs.characters,
+                cn,
+                SK_REVENANT_CONDUIT2 as u16
+            ));
             attach_marker(gs, cn, 0, 10, SK_REVENANT_CONDUIT2 as u16);
-            assert!(has_active_spell_temp(gs, cn, SK_REVENANT_CONDUIT2 as u16));
-            assert!(!has_active_spell_temp(gs, cn, SK_SPECTRAL_PACT2 as u16));
+            assert!(has_active_spell_temp(
+                &gs.items,
+                &gs.characters,
+                cn,
+                SK_REVENANT_CONDUIT2 as u16
+            ));
+            assert!(!has_active_spell_temp(
+                &gs.items,
+                &gs.characters,
+                cn,
+                SK_SPECTRAL_PACT2 as u16
+            ));
         });
     }
 
@@ -849,10 +997,10 @@ mod tests {
     fn effective_resist_scales_down_with_penetration_percent() {
         with_test_gs(|gs| {
             let (cn, _nr) = add_test_player(gs);
-            assert_eq!(effective_resist(gs, cn, 100), 100);
+            assert_eq!(effective_resist(&gs.talent_runtime, cn, 100), 100);
 
             gs.talent_runtime[cn].spell_penetration_percent = 25;
-            assert_eq!(effective_resist(gs, cn, 100), 80);
+            assert_eq!(effective_resist(&gs.talent_runtime, cn, 100), 80);
         });
     }
 
@@ -862,10 +1010,10 @@ mod tests {
             let (cn, _nr) = add_test_player(gs);
             gs.characters[cn].a_mana = 30_000;
 
-            assert_eq!(spellcost(gs, cn, 25), 0);
+            assert_eq!(spellcost(&mut gs.characters, &mut gs.outbox, cn, 25), 0);
             assert_eq!(gs.characters[cn].a_mana, 5_000);
 
-            assert_eq!(spellcost(gs, cn, 25), -1);
+            assert_eq!(spellcost(&mut gs.characters, &mut gs.outbox, cn, 25), -1);
             assert_eq!(gs.characters[cn].a_mana, 5_000);
         });
     }
@@ -878,11 +1026,11 @@ mod tests {
             gs.characters[cn].skill[SK_CONCEN][0] = 1;
             gs.characters[cn].skill[SK_CONCEN][5] = 150;
 
-            assert_eq!(spellcost(gs, cn, 30), 0);
+            assert_eq!(spellcost(&mut gs.characters, &mut gs.outbox, cn, 30), 0);
             assert_eq!(gs.characters[cn].a_mana, 85_000);
 
             gs.characters[cn].skill[SK_CONCEN][5] = 1000;
-            assert_eq!(spellcost(gs, cn, 30), 0);
+            assert_eq!(spellcost(&mut gs.characters, &mut gs.outbox, cn, 30), 0);
             assert_eq!(gs.characters[cn].a_mana, 84_000);
         });
     }
@@ -893,21 +1041,25 @@ mod tests {
             let (cn, _nr) = add_test_player(gs);
             gs.characters[cn].a_end = 12_000;
 
-            assert_eq!(spellcost_endurance(gs, cn, 10), 0);
+            assert_eq!(
+                spellcost_endurance(&mut gs.characters, &mut gs.outbox, cn, 10),
+                0
+            );
             assert_eq!(gs.characters[cn].a_end, 2_000);
 
-            assert_eq!(spellcost_endurance(gs, cn, 10), -1);
+            assert_eq!(
+                spellcost_endurance(&mut gs.characters, &mut gs.outbox, cn, 10),
+                -1
+            );
             assert_eq!(gs.characters[cn].a_end, 2_000);
         });
     }
 
     #[test]
     fn spell_immunity_subtracts_half_immunity_with_floor_of_one() {
-        with_test_gs(|gs| {
-            assert_eq!(spell_immunity(gs, 50, 40), 30);
-            assert_eq!(spell_immunity(gs, 20, 40), 1);
-            assert_eq!(spell_immunity(gs, 10, 0), 10);
-        });
+        assert_eq!(spell_immunity(50, 40), 30);
+        assert_eq!(spell_immunity(20, 40), 1);
+        assert_eq!(spell_immunity(10, 0), 10);
     }
 
     #[test]
@@ -915,18 +1067,18 @@ mod tests {
         with_test_gs(|gs| {
             gs.globals.newmoon = 0;
             gs.globals.fullmoon = 0;
-            assert_eq!(spell_race_mod(gs, 100, 0), 100);
-            assert_eq!(spell_race_mod(gs, 100, KIN_TEMPLAR as i32), 90);
-            assert_eq!(spell_race_mod(gs, 100, KIN_MERCENARY as i32), 105);
-            assert_eq!(spell_race_mod(gs, 100, KIN_SORCERER as i32), 110);
+            assert_eq!(spell_race_mod(&gs.globals, 100, 0), 100);
+            assert_eq!(spell_race_mod(&gs.globals, 100, KIN_TEMPLAR as i32), 90);
+            assert_eq!(spell_race_mod(&gs.globals, 100, KIN_MERCENARY as i32), 105);
+            assert_eq!(spell_race_mod(&gs.globals, 100, KIN_SORCERER as i32), 110);
 
             gs.globals.newmoon = 1;
-            assert_eq!(spell_race_mod(gs, 100, 0), 85);
+            assert_eq!(spell_race_mod(&gs.globals, 100, 0), 85);
 
             gs.globals.newmoon = 0;
             gs.globals.fullmoon = 1;
             // 1.15 is not exactly representable, so the truncated result may land on 114.
-            assert!((114..=115).contains(&spell_race_mod(gs, 100, 0)));
+            assert!((114..=115).contains(&spell_race_mod(&gs.globals, 100, 0)));
         });
     }
 
@@ -935,7 +1087,10 @@ mod tests {
         with_test_gs(|gs| {
             let (cn, _nr) = add_test_player(gs);
             for _ in 0..50 {
-                assert_eq!(chance_base(gs, cn, 10, 20, 16), -1);
+                assert_eq!(
+                    chance_base(&gs.characters, &mut gs.outbox, cn, 10, 20, 16),
+                    -1
+                );
             }
         });
     }
@@ -945,7 +1100,7 @@ mod tests {
         with_test_gs(|gs| {
             let (cn, _nr) = add_test_player(gs);
             let successes = (0..100)
-                .filter(|_| chance_base(gs, cn, 100, 12, 10) == 0)
+                .filter(|_| chance_base(&gs.characters, &mut gs.outbox, cn, 100, 12, 10) == 0)
                 .count();
             assert!(successes > 50, "only {successes} of 100 rolls succeeded");
         });
@@ -958,7 +1113,10 @@ mod tests {
             attach_marker(gs, cn, 3, 500, 77);
             spell_item(gs, 501, 77, 10);
 
-            assert_eq!(add_spell(gs, cn, 501), 1);
+            assert_eq!(
+                add_spell(&gs.map, &mut gs.items, &mut gs.characters, cn, 501),
+                1
+            );
 
             assert_eq!(gs.characters[cn].spell[3], 501);
             assert_eq!(gs.items[500].used, USE_EMPTY);
@@ -974,14 +1132,20 @@ mod tests {
             gs.items[500].active = TICKS as u32 * 60 + 1;
             spell_item(gs, 501, 77, 10);
 
-            assert_eq!(add_spell(gs, cn, 501), 0);
+            assert_eq!(
+                add_spell(&gs.map, &mut gs.items, &mut gs.characters, cn, 501),
+                0
+            );
 
             assert_eq!(gs.characters[cn].spell[0], 500);
             assert_eq!(gs.items[500].used, USE_ACTIVE);
             assert_eq!(gs.items[501].used, USE_EMPTY);
 
             spell_item(gs, 502, 77, 50);
-            assert_eq!(add_spell(gs, cn, 502), 1);
+            assert_eq!(
+                add_spell(&gs.map, &mut gs.items, &mut gs.characters, cn, 502),
+                1
+            );
             assert_eq!(gs.characters[cn].spell[0], 502);
         });
     }
@@ -997,12 +1161,18 @@ mod tests {
             gs.items[505].power = 5;
 
             spell_item(gs, 600, 2000, 20);
-            assert_eq!(add_spell(gs, cn, 600), 1);
+            assert_eq!(
+                add_spell(&gs.map, &mut gs.items, &mut gs.characters, cn, 600),
+                1
+            );
             assert_eq!(gs.characters[cn].spell[5], 600);
             assert_eq!(gs.items[505].used, USE_EMPTY);
 
             spell_item(gs, 601, 2001, 1);
-            assert_eq!(add_spell(gs, cn, 601), 0);
+            assert_eq!(
+                add_spell(&gs.map, &mut gs.items, &mut gs.characters, cn, 601),
+                0
+            );
             assert_eq!(gs.items[601].used, USE_EMPTY);
             assert!(gs.characters[cn].spell.iter().all(|&s| s != 601));
         });
@@ -1016,7 +1186,10 @@ mod tests {
             gs.map[m].flags |= CharacterFlags::NoMagic.bits();
             spell_item(gs, 500, 77, 10);
 
-            assert_eq!(add_spell(gs, cn, 500), 0);
+            assert_eq!(
+                add_spell(&gs.map, &mut gs.items, &mut gs.characters, cn, 500),
+                0
+            );
             assert!(active_spell_item(gs, cn, 77).is_none());
         });
     }
@@ -1028,12 +1201,18 @@ mod tests {
             attach_marker(gs, cn, 0, 500, SK_SEEING_RED2 as u16);
             spell_item(gs, 501, SK_STUN as u16, 10);
 
-            assert_eq!(add_spell(gs, cn, 501), 0);
+            assert_eq!(
+                add_spell(&gs.map, &mut gs.items, &mut gs.characters, cn, 501),
+                0
+            );
             assert_eq!(gs.items[501].used, USE_EMPTY);
             assert!(active_spell_item(gs, cn, SK_STUN).is_none());
 
             spell_item(gs, 502, SK_BLESS as u16, 10);
-            assert_eq!(add_spell(gs, cn, 502), 1);
+            assert_eq!(
+                add_spell(&gs.map, &mut gs.items, &mut gs.characters, cn, 502),
+                1
+            );
         });
     }
 
@@ -1042,11 +1221,18 @@ mod tests {
         with_test_gs(|gs| {
             let (cn, _nr) = add_test_player(gs);
             gs.item_templates[1].used = USE_ACTIVE;
-            assert!(!is_exhausted(gs, cn));
+            assert!(!is_exhausted(&gs.items, &gs.characters, &mut gs.outbox, cn));
 
-            add_exhaust(gs, cn, 10);
+            add_exhaust(
+                &gs.map,
+                &mut gs.items,
+                &gs.item_templates,
+                &mut gs.characters,
+                cn,
+                10,
+            );
 
-            assert!(is_exhausted(gs, cn));
+            assert!(is_exhausted(&gs.items, &gs.characters, &mut gs.outbox, cn));
             let in_ = active_spell_item(gs, cn, SK_BLAST).expect("exhaustion marker");
             assert_eq!(gs.items[in_].active, 10);
             assert_eq!(gs.items[in_].power, 255);
@@ -1063,7 +1249,15 @@ mod tests {
             gs.items[500].attrib[2][1] = 3;
             gs.items[500].duration = 77;
 
-            spell_from_item(gs, cn, 500);
+            spell_from_item(
+                &gs.map,
+                &mut gs.items,
+                &gs.item_templates,
+                &mut gs.characters,
+                &mut gs.outbox,
+                cn,
+                500,
+            );
 
             let in_ = active_spell_item(gs, cn, 101).expect("default temp 101");
             assert_eq!(gs.items[in_].sprite[1], 93);
@@ -1083,7 +1277,15 @@ mod tests {
             gs.items[500].data[0] = 321;
             gs.items[500].data[1] = 222;
 
-            spell_from_item(gs, cn, 500);
+            spell_from_item(
+                &gs.map,
+                &mut gs.items,
+                &gs.item_templates,
+                &mut gs.characters,
+                &mut gs.outbox,
+                cn,
+                500,
+            );
 
             let in_ = active_spell_item(gs, cn, 222).expect("temp from data[1]");
             assert_eq!(gs.items[in_].sprite[1], 321);
@@ -1098,7 +1300,15 @@ mod tests {
             gs.characters[cn].flags |= CharacterFlags::NoMagic.bits();
             spell_item(gs, 500, 0, 12);
 
-            spell_from_item(gs, cn, 500);
+            spell_from_item(
+                &gs.map,
+                &mut gs.items,
+                &gs.item_templates,
+                &mut gs.characters,
+                &mut gs.outbox,
+                cn,
+                500,
+            );
 
             assert!(gs.characters[cn].spell.iter().all(|&s| s == 0));
         });
@@ -1112,7 +1322,10 @@ mod tests {
                 gs.characters[cn].attrib[a][5] = 65;
             }
             gs.characters[cn].skill[SK_BLESS][5] = 69;
-            assert_eq!(unbuffed_skill_power(gs, cn, SK_BLESS), 69);
+            assert_eq!(
+                unbuffed_skill_power(&gs.items, &gs.characters, cn, SK_BLESS),
+                69
+            );
 
             attach_marker(gs, cn, 0, 500, 77);
             for a in 0..5 {
@@ -1120,7 +1333,10 @@ mod tests {
             }
 
             // Three attributes lose 15 each: 195/5 - 150/5 = 9 skill points.
-            assert_eq!(unbuffed_skill_power(gs, cn, SK_BLESS), 60);
+            assert_eq!(
+                unbuffed_skill_power(&gs.items, &gs.characters, cn, SK_BLESS),
+                60
+            );
         });
     }
 
@@ -1156,8 +1372,18 @@ mod tests {
             attach_marker(gs, cn, 0, 500, 77);
             attach_marker(gs, cn, 1, 501, 78);
 
-            assert!(remove_active_spell_temp(gs, cn, 77));
-            assert!(!remove_active_spell_temp(gs, cn, 77));
+            assert!(remove_active_spell_temp(
+                &mut gs.items,
+                &mut gs.characters,
+                cn,
+                77
+            ));
+            assert!(!remove_active_spell_temp(
+                &mut gs.items,
+                &mut gs.characters,
+                cn,
+                77
+            ));
 
             assert_eq!(gs.characters[cn].spell[0], 0);
             assert_eq!(gs.items[500].used, USE_EMPTY);
@@ -1170,11 +1396,32 @@ mod tests {
         with_test_gs(|gs| {
             let (cn, _nr) = add_test_player(gs);
             gs.item_templates[1].used = USE_ACTIVE;
-            assert!(!skill_on_cooldown(gs, cn, 77));
+            assert!(!skill_on_cooldown(
+                &gs.items,
+                &gs.characters,
+                &mut gs.outbox,
+                cn,
+                77
+            ));
 
-            add_skill_cooldown(gs, cn, 50, 77, b"Test Cooldown");
+            add_skill_cooldown(
+                &gs.map,
+                &mut gs.items,
+                &gs.item_templates,
+                &mut gs.characters,
+                cn,
+                50,
+                77,
+                b"Test Cooldown",
+            );
 
-            assert!(skill_on_cooldown(gs, cn, 77));
+            assert!(skill_on_cooldown(
+                &gs.items,
+                &gs.characters,
+                &mut gs.outbox,
+                cn,
+                77
+            ));
             let in_ = active_spell_item(gs, cn, 77).expect("cooldown marker");
             assert_eq!(gs.items[in_].active, 50);
             assert_eq!(gs.items[in_].get_name(), "Test Cooldown");

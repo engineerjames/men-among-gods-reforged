@@ -8,6 +8,9 @@ use crate::effect::EffectManager;
 use crate::game_state::GameState;
 use crate::god::God;
 use crate::helpers;
+use crate::state::combat::{may_aoe_attack, remember_pvp};
+use crate::state::logging::{char_play_sound, do_character_log};
+use crate::state::visibility::do_char_can_see;
 use core::constants::{CharacterFlags, ItemFlags, NT_DIDHIT, NT_GOTHIT, TICKS};
 use core::skills::{SK_CURSE, SK_IMMUN, SK_RESIST, SK_SENSE};
 use core::string_operations::c_string_to_str;
@@ -35,7 +38,7 @@ pub fn spell_curse(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool
         return false;
     }
 
-    let in_opt = God::create_item(gs, 1);
+    let in_opt = God::create_item(&mut gs.items, &gs.item_templates, &mut gs.characters, 1);
     if in_opt.is_none() {
         log::error!("god_create_item failed in spell_curse");
         return false;
@@ -43,8 +46,8 @@ pub fn spell_curse(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool
     let in_idx = in_opt.unwrap();
 
     let mut power = power;
-    power = spell_immunity(gs, power, i32::from(gs.characters[co].skill[SK_IMMUN][5]));
-    power = spell_race_mod(gs, power, gs.characters[cn].kindred);
+    power = spell_immunity(power, i32::from(gs.characters[co].skill[SK_IMMUN][5]));
+    power = spell_race_mod(&gs.globals, power, gs.characters[cn].kindred);
 
     {
         let mut name_bytes = [0u8; 40];
@@ -63,8 +66,10 @@ pub fn spell_curse(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool
         gs.items[in_idx].power = power as u32;
     }
 
-    if add_spell(gs, co, in_idx) == 0 {
-        gs.do_character_log(
+    if add_spell(&gs.map, &mut gs.items, &mut gs.characters, co, in_idx) == 0 {
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             FontColor::Green,
             &format!(
@@ -78,17 +83,31 @@ pub fn spell_curse(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool
     let sense = gs.characters[co].skill[SK_SENSE][5];
     if (i32::from(sense) + 10) > power {
         let reference = gs.characters[cn].reference;
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             co,
             FontColor::Green,
             &format!("{} cast curse on you.\n", c_string_to_str(&reference)),
         );
     } else {
-        gs.do_character_log(co, FontColor::Green, "You have been cursed.\n");
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
+            co,
+            FontColor::Green,
+            "You have been cursed.\n",
+        );
     }
 
     let name = gs.characters[co].get_name().to_owned();
-    gs.do_character_log(cn, FontColor::Green, &format!("{} was cursed.\n", name));
+    do_character_log(
+        &gs.characters,
+        &mut gs.outbox,
+        cn,
+        FontColor::Green,
+        &format!("{} was cursed.\n", name),
+    );
 
     // Match C: don't generate spell-attack notifications when the target is ignoring spells.
     if (gs.characters[co].flags & CharacterFlags::SpellIgnore.bits()) == 0 {
@@ -97,15 +116,15 @@ pub fn spell_curse(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool
     gs.do_notify_character(cn as u32, i32::from(NT_DIDHIT), co as i32, 0, 0, 0);
 
     let sound = gs.characters[cn].sound;
-    GameState::char_play_sound(gs, co, i32::from(sound) + 7, -150, 0);
-    GameState::char_play_sound(gs, cn, i32::from(sound) + 1, -150, 0);
+    char_play_sound(&mut gs.outbox, co, i32::from(sound) + 7, -150, 0);
+    char_play_sound(&mut gs.outbox, cn, i32::from(sound) + 1, -150, 0);
     chlog!(
         cn,
         "Cast Curse on {}",
         gs.characters[co].get_name().to_owned()
     );
     EffectManager::fx_add_effect(
-        gs,
+        &mut gs.effects,
         5,
         0,
         i32::from(gs.characters[co].x),
@@ -127,10 +146,20 @@ pub fn spell_curse(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool
 ///
 /// * Panics if `cn`, the selected target index, or an area target index is invalid.
 pub fn skill_curse(gs: &mut GameState, cn: usize) {
-    let co = resolve_offensive_target(gs, cn);
+    let co = resolve_offensive_target(
+        &gs.map,
+        &gs.items,
+        &gs.characters,
+        &gs.globals,
+        &mut gs.see_map,
+        &mut gs.vis,
+        cn,
+    );
 
     if cn == co {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Red,
             "You cannot curse yourself.\n",
@@ -138,8 +167,20 @@ pub fn skill_curse(gs: &mut GameState, cn: usize) {
         return;
     }
 
-    if gs.do_char_can_see(cn, co) == 0 {
-        gs.do_character_log(
+    if do_char_can_see(
+        &gs.map,
+        &gs.items,
+        &gs.characters,
+        &gs.globals,
+        &mut gs.see_map,
+        &mut gs.vis,
+        cn,
+        co,
+    ) == 0
+    {
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Red,
             "You cannot see your target.\n",
@@ -147,12 +188,13 @@ pub fn skill_curse(gs: &mut GameState, cn: usize) {
         return;
     }
 
-    gs.remember_pvp(cn, co);
-    if is_exhausted(gs, cn) {
+    remember_pvp(&gs.map, &mut gs.characters, &gs.globals, cn, co);
+    if is_exhausted(&gs.items, &gs.characters, &mut gs.outbox, cn) {
         return;
     }
 
-    if !gs.may_attack_msg(cn, co, true) {
+    if !crate::state::combat::may_attack_msg(&gs.map, &gs.characters, &mut gs.outbox, cn, co, true)
+    {
         chlog!(
             cn,
             "Prevented from attacking {}",
@@ -161,13 +203,20 @@ pub fn skill_curse(gs: &mut GameState, cn: usize) {
         return;
     }
 
-    if spellcost(gs, cn, 15) != 0 {
+    if spellcost(&mut gs.characters, &mut gs.outbox, cn, 15) != 0 {
         return;
     }
 
     // A lost focus still costs mana but must not exhaust, so the caster can retry immediately.
     if cast_curse_effect(gs, cn, co, SK_CURSE, true) {
-        add_exhaust(gs, cn, core::constants::TICKS * 4);
+        add_exhaust(
+            &gs.map,
+            &mut gs.items,
+            &gs.item_templates,
+            &mut gs.characters,
+            cn,
+            core::constants::TICKS * 4,
+        );
     }
 }
 
@@ -199,16 +248,22 @@ pub fn cast_curse_effect(
 ) -> bool {
     let source_power = gs.characters[cn].skill[source_skill][5];
     let skill = i32::from(source_power);
-    let resist = effective_resist(gs, cn, i32::from(gs.characters[co].skill[SK_RESIST][5]));
+    let resist = effective_resist(
+        &gs.talent_runtime,
+        cn,
+        i32::from(gs.characters[co].skill[SK_RESIST][5]),
+    );
     let kept_focus = if announce_focus_loss {
-        chance_base(gs, cn, skill, 10, resist) == 0
+        chance_base(&gs.characters, &mut gs.outbox, cn, skill, 10, resist) == 0
     } else {
-        focus_roll_passes(gs, cn, skill, 10, resist)
+        focus_roll_passes(&gs.characters, cn, skill, 10, resist)
     };
     if !kept_focus {
         if cn != co && gs.characters[co].skill[SK_SENSE][5] > (source_power + 5) {
             let reference = gs.characters[cn].reference;
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 co,
                 core::types::FontColor::Green,
                 &format!(
@@ -255,7 +310,13 @@ pub(super) fn apply_curse_effect_after_focus(
     let source_power = gs.characters[cn].skill[source_skill][5];
 
     if (gs.characters[co].flags & CharacterFlags::Immortal.bits()) != 0 {
-        gs.do_character_log(cn, core::types::FontColor::Red, "You lost your focus.\n");
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
+            cn,
+            core::types::FontColor::Red,
+            "You lost your focus.\n",
+        );
         return false;
     }
 
@@ -273,30 +334,41 @@ pub(super) fn apply_curse_effect_after_focus(
     let caster_x = i32::from(gs.characters[cn].x);
     let caster_y = i32::from(gs.characters[cn].y);
 
-    for maybe_co in helpers::skill_aoe_targets(gs, Some(cn), caster_x, caster_y, aoe_base) {
+    for maybe_co in helpers::skill_aoe_targets(
+        &gs.map,
+        &gs.items,
+        &gs.characters,
+        &gs.globals,
+        &mut gs.see_map,
+        &mut gs.vis,
+        Some(cn),
+        caster_x,
+        caster_y,
+        aoe_base,
+    ) {
         if maybe_co == cn || maybe_co == co_orig {
             continue;
         }
         if use_legacy_cross && gs.characters[maybe_co].attack_cn as usize != cn {
             continue;
         }
-        if !gs.may_aoe_attack(cn, maybe_co) {
+        if !may_aoe_attack(&gs.map, &gs.characters, &mut gs.outbox, cn, maybe_co) {
             continue;
         }
         if curse_power + helpers::random_mod_i32(20)
             > effective_resist(
-                gs,
+                &gs.talent_runtime,
                 cn,
                 i32::from(gs.characters[maybe_co].skill[SK_RESIST][5]),
             ) + helpers::random_mod_i32(20)
             && spell_curse(gs, cn, maybe_co, curse_power)
         {
-            gs.remember_pvp(cn, maybe_co);
+            remember_pvp(&gs.map, &mut gs.characters, &gs.globals, cn, maybe_co);
         }
     }
 
     EffectManager::fx_add_effect(
-        gs,
+        &mut gs.effects,
         7,
         0,
         i32::from(gs.characters[cn].x),
@@ -372,7 +444,14 @@ mod tests {
             let (cn, co) = caster_and_target(gs);
             gs.characters[cn].skill[SK_CURSE][5] = 50;
             gs.characters[cn].a_mana = 100_000;
-            add_exhaust(gs, cn, 10);
+            add_exhaust(
+                &gs.map,
+                &mut gs.items,
+                &gs.item_templates,
+                &mut gs.characters,
+                cn,
+                10,
+            );
 
             skill_curse(gs, cn);
 
@@ -393,7 +472,7 @@ mod tests {
 
             assert_eq!(gs.characters[cn].a_mana, 85_000);
             assert!(active_spell_item(gs, co, SK_CURSE).is_none());
-            assert!(!is_exhausted(gs, cn));
+            assert!(!is_exhausted(&gs.items, &gs.characters, &mut gs.outbox, cn));
         });
     }
 

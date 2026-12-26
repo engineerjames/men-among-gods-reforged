@@ -29,17 +29,39 @@ use crate::player::update;
 /// Periodic medium-rate driver using an explicit game state.
 ///
 /// # Arguments
-/// * `gs` - Active game state used for ticker and follow target lookup.
+/// * `map` - World map tiles.
+/// * `items` - Item table.
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
+/// * `see_map` - Per-character visibility caches.
+/// * `vis` - Global visibility scratch state.
 /// * `cn` - Character index to process.
-pub fn player_driver_med(gs: &mut GameState, cn: usize) {
-    let ticker = gs.globals.ticker;
-    if gs.characters[cn].data[12] + core::constants::TICKS * 15 > ticker {
+pub fn player_driver_med(
+    map: &[core::types::Map],
+    items: &[core::types::Item],
+    characters: &mut [core::types::Character],
+    globals: &core::types::Global,
+    see_map: &mut [core::types::SeeMap],
+    vis: &mut crate::state::visibility::VisScratch,
+    cn: usize,
+) {
+    let ticker = globals.ticker;
+    if characters[cn].data[12] + core::constants::TICKS * 15 > ticker {
         return;
     }
 
-    let co = gs.characters[cn].data[10];
+    let co = characters[cn].data[10];
     if co != 0 {
-        driver::follow_driver(gs, cn, co as usize);
+        driver::follow_driver(
+            map,
+            items,
+            characters,
+            globals,
+            see_map,
+            vis,
+            cn,
+            co as usize,
+        );
     }
 }
 
@@ -78,12 +100,12 @@ pub fn plr_act(gs: &mut GameState, cn: usize) {
 
         // walk up: 16..22 increment, 23 execute
         16..=22 => {
-            if speedo(gs, cn) != 0 {
+            if speedo(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status += 1;
             }
         }
         23 => {
-            if speedo(gs, cn) != 0 {
+            if speedo(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status = 16;
                 plr_move_up(gs, cn);
                 plr_doact(gs, cn);
@@ -92,12 +114,12 @@ pub fn plr_act(gs: &mut GameState, cn: usize) {
 
         // walk down: 24..30 then 31
         24..=30 => {
-            if speedo(gs, cn) != 0 {
+            if speedo(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status += 1;
             }
         }
         31 => {
-            if speedo(gs, cn) != 0 {
+            if speedo(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status = 24;
                 plr_move_down(gs, cn);
                 plr_doact(gs, cn);
@@ -106,12 +128,12 @@ pub fn plr_act(gs: &mut GameState, cn: usize) {
 
         // walk left: 32..38 then 39
         32..=38 => {
-            if speedo(gs, cn) != 0 {
+            if speedo(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status += 1;
             }
         }
         39 => {
-            if speedo(gs, cn) != 0 {
+            if speedo(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status = 32;
                 plr_move_left(gs, cn);
                 plr_doact(gs, cn);
@@ -120,12 +142,12 @@ pub fn plr_act(gs: &mut GameState, cn: usize) {
 
         // walk right: 40..46 then 47
         40..=46 => {
-            if speedo(gs, cn) != 0 {
+            if speedo(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status += 1;
             }
         }
         47 => {
-            if speedo(gs, cn) != 0 {
+            if speedo(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status = 40;
                 plr_move_right(gs, cn);
                 plr_doact(gs, cn);
@@ -134,12 +156,12 @@ pub fn plr_act(gs: &mut GameState, cn: usize) {
 
         // left+up: 48..58 then 59
         48..=58 => {
-            if speedo(gs, cn) != 0 {
+            if speedo(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status += 1;
             }
         }
         59 => {
-            if speedo(gs, cn) != 0 {
+            if speedo(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status = 48;
                 plr_move_leftup(gs, cn);
                 plr_doact(gs, cn);
@@ -148,12 +170,12 @@ pub fn plr_act(gs: &mut GameState, cn: usize) {
 
         // left+down: 60..70 then 71
         60..=70 => {
-            if speedo(gs, cn) != 0 {
+            if speedo(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status += 1;
             }
         }
         71 => {
-            if speedo(gs, cn) != 0 {
+            if speedo(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status = 60;
                 plr_move_leftdown(gs, cn);
                 plr_doact(gs, cn);
@@ -162,12 +184,12 @@ pub fn plr_act(gs: &mut GameState, cn: usize) {
 
         // right+up: 72..82 then 83
         72..=82 => {
-            if speedo(gs, cn) != 0 {
+            if speedo(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status += 1;
             }
         }
         83 => {
-            if speedo(gs, cn) != 0 {
+            if speedo(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status = 72;
                 plr_move_rightup(gs, cn);
                 plr_doact(gs, cn);
@@ -176,12 +198,12 @@ pub fn plr_act(gs: &mut GameState, cn: usize) {
 
         // right+down: 84..94 then 95
         84..=94 => {
-            if speedo(gs, cn) != 0 {
+            if speedo(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status += 1;
             }
         }
         95 => {
-            if speedo(gs, cn) != 0 {
+            if speedo(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status = 84;
                 plr_move_rightdown(gs, cn);
                 plr_doact(gs, cn);
@@ -190,12 +212,12 @@ pub fn plr_act(gs: &mut GameState, cn: usize) {
 
         // turns: grouped ranges mapping to final turn actions
         96..=98 => {
-            if speedo(gs, cn) != 0 {
+            if speedo(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status += 1;
             }
         }
         99 => {
-            if speedo(gs, cn) != 0 {
+            if speedo(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status = 96;
                 plr_turn_leftup(gs, cn);
                 plr_doact(gs, cn);
@@ -203,12 +225,12 @@ pub fn plr_act(gs: &mut GameState, cn: usize) {
         }
 
         100..=102 => {
-            if speedo(gs, cn) != 0 {
+            if speedo(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status += 1;
             }
         }
         103 => {
-            if speedo(gs, cn) != 0 {
+            if speedo(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status = 96;
                 plr_turn_left(gs, cn);
                 plr_doact(gs, cn);
@@ -216,12 +238,12 @@ pub fn plr_act(gs: &mut GameState, cn: usize) {
         }
 
         104..=106 => {
-            if speedo(gs, cn) != 0 {
+            if speedo(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status += 1;
             }
         }
         107 => {
-            if speedo(gs, cn) != 0 {
+            if speedo(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status = 104;
                 plr_turn_rightup(gs, cn);
                 plr_doact(gs, cn);
@@ -229,12 +251,12 @@ pub fn plr_act(gs: &mut GameState, cn: usize) {
         }
 
         108..=110 => {
-            if speedo(gs, cn) != 0 {
+            if speedo(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status += 1;
             }
         }
         111 => {
-            if speedo(gs, cn) != 0 {
+            if speedo(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status = 108;
                 plr_turn_right(gs, cn);
                 plr_doact(gs, cn);
@@ -242,12 +264,12 @@ pub fn plr_act(gs: &mut GameState, cn: usize) {
         }
 
         112..=114 => {
-            if speedo(gs, cn) != 0 {
+            if speedo(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status += 1;
             }
         }
         115 => {
-            if speedo(gs, cn) != 0 {
+            if speedo(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status = 112;
                 plr_turn_leftdown(gs, cn);
                 plr_doact(gs, cn);
@@ -255,12 +277,12 @@ pub fn plr_act(gs: &mut GameState, cn: usize) {
         }
 
         116..=118 => {
-            if speedo(gs, cn) != 0 {
+            if speedo(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status += 1;
             }
         }
         119 => {
-            if speedo(gs, cn) != 0 {
+            if speedo(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status = 116;
                 plr_turn_left(gs, cn);
                 plr_doact(gs, cn);
@@ -268,12 +290,12 @@ pub fn plr_act(gs: &mut GameState, cn: usize) {
         }
 
         120..=122 => {
-            if speedo(gs, cn) != 0 {
+            if speedo(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status += 1;
             }
         }
         123 => {
-            if speedo(gs, cn) != 0 {
+            if speedo(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status = 120;
                 plr_turn_rightdown(gs, cn);
                 plr_doact(gs, cn);
@@ -281,12 +303,12 @@ pub fn plr_act(gs: &mut GameState, cn: usize) {
         }
 
         124..=126 => {
-            if speedo(gs, cn) != 0 {
+            if speedo(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status += 1;
             }
         }
         127 => {
-            if speedo(gs, cn) != 0 {
+            if speedo(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status = 124;
                 plr_turn_right(gs, cn);
                 plr_doact(gs, cn);
@@ -294,12 +316,12 @@ pub fn plr_act(gs: &mut GameState, cn: usize) {
         }
 
         128..=130 => {
-            if speedo(gs, cn) != 0 {
+            if speedo(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status += 1;
             }
         }
         131 => {
-            if speedo(gs, cn) != 0 {
+            if speedo(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status = 128;
                 plr_turn_leftup(gs, cn);
                 plr_doact(gs, cn);
@@ -307,12 +329,12 @@ pub fn plr_act(gs: &mut GameState, cn: usize) {
         }
 
         132..=134 => {
-            if speedo(gs, cn) != 0 {
+            if speedo(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status += 1;
             }
         }
         135 => {
-            if speedo(gs, cn) != 0 {
+            if speedo(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status = 132;
                 plr_turn_up(gs, cn);
                 plr_doact(gs, cn);
@@ -320,12 +342,12 @@ pub fn plr_act(gs: &mut GameState, cn: usize) {
         }
 
         136..=138 => {
-            if speedo(gs, cn) != 0 {
+            if speedo(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status += 1;
             }
         }
         139 => {
-            if speedo(gs, cn) != 0 {
+            if speedo(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status = 136;
                 plr_turn_leftdown(gs, cn);
                 plr_doact(gs, cn);
@@ -333,12 +355,12 @@ pub fn plr_act(gs: &mut GameState, cn: usize) {
         }
 
         140..=142 => {
-            if speedo(gs, cn) != 0 {
+            if speedo(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status += 1;
             }
         }
         143 => {
-            if speedo(gs, cn) != 0 {
+            if speedo(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status = 140;
                 plr_turn_down(gs, cn);
                 plr_doact(gs, cn);
@@ -346,12 +368,12 @@ pub fn plr_act(gs: &mut GameState, cn: usize) {
         }
 
         144..=146 => {
-            if speedo(gs, cn) != 0 {
+            if speedo(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status += 1;
             }
         }
         147 => {
-            if speedo(gs, cn) != 0 {
+            if speedo(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status = 144;
                 plr_turn_rightup(gs, cn);
                 plr_doact(gs, cn);
@@ -359,12 +381,12 @@ pub fn plr_act(gs: &mut GameState, cn: usize) {
         }
 
         148..=150 => {
-            if speedo(gs, cn) != 0 {
+            if speedo(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status += 1;
             }
         }
         151 => {
-            if speedo(gs, cn) != 0 {
+            if speedo(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status = 148;
                 plr_turn_up(gs, cn);
                 plr_doact(gs, cn);
@@ -372,12 +394,12 @@ pub fn plr_act(gs: &mut GameState, cn: usize) {
         }
 
         152..=154 => {
-            if speedo(gs, cn) != 0 {
+            if speedo(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status += 1;
             }
         }
         155 => {
-            if speedo(gs, cn) != 0 {
+            if speedo(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status = 152;
                 plr_turn_rightdown(gs, cn);
                 plr_doact(gs, cn);
@@ -385,12 +407,12 @@ pub fn plr_act(gs: &mut GameState, cn: usize) {
         }
 
         156..=158 => {
-            if speedo(gs, cn) != 0 {
+            if speedo(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status += 1;
             }
         }
         159 => {
-            if speedo(gs, cn) != 0 {
+            if speedo(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status = 156;
                 plr_turn_down(gs, cn);
                 plr_doact(gs, cn);
@@ -399,12 +421,12 @@ pub fn plr_act(gs: &mut GameState, cn: usize) {
 
         // misc actions: 160..166 increment, 167 execute misc then doact
         160..=166 => {
-            if speedo_action(gs, cn) != 0 {
+            if speedo_action(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status += 1;
             }
         }
         167 => {
-            if speedo_action(gs, cn) != 0 {
+            if speedo_action(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status = 160;
                 plr_misc(gs, cn);
                 plr_doact(gs, cn);
@@ -413,12 +435,12 @@ pub fn plr_act(gs: &mut GameState, cn: usize) {
 
         // misc down 168..174 then 175
         168..=174 => {
-            if speedo_action(gs, cn) != 0 {
+            if speedo_action(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status += 1;
             }
         }
         175 => {
-            if speedo_action(gs, cn) != 0 {
+            if speedo_action(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status = 168;
                 plr_misc(gs, cn);
                 plr_doact(gs, cn);
@@ -427,12 +449,12 @@ pub fn plr_act(gs: &mut GameState, cn: usize) {
 
         // misc left 176..182 then 183
         176..=182 => {
-            if speedo_action(gs, cn) != 0 {
+            if speedo_action(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status += 1;
             }
         }
         183 => {
-            if speedo_action(gs, cn) != 0 {
+            if speedo_action(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status = 176;
                 plr_misc(gs, cn);
                 plr_doact(gs, cn);
@@ -441,12 +463,12 @@ pub fn plr_act(gs: &mut GameState, cn: usize) {
 
         // misc right 184..190 then 191
         184..=190 => {
-            if speedo_action(gs, cn) != 0 {
+            if speedo_action(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status += 1;
             }
         }
         191 => {
-            if speedo_action(gs, cn) != 0 {
+            if speedo_action(&gs.characters, &gs.globals, cn) != 0 {
                 gs.characters[cn].status = 184;
                 plr_misc(gs, cn);
                 plr_doact(gs, cn);
@@ -471,14 +493,20 @@ pub fn plr_act(gs: &mut GameState, cn: usize) {
 /// whether the character moves on the current sub-tick.
 ///
 /// # Arguments
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
 /// * `n` - Character index
 ///
 /// # Returns
 ///
 /// * Value returned by `speedo`.
-pub fn speedo(gs: &mut GameState, n: usize) -> i32 {
-    let speed = (gs.characters[n].speed as usize).min(core::constants::MAX_SPEEDTAB_SPEED_INDEX);
-    let ctick = gs.globals.ticker as usize % core::constants::CTICK_CYCLE_LEN;
+pub fn speedo(
+    characters: &[core::types::Character],
+    globals: &core::types::Global,
+    n: usize,
+) -> i32 {
+    let speed = (characters[n].speed as usize).min(core::constants::MAX_SPEEDTAB_SPEED_INDEX);
+    let ctick = globals.ticker as usize % core::constants::CTICK_CYCLE_LEN;
     i32::from(SPEEDTAB[speed][ctick])
 }
 
@@ -489,15 +517,20 @@ pub fn speedo(gs: &mut GameState, n: usize) -> i32 {
 /// `speed`, so talent bonuses to one never advance the other.
 ///
 /// # Arguments
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
 /// * `n` - Character index
 ///
 /// # Returns
 ///
 /// * Value returned by the attack/action speed table lookup.
-pub fn speedo_action(gs: &mut GameState, n: usize) -> i32 {
-    let speed =
-        (gs.characters[n].future3[2] as usize).min(core::constants::MAX_SPEEDTAB_SPEED_INDEX);
-    let ctick = gs.globals.ticker as usize % core::constants::CTICK_CYCLE_LEN;
+pub fn speedo_action(
+    characters: &[core::types::Character],
+    globals: &core::types::Global,
+    n: usize,
+) -> i32 {
+    let speed = (characters[n].future3[2] as usize).min(core::constants::MAX_SPEEDTAB_SPEED_INDEX);
+    let ctick = globals.ticker as usize % core::constants::CTICK_CYCLE_LEN;
     i32::from(SPEEDTAB[speed][ctick])
 }
 
@@ -1226,13 +1259,18 @@ fn plr_change_target(ctx: &mut PlayerUpdateCtx) {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used by this function.
+/// * `characters` - Character table.
+/// * `players` - Network player slots.
 /// * `nr` - Numeric identifier used by this function.
-pub fn plr_tick(gs: &mut GameState, nr: usize) {
+pub fn plr_tick(
+    characters: &mut [core::types::Character],
+    players: &mut [crate::server::ServerPlayer],
+    nr: usize,
+) {
     // Increment local tick counter
-    gs.players[nr].ltick = gs.players[nr].ltick.wrapping_add(1);
+    players[nr].ltick = players[nr].ltick.wrapping_add(1);
 
-    let (state, cn) = (gs.players[nr].state, gs.players[nr].usnr);
+    let (state, cn) = (players[nr].state, players[nr].usnr);
 
     if state != core::constants::ST_NORMAL {
         return;
@@ -1243,7 +1281,7 @@ pub fn plr_tick(gs: &mut GameState, nr: usize) {
     }
 
     // Check lag-based stoning conditions
-    let (data_19, flags) = (gs.characters[cn].data[19], gs.characters[cn].flags);
+    let (data_19, flags) = (characters[cn].data[19], characters[cn].flags);
 
     let is_player = (flags & CharacterFlags::Player.bits()) != 0;
     let is_stoned = (flags & CharacterFlags::Stoned.bits()) != 0;
@@ -1252,18 +1290,18 @@ pub fn plr_tick(gs: &mut GameState, nr: usize) {
         return;
     }
 
-    let (ltick, rtick) = (gs.players[nr].ltick, gs.players[nr].rtick);
+    let (ltick, rtick) = (players[nr].ltick, players[nr].rtick);
 
     // Check if player should be stoned due to lag
     if ltick > rtick.wrapping_add(data_19 as u32) && !is_stoned {
-        let name = gs.characters[cn].get_name().to_owned();
+        let name = characters[cn].get_name().to_owned();
         log::info!(
             "Character '{}' turned to stone due to lag ({:.2}s)",
             name,
             f64::from(ltick.wrapping_sub(rtick)) / f64::from(TICKS)
         );
-        gs.characters[cn].flags |= CharacterFlags::Stoned.bits();
-        stone_gc(gs, cn, true);
+        characters[cn].flags |= CharacterFlags::Stoned.bits();
+        stone_gc(characters, cn, true);
     }
     // Check if player should be unstoned (lag gone)
     else if ltick
@@ -1272,18 +1310,22 @@ pub fn plr_tick(gs: &mut GameState, nr: usize) {
             .wrapping_sub(TICKS as u32)
         && is_stoned
     {
-        let name = gs.characters[cn].get_name().to_owned();
+        let name = characters[cn].get_name().to_owned();
         log::info!("Character '{}' unstoned, lag is gone", name);
-        gs.characters[cn].flags &= !CharacterFlags::Stoned.bits();
-        stone_gc(gs, cn, false);
+        characters[cn].flags &= !CharacterFlags::Stoned.bits();
+        stone_gc(characters, cn, false);
     }
 }
 
 /// Port of `stone_gc` from `svr_tick.cpp`
 /// Handles stoning/unstoning of linked characters (e.g., usurped characters)
-fn stone_gc(gs: &mut GameState, cn: usize, mode: bool) {
-    let is_player = (gs.characters[cn].flags & CharacterFlags::Player.bits()) != 0;
-    let co = gs.characters[cn].data[64] as usize;
+///
+/// # Arguments
+///
+/// * `characters` - Character table.
+fn stone_gc(characters: &mut [core::types::Character], cn: usize, mode: bool) {
+    let is_player = (characters[cn].flags & CharacterFlags::Player.bits()) != 0;
+    let co = characters[cn].data[64] as usize;
 
     if !is_player {
         return;
@@ -1295,17 +1337,17 @@ fn stone_gc(gs: &mut GameState, cn: usize, mode: bool) {
 
     // Check if co is a valid active character
     let is_valid = co < core::constants::MAXCHARS
-        && gs.characters[co].used == core::constants::USE_ACTIVE
-        && gs.characters[co].data[63] == cn as i32;
+        && characters[co].used == core::constants::USE_ACTIVE
+        && characters[co].data[63] == cn as i32;
 
     if !is_valid {
         return;
     }
 
     if mode {
-        gs.characters[co].flags |= CharacterFlags::Stoned.bits();
+        characters[co].flags |= CharacterFlags::Stoned.bits();
     } else {
-        gs.characters[co].flags &= !CharacterFlags::Stoned.bits();
+        characters[co].flags &= !CharacterFlags::Stoned.bits();
     }
 }
 
@@ -1427,7 +1469,7 @@ mod tests {
             gs.globals.ticker = (core::constants::CTICK_CYCLE_LEN + ctick) as i32;
 
             assert_eq!(
-                speedo(gs, cn),
+                speedo(&gs.characters, &gs.globals, cn),
                 i32::from(SPEEDTAB[MAX_SPEEDTAB_SPEED_INDEX][ctick])
             );
         });
@@ -1456,11 +1498,27 @@ mod tests {
             gs.characters[cn].misc_action = 777;
             gs.globals.ticker = TICKS * 15;
 
-            player_driver_med(gs, cn);
+            player_driver_med(
+                &gs.map,
+                &gs.items,
+                &mut gs.characters,
+                &gs.globals,
+                &mut gs.see_map,
+                &mut gs.vis,
+                cn,
+            );
             assert_eq!(gs.characters[cn].misc_action, 777);
 
             gs.characters[cn].data[12] = 0;
-            player_driver_med(gs, cn);
+            player_driver_med(
+                &gs.map,
+                &gs.items,
+                &mut gs.characters,
+                &gs.globals,
+                &mut gs.see_map,
+                &mut gs.vis,
+                cn,
+            );
             assert_eq!(
                 gs.characters[cn].misc_action,
                 core::constants::DR_IDLE as u16
@@ -1901,7 +1959,7 @@ mod tests {
             gs.players[nr].rtick = 0;
             gs.characters[cn].data[19] = 5;
 
-            plr_tick(gs, nr);
+            plr_tick(&mut gs.characters, &mut gs.players, nr);
 
             assert_ne!(gs.characters[cn].flags & CharacterFlags::Stoned.bits(), 0);
             assert_ne!(gs.characters[co].flags & CharacterFlags::Stoned.bits(), 0);
@@ -1912,7 +1970,7 @@ mod tests {
             gs.players[nr].rtick = 100;
             gs.characters[cn].data[19] = 100;
 
-            plr_tick(gs, nr);
+            plr_tick(&mut gs.characters, &mut gs.players, nr);
 
             assert_eq!(gs.characters[cn].flags & CharacterFlags::Stoned.bits(), 0);
             assert_eq!(gs.characters[co].flags & CharacterFlags::Stoned.bits(), 0);
@@ -1925,7 +1983,7 @@ mod tests {
             gs.characters[co].data[63] = 999;
             gs.characters[cn].data[64] = co as i32;
 
-            stone_gc(gs, cn, true);
+            stone_gc(&mut gs.characters, cn, true);
             assert_eq!(gs.characters[co].flags & CharacterFlags::Stoned.bits(), 0);
         });
     }

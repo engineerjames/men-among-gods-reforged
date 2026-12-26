@@ -2,6 +2,8 @@ use crate::effect::EffectManager;
 use crate::game_state::GameState;
 use crate::god::God;
 use crate::helpers::{self};
+use crate::state::logging::do_character_log;
+use crate::state::stats::do_update_char;
 use core::constants::{
     AT_AGIL, AT_BRAVE, AT_INT, AT_STREN, AT_WILL, CharacterFlags, IT_GREATER_HEALING_POTION,
     IT_GREATER_HEALING_POTION_2, IT_GREATER_MANA_POTION, IT_GREATER_MANA_POTION_2,
@@ -15,7 +17,10 @@ use core::traits;
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used by this legacy driver hook.
+/// * `items` - Item table.
+/// * `characters` - Character table.
+/// * `effects` - Effect table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
 /// * `cn` - Character index executing this legacy driver hook.
 /// * `_item_idx` - Value passed through to the legacy `use_shrine` hook.
 ///
@@ -26,15 +31,24 @@ use core::traits;
 /// # Panics
 ///
 /// * Panics if any legacy id or index parameter used by `use_shrine` is outside the corresponding game-state collection.
-pub fn use_shrine(gs: &mut GameState, cn: usize, _item_idx: usize) -> bool {
+pub fn use_shrine(
+    items: &mut [core::types::Item],
+    characters: &mut [core::types::Character],
+    effects: &mut [core::types::Effect],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+    _item_idx: usize,
+) -> bool {
     if cn == 0 {
         return false;
     }
 
-    let in2 = gs.characters[cn].citem as usize;
+    let in2 = characters[cn].citem as usize;
 
     if in2 == 0 {
-        gs.do_character_log(
+        do_character_log(
+            characters,
+            outbox,
             cn,
             core::types::FontColor::Yellow,
             "You get the feeling that it would be apropriate to give the gods a present.\n",
@@ -45,10 +59,10 @@ pub fn use_shrine(gs: &mut GameState, cn: usize, _item_idx: usize) -> bool {
     // Special-case: ONE FIRE POINT / ONE FAKE POINT
     if (in2 & 0x80000000) == 0 {
         let desc = {
-            if in2 >= gs.items.len() {
+            if in2 >= items.len() {
                 String::new()
             } else {
-                c_string_to_str(&gs.items[in2].description).to_owned()
+                c_string_to_str(&items[in2].description).to_owned()
             }
         };
 
@@ -57,10 +71,12 @@ pub fn use_shrine(gs: &mut GameState, cn: usize, _item_idx: usize) -> bool {
 
             if is_fire {
                 {
-                    gs.characters[cn].data[70] += 1;
+                    characters[cn].data[70] += 1;
                 };
-                let fp = gs.characters[cn].data[70];
-                gs.do_character_log(
+                let fp = characters[cn].data[70];
+                do_character_log(
+                    characters,
+                    outbox,
                     cn,
                     core::types::FontColor::Yellow,
                     &format!(
@@ -69,18 +85,20 @@ pub fn use_shrine(gs: &mut GameState, cn: usize, _item_idx: usize) -> bool {
                     ),
                 );
             } else {
-                let fp = gs.characters[cn].data[70];
-                gs.do_character_log(
+                let fp = characters[cn].data[70];
+                do_character_log(
+                    characters,
+                    outbox,
                     cn,
                     core::types::FontColor::Yellow,
                     &format!("Err, that's a fake point. You have {} fire points.\n", fp),
                 );
             }
 
-            if in2 < gs.items.len() {
-                gs.items[in2].used = USE_EMPTY;
+            if in2 < items.len() {
+                items[in2].used = USE_EMPTY;
             };
-            gs.characters[cn].citem = 0;
+            characters[cn].citem = 0;
 
             let (better, worse, equal, bestval, bestcn, bestcount) = {
                 let mut better = 0;
@@ -91,30 +109,30 @@ pub fn use_shrine(gs: &mut GameState, cn: usize, _item_idx: usize) -> bool {
                 let mut bestcount = 0;
 
                 for m in 1..core::constants::MAXCHARS {
-                    if gs.characters[m].used == core::constants::USE_EMPTY {
+                    if characters[m].used == core::constants::USE_EMPTY {
                         continue;
                     }
-                    if (gs.characters[m].flags & CharacterFlags::Player.bits()) == 0 {
+                    if (characters[m].flags & CharacterFlags::Player.bits()) == 0 {
                         continue;
                     }
-                    if gs.characters[m].data[70] == 0 {
+                    if characters[m].data[70] == 0 {
                         continue;
                     }
 
-                    if gs.characters[m].data[70] > gs.characters[cn].data[70] {
+                    if characters[m].data[70] > characters[cn].data[70] {
                         better += 1;
-                    } else if gs.characters[m].data[70] < gs.characters[cn].data[70] {
+                    } else if characters[m].data[70] < characters[cn].data[70] {
                         worse += 1;
                     } else {
                         equal += 1;
                     }
 
-                    if gs.characters[m].data[70] > bestval {
-                        bestval = gs.characters[m].data[70];
+                    if characters[m].data[70] > bestval {
+                        bestval = characters[m].data[70];
                         bestcn = m;
                         bestcount = 0;
                     }
-                    if gs.characters[m].data[70] == bestval {
+                    if characters[m].data[70] == bestval {
                         bestcount += 1;
                     }
                 }
@@ -123,7 +141,9 @@ pub fn use_shrine(gs: &mut GameState, cn: usize, _item_idx: usize) -> bool {
             };
 
             if equal > 1 {
-                gs.do_character_log(
+                do_character_log(
+                    characters,
+                    outbox,
                     cn,
                     core::types::FontColor::Yellow,
                     &format!(
@@ -134,7 +154,9 @@ pub fn use_shrine(gs: &mut GameState, cn: usize, _item_idx: usize) -> bool {
                     ),
                 );
             } else {
-                gs.do_character_log(
+                do_character_log(
+                    characters,
+                    outbox,
                     cn,
                     core::types::FontColor::Yellow,
                     &format!(
@@ -145,11 +167,19 @@ pub fn use_shrine(gs: &mut GameState, cn: usize, _item_idx: usize) -> bool {
                 );
             }
 
-            gs.do_character_log(cn, core::types::FontColor::Yellow, " \n");
+            do_character_log(
+                characters,
+                outbox,
+                cn,
+                core::types::FontColor::Yellow,
+                " \n",
+            );
 
             if bestcount == 1 {
-                let name = { gs.characters[bestcn].get_name().to_owned() };
-                gs.do_character_log(
+                let name = { characters[bestcn].get_name().to_owned() };
+                do_character_log(
+                    characters,
+                    outbox,
                     cn,
                     core::types::FontColor::Yellow,
                     &format!(
@@ -158,7 +188,9 @@ pub fn use_shrine(gs: &mut GameState, cn: usize, _item_idx: usize) -> bool {
                     ),
                 );
             } else {
-                gs.do_character_log(
+                do_character_log(
+                    characters,
+                    outbox,
                     cn,
                     core::types::FontColor::Yellow,
                     &format!(
@@ -166,21 +198,29 @@ pub fn use_shrine(gs: &mut GameState, cn: usize, _item_idx: usize) -> bool {
                         bestcount, bestval
                     ),
                 );
-                gs.do_character_log(cn, core::types::FontColor::Yellow, " \n");
+                do_character_log(
+                    characters,
+                    outbox,
+                    cn,
+                    core::types::FontColor::Yellow,
+                    " \n",
+                );
 
                 for m in 1..core::constants::MAXCHARS {
-                    if gs.characters[m].used == core::constants::USE_EMPTY {
+                    if characters[m].used == core::constants::USE_EMPTY {
                         continue;
                     }
-                    if (gs.characters[m].flags & CharacterFlags::Player.bits()) == 0 {
+                    if (characters[m].flags & CharacterFlags::Player.bits()) == 0 {
                         continue;
                     }
-                    if gs.characters[m].data[70] == 0 {
+                    if characters[m].data[70] == 0 {
                         continue;
                     }
-                    if gs.characters[m].data[70] == bestval {
-                        let name = gs.characters[m].get_name();
-                        gs.do_character_log(
+                    if characters[m].data[70] == bestval {
+                        let name = characters[m].get_name();
+                        do_character_log(
+                            characters,
+                            outbox,
                             cn,
                             core::types::FontColor::Yellow,
                             &format!("{}\n", name),
@@ -189,7 +229,13 @@ pub fn use_shrine(gs: &mut GameState, cn: usize, _item_idx: usize) -> bool {
                 }
             }
 
-            gs.do_character_log(cn, core::types::FontColor::Yellow, " \n");
+            do_character_log(
+                characters,
+                outbox,
+                cn,
+                core::types::FontColor::Yellow,
+                " \n",
+            );
 
             return false;
         }
@@ -199,21 +245,21 @@ pub fn use_shrine(gs: &mut GameState, cn: usize, _item_idx: usize) -> bool {
     let val = if (in2 & 0x80000000) != 0 {
         // Money
         let val = (in2 & 0x7fffffff) as i32;
-        gs.characters[cn].citem = 0;
+        characters[cn].citem = 0;
 
         val
     } else {
         // Item
         let value = {
-            let mut val = gs.items[in2].value;
-            if (gs.items[in2].flags & ItemFlags::IF_UNIQUE.bits()) != 0 {
+            let mut val = items[in2].value;
+            if (items[in2].flags & ItemFlags::IF_UNIQUE.bits()) != 0 {
                 val *= 4;
             }
             val
         };
 
-        gs.items[in2].used = USE_EMPTY;
-        gs.characters[cn].citem = 0;
+        items[in2].used = USE_EMPTY;
+        characters[cn].citem = 0;
         value as i32
     };
 
@@ -221,7 +267,7 @@ pub fn use_shrine(gs: &mut GameState, cn: usize, _item_idx: usize) -> bool {
 
     // Calculate rank threshold
     let rank = {
-        let r = core::ranks::points2rank(gs.characters[cn].points_tot as u32) as i32 + 1;
+        let r = core::ranks::points2rank(characters[cn].points_tot as u32) as i32 + 1;
         r * r * r * 4
     };
 
@@ -229,8 +275,8 @@ pub fn use_shrine(gs: &mut GameState, cn: usize, _item_idx: usize) -> bool {
     if val >= rank {
         // Restore mana
         let mana_restored = {
-            if gs.characters[cn].a_mana < i32::from(gs.characters[cn].mana[5]) * 1000 {
-                gs.characters[cn].a_mana = i32::from(gs.characters[cn].mana[5]) * 1000;
+            if characters[cn].a_mana < i32::from(characters[cn].mana[5]) * 1000 {
+                characters[cn].a_mana = i32::from(characters[cn].mana[5]) * 1000;
                 true
             } else {
                 false
@@ -238,19 +284,16 @@ pub fn use_shrine(gs: &mut GameState, cn: usize, _item_idx: usize) -> bool {
         };
 
         if mana_restored {
-            gs.do_character_log(
+            do_character_log(
+                characters,
+                outbox,
                 cn,
                 core::types::FontColor::Green,
                 "You feel the hand of the Goddess of Magic touch your mind.\n",
             );
-            let (x, y) = {
-                (
-                    i32::from(gs.characters[cn].x),
-                    i32::from(gs.characters[cn].y),
-                )
-            };
+            let (x, y) = { (i32::from(characters[cn].x), i32::from(characters[cn].y)) };
 
-            EffectManager::fx_add_effect(gs, 6, 0, x, y, 0);
+            EffectManager::fx_add_effect(effects, 6, 0, x, y, 0);
         }
 
         // Determine message based on value
@@ -270,12 +313,18 @@ pub fn use_shrine(gs: &mut GameState, cn: usize, _item_idx: usize) -> bool {
             "The gods accepted your offer.\n"
         };
 
-        gs.do_character_log(cn, core::types::FontColor::Yellow, message);
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            core::types::FontColor::Yellow,
+            message,
+        );
 
         // Increase luck
         if val != 0 && rank != 0 {
             let m = val / rank;
-            gs.characters[cn].luck += m;
+            characters[cn].luck += m;
         }
     } else {
         // Offering not good enough
@@ -292,17 +341,29 @@ pub fn use_shrine(gs: &mut GameState, cn: usize, _item_idx: usize) -> bool {
             )
         };
 
-        gs.do_character_log(cn, core::types::FontColor::Yellow, message);
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            core::types::FontColor::Yellow,
+            message,
+        );
 
         if luck_change != 0 {
-            gs.characters[cn].luck += luck_change;
+            characters[cn].luck += luck_change;
         }
     }
 
     // Show luck status
-    gs.do_character_log(cn, core::types::FontColor::Yellow, " \n");
+    do_character_log(
+        characters,
+        outbox,
+        cn,
+        core::types::FontColor::Yellow,
+        " \n",
+    );
 
-    let luck = gs.characters[cn].luck;
+    let luck = characters[cn].luck;
     let luck_message = if luck < -10000 {
         "You feel that the gods are mad at you.\n"
     } else if luck < 0 {
@@ -315,7 +376,13 @@ pub fn use_shrine(gs: &mut GameState, cn: usize, _item_idx: usize) -> bool {
         "You feel that the gods are very fond of you.\n"
     };
 
-    gs.do_character_log(cn, core::types::FontColor::Yellow, luck_message);
+    do_character_log(
+        characters,
+        outbox,
+        cn,
+        core::types::FontColor::Yellow,
+        luck_message,
+    );
 
     true
 }
@@ -344,7 +411,9 @@ pub fn use_seyan_shrine(gs: &mut GameState, cn: usize, item_idx: usize) -> bool 
     let is_seyan = (gs.characters[cn].kindred & traits::KIN_SEYAN_DU as i32) != 0;
 
     if !is_seyan {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Yellow,
             "You have the feeling you're in the wrong place here.\n",
@@ -376,7 +445,9 @@ pub fn use_seyan_shrine(gs: &mut GameState, cn: usize, item_idx: usize) -> bool 
                 // Replace with broken sword (template 683)
                 let (x, y, carried) = (gs.items[n].x, gs.items[n].y, gs.items[n].carried);
 
-                if let Some(broken_sword) = God::create_item(gs, 683) {
+                if let Some(broken_sword) =
+                    God::create_item(&mut gs.items, &gs.item_templates, &mut gs.characters, 683)
+                {
                     if broken_sword == 0 {
                         continue;
                     }
@@ -395,7 +466,9 @@ pub fn use_seyan_shrine(gs: &mut GameState, cn: usize, item_idx: usize) -> bool 
         // Check luck requirement
         let luck = gs.characters[cn].luck;
         if luck < 50 {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Yellow,
                 "Kwai, the great goddess of war, deemed you unworthy to receive a new blade.\n",
@@ -404,7 +477,9 @@ pub fn use_seyan_shrine(gs: &mut GameState, cn: usize, item_idx: usize) -> bool 
         }
 
         // Create new Seyan'Du sword (template 682)
-        let Some(new_sword) = God::create_item(gs, 682) else {
+        let Some(new_sword) =
+            God::create_item(&mut gs.items, &gs.item_templates, &mut gs.characters, 682)
+        else {
             return false;
         };
         if new_sword == 0 {
@@ -414,7 +489,9 @@ pub fn use_seyan_shrine(gs: &mut GameState, cn: usize, item_idx: usize) -> bool 
         God::give_character_item(gs, cn, in2);
         gs.items[in2].data[0] = cn as u32;
 
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Yellow,
             "Kwai, the great goddess of war, deemed you worthy to receive a new blade.\n",
@@ -430,7 +507,9 @@ pub fn use_seyan_shrine(gs: &mut GameState, cn: usize, item_idx: usize) -> bool 
     if !already_visited {
         gs.characters[cn].data[21] |= shrine_bit as i32;
 
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Yellow,
             "You found a new shrine of Kwai!\n",
@@ -451,7 +530,9 @@ pub fn use_seyan_shrine(gs: &mut GameState, cn: usize, item_idx: usize) -> bool 
         count
     };
 
-    gs.do_character_log(
+    do_character_log(
+        &gs.characters,
+        &mut gs.outbox,
         cn,
         core::types::FontColor::Green,
         &format!(
@@ -517,7 +598,7 @@ pub fn use_seyan_shrine(gs: &mut GameState, cn: usize, item_idx: usize) -> bool 
         gs.items[in2].description[len..].fill(0);
     }
 
-    gs.do_update_char(cn);
+    do_update_char(&mut gs.characters, cn);
 
     false
 }
@@ -547,7 +628,9 @@ pub fn use_lab8_shrine(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
 
     let offer = gs.characters[cn].citem as usize;
     if offer == 0 {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Yellow,
             "You get the feeling that it would be appropriate to give the Goddess a present.\n",
@@ -557,7 +640,9 @@ pub fn use_lab8_shrine(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
 
     // Money citems carry the 0x80000000 bit and are not item indices.
     if (offer & 0x80000000) != 0 || u32::from(gs.items[offer].temp) != gs.items[item_idx].data[0] {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Yellow,
             "The Goddess only wants her property back, and rejects your offer.\n",
@@ -580,7 +665,12 @@ pub fn use_lab8_shrine(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
 
     // Create and give gift
     let gift_template = gs.items[item_idx].data[1];
-    let gift = God::create_item(gs, gift_template as usize);
+    let gift = God::create_item(
+        &mut gs.items,
+        &gs.item_templates,
+        &mut gs.characters,
+        gift_template as usize,
+    );
 
     if !God::give_character_item(gs, cn, gift.unwrap()) {
         // If inventory full, put in carried
@@ -589,7 +679,9 @@ pub fn use_lab8_shrine(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     }
 
     let gift_ref = { c_string_to_str(&gs.items[gift.unwrap()].reference).to_owned() };
-    gs.do_character_log(
+    do_character_log(
+        &gs.characters,
+        &mut gs.outbox,
         cn,
         core::types::FontColor::Yellow,
         &format!("The Goddess has given you a {} in return!\n", gift_ref),
@@ -624,7 +716,9 @@ pub fn use_lab8_moneyshrine(gs: &mut GameState, cn: usize, item_idx: usize) -> b
 
     let offer = gs.characters[cn].citem;
     if offer == 0 {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Yellow,
             "You get the feeling that it would be appropriate to give the Goddess a present.\n",
@@ -634,7 +728,9 @@ pub fn use_lab8_moneyshrine(gs: &mut GameState, cn: usize, item_idx: usize) -> b
 
     // Check if it's money
     if (offer & 0x80000000) == 0 {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Yellow,
             "Only money is accepted at this shrine.\n",
@@ -646,7 +742,9 @@ pub fn use_lab8_moneyshrine(gs: &mut GameState, cn: usize, item_idx: usize) -> b
     let min_offering = gs.items[item_idx].data[0];
 
     if amount < min_offering {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Yellow,
             "Your offering is not sufficient, and was rejected.\n",
@@ -675,13 +773,15 @@ pub fn use_lab8_moneyshrine(gs: &mut GameState, cn: usize, item_idx: usize) -> b
     if a_mana < max_mana {
         gs.characters[cn].a_mana = i32::from(gs.characters[cn].mana[5]) * 1000;
 
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Red,
             "You feel the hand of the Goddess of Magic touch your mind.\n",
         );
         EffectManager::fx_add_effect(
-            gs,
+            &mut gs.effects,
             6,
             0,
             i32::from(gs.characters[cn].x),
@@ -707,7 +807,9 @@ pub fn change_to_archtemplar(gs: &mut GameState, cn: usize) {
     // Check agility requirement
     let agility = gs.characters[cn].attrib[AT_AGIL as usize][0];
     if agility < 90 {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Yellow,
             "Your agility is too low. There is still room for improvement.\n",
@@ -718,7 +820,9 @@ pub fn change_to_archtemplar(gs: &mut GameState, cn: usize) {
     // Check strength requirement
     let strength = gs.characters[cn].attrib[AT_STREN as usize][0];
     if strength < 90 {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Yellow,
             "Your strength is too low. There is still room for improvement.\n",
@@ -736,7 +840,9 @@ pub fn change_to_archtemplar(gs: &mut GameState, cn: usize) {
 
     let new_race = if is_male { 544 } else { 549 };
     God::minor_racechange(gs, cn, new_race);
-    gs.do_character_log(
+    do_character_log(
+        &gs.characters,
+        &mut gs.outbox,
         cn,
         core::types::FontColor::Yellow,
         &format!(
@@ -760,7 +866,9 @@ pub fn change_to_archharakim(gs: &mut GameState, cn: usize) {
     // Check willpower requirement
     let willpower = gs.characters[cn].attrib[AT_WILL as usize][0];
     if willpower < 90 {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Yellow,
             "Your willpower is too low. There is still room for improvement.\n",
@@ -771,7 +879,9 @@ pub fn change_to_archharakim(gs: &mut GameState, cn: usize) {
     // Check intuition requirement
     let intuition = gs.characters[cn].attrib[AT_INT as usize][0];
     if intuition < 90 {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Yellow,
             "Your intuition is too low. There is still room for improvement.\n",
@@ -790,7 +900,9 @@ pub fn change_to_archharakim(gs: &mut GameState, cn: usize) {
     let new_race = if is_male { 545 } else { 550 };
     God::minor_racechange(gs, cn, new_race);
 
-    gs.do_character_log(
+    do_character_log(
+        &gs.characters,
+        &mut gs.outbox,
         cn,
         core::types::FontColor::Yellow,
         &format!(
@@ -814,7 +926,9 @@ pub fn change_to_warrior(gs: &mut GameState, cn: usize) {
     // Check agility requirement
     let agility = gs.characters[cn].attrib[AT_AGIL as usize][0];
     if agility < 60 {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Yellow,
             "Your agility is too low. There is still room for improvement.\n",
@@ -825,7 +939,9 @@ pub fn change_to_warrior(gs: &mut GameState, cn: usize) {
     // Check strength requirement
     let strength = gs.characters[cn].attrib[AT_STREN as usize][0];
     if strength < 60 {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Yellow,
             "Your strength is too low. There is still room for improvement.\n",
@@ -844,7 +960,9 @@ pub fn change_to_warrior(gs: &mut GameState, cn: usize) {
     let new_race = if is_male { 547 } else { 552 };
     God::minor_racechange(gs, cn, new_race);
 
-    gs.do_character_log(
+    do_character_log(
+        &gs.characters,
+        &mut gs.outbox,
         cn,
         core::types::FontColor::Yellow,
         &format!(
@@ -868,7 +986,9 @@ pub fn change_to_sorcerer(gs: &mut GameState, cn: usize) {
     // Check willpower requirement
     let willpower = gs.characters[cn].attrib[AT_WILL as usize][0];
     if willpower < 60 {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Yellow,
             "Your willpower is too low. There is still room for improvement.\n",
@@ -879,7 +999,9 @@ pub fn change_to_sorcerer(gs: &mut GameState, cn: usize) {
     // Check intuition requirement
     let intuition = gs.characters[cn].attrib[AT_INT as usize][0];
     if intuition < 60 {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Yellow,
             "Your intuition is too low. There is still room for improvement.\n",
@@ -898,7 +1020,9 @@ pub fn change_to_sorcerer(gs: &mut GameState, cn: usize) {
     let new_race = if is_male { 546 } else { 551 };
     God::minor_racechange(gs, cn, new_race);
 
-    gs.do_character_log(
+    do_character_log(
+        &gs.characters,
+        &mut gs.outbox,
         cn,
         core::types::FontColor::Yellow,
         &format!(
@@ -935,7 +1059,9 @@ pub fn shrine_of_change(gs: &mut GameState, cn: usize, _item_idx: usize) -> bool
 
     let citem = gs.characters[cn].citem as usize;
     if citem == 0 || (citem & 0x80000000) != 0 {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Yellow,
             "Read the notes, my friend.\n",
@@ -956,7 +1082,9 @@ pub fn shrine_of_change(gs: &mut GameState, cn: usize, _item_idx: usize) -> bool
         } else if (kindred as u32 & traits::KIN_HARAKIM) != 0 {
             change_to_archharakim(gs, cn);
         } else {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Yellow,
                 "You are neither Templar nor Harakim.\n",
@@ -970,7 +1098,9 @@ pub fn shrine_of_change(gs: &mut GameState, cn: usize, _item_idx: usize) -> bool
         if (kindred as u32 & traits::KIN_MERCENARY) != 0 {
             change_to_warrior(gs, cn);
         } else {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Yellow,
                 "You are not a Mercenary.\n",
@@ -984,7 +1114,9 @@ pub fn shrine_of_change(gs: &mut GameState, cn: usize, _item_idx: usize) -> bool
         if (kindred as u32 & traits::KIN_MERCENARY) != 0 {
             change_to_sorcerer(gs, cn);
         } else {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Yellow,
                 "You are not a Mercenary.\n",
@@ -993,7 +1125,9 @@ pub fn shrine_of_change(gs: &mut GameState, cn: usize, _item_idx: usize) -> bool
         return false;
     }
 
-    gs.do_character_log(
+    do_character_log(
+        &gs.characters,
+        &mut gs.outbox,
         cn,
         core::types::FontColor::Yellow,
         "Read the notes, my friend.\n",
@@ -1051,7 +1185,9 @@ pub fn explorer_point(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
         gs.characters[cn].data[49] |= data3 as i32;
         gs.characters[cn].luck += 10;
 
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Red,
             "You found a new exploration point!\n",
@@ -1078,7 +1214,9 @@ pub fn explorer_point(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
         gs.do_give_exp(cn, exp as i32, 0, -1);
         crate::player::commands::resend_completion_data_for_character(gs, cn);
     } else {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Yellow,
             "Hmm. Seems somewhat familiar. You've been here before...\n",
@@ -1273,7 +1411,14 @@ mod tests {
             write_ascii_into_fixed(&mut gs.items[real_point].description, "ONE FIRE POINT");
             gs.characters[cn].citem = real_point as u32;
 
-            assert!(!use_shrine(gs, cn, 0));
+            assert!(!use_shrine(
+                &mut gs.items,
+                &mut gs.characters,
+                &mut gs.effects,
+                &mut gs.outbox,
+                cn,
+                0
+            ));
 
             assert_eq!(gs.characters[cn].data[70], 1);
             assert_eq!(gs.items[real_point].used, USE_EMPTY);
@@ -1283,7 +1428,14 @@ mod tests {
             write_ascii_into_fixed(&mut gs.items[fake_point].description, "ONE FAKE POINT");
             gs.characters[cn].citem = fake_point as u32;
 
-            assert!(!use_shrine(gs, cn, 0));
+            assert!(!use_shrine(
+                &mut gs.items,
+                &mut gs.characters,
+                &mut gs.effects,
+                &mut gs.outbox,
+                cn,
+                0
+            ));
 
             assert_eq!(gs.characters[cn].data[70], 1);
             assert_eq!(gs.items[fake_point].used, USE_EMPTY);

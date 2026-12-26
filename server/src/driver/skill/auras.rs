@@ -4,6 +4,8 @@ use crate::chlog;
 use crate::effect::EffectManager;
 use crate::game_state::GameState;
 use crate::god::God;
+use crate::state::combat::may_aoe_attack;
+use crate::state::logging::do_character_log;
 use core::constants::{CharacterFlags, ItemFlags, TICKS};
 use core::skills::{SK_RESIST, SK_SOUL_REFLECTION, SK_SOUL_REFLECTION2};
 use core::types::FontColor;
@@ -18,7 +20,10 @@ const SOUL_REFLECTION_FEAR_TICKS: i32 = TICKS * 10;
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state.
+/// * `map` - World map tiles.
+/// * `items` - Item table.
+/// * `item_templates` - Item template table.
+/// * `characters` - Character table.
 /// * `cn` - Caster character index.
 /// * `co` - NPC being terrified.
 /// * `power` - Caster's Soul Reflection power.
@@ -27,12 +32,20 @@ const SOUL_REFLECTION_FEAR_TICKS: i32 = TICKS * 10;
 ///
 /// * `true` when the marker was attached, `false` if item creation failed or
 ///   the spell was neutralised (e.g. a no-magic tile).
-fn attach_fear(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool {
-    let Some(in_) = God::create_item(gs, 1) else {
+fn attach_fear(
+    map: &[core::types::Map],
+    items: &mut [core::types::Item],
+    item_templates: &[core::types::Item],
+    characters: &mut [core::types::Character],
+    cn: usize,
+    co: usize,
+    power: i32,
+) -> bool {
+    let Some(in_) = God::create_item(items, item_templates, characters, 1) else {
         log::error!("god_create_item failed in skill_soul_reflection");
         return false;
     };
-    let item = &mut gs.items[in_];
+    let item = &mut items[in_];
     let name = b"Terrified";
     item.name = [0; 40];
     item.name[..name.len()].copy_from_slice(name);
@@ -43,7 +56,7 @@ fn attach_fear(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool {
     item.temp = SK_SOUL_REFLECTION2 as u16;
     item.power = power.max(0) as u32;
     item.data[0] = cn as u32;
-    add_spell(gs, co, in_) != 0
+    add_spell(map, items, characters, co, in_) != 0
 }
 
 /// Active hostile AoE: Soul Reflection. Terrifies nearby NPCs, causing them to
@@ -55,11 +68,23 @@ fn attach_fear(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool {
 /// * `gs` - Active game state used for endurance costs, nearby target lookup, and NPC fear state.
 /// * `cn` - Caster character index.
 pub fn skill_soul_reflection(gs: &mut GameState, cn: usize) {
-    if skill_on_cooldown(gs, cn, SK_SOUL_REFLECTION as u16) {
+    if skill_on_cooldown(
+        &gs.items,
+        &gs.characters,
+        &mut gs.outbox,
+        cn,
+        SK_SOUL_REFLECTION as u16,
+    ) {
         return;
     }
     if gs.characters[cn].a_end < 150 * 1000 {
-        gs.do_character_log(cn, FontColor::Red, "You're too exhausted!\n");
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
+            cn,
+            FontColor::Red,
+            "You're too exhausted!\n",
+        );
         return;
     }
     gs.characters[cn].a_end -= 150 * 1000;
@@ -89,13 +114,27 @@ pub fn skill_soul_reflection(gs: &mut GameState, cn: usize) {
             if (gs.characters[co].flags & CharacterFlags::Immortal.bits()) != 0 {
                 continue;
             }
-            if !gs.may_aoe_attack(cn, co) {
+            if !may_aoe_attack(&gs.map, &gs.characters, &mut gs.outbox, cn, co) {
                 continue;
             }
-            if power < effective_resist(gs, cn, i32::from(gs.characters[co].skill[SK_RESIST][5])) {
+            if power
+                < effective_resist(
+                    &gs.talent_runtime,
+                    cn,
+                    i32::from(gs.characters[co].skill[SK_RESIST][5]),
+                )
+            {
                 continue;
             }
-            if !attach_fear(gs, cn, co, power) {
+            if !attach_fear(
+                &gs.map,
+                &mut gs.items,
+                &gs.item_templates,
+                &mut gs.characters,
+                cn,
+                co,
+                power,
+            ) {
                 continue;
             }
 
@@ -104,12 +143,14 @@ pub fn skill_soul_reflection(gs: &mut GameState, cn: usize) {
             gs.characters[co].data[92] = gs.characters[co].data[92].max(TICKS * 60);
             gs.characters[co].goto_x = 0;
             gs.characters[co].goto_y = 0;
-            crate::driver::npc_flee_from(gs, co, cn);
+            crate::driver::npc_flee_from(&gs.map, &gs.items, &mut gs.characters, co, cn);
             routed += 1;
         }
     }
 
-    gs.do_character_log(
+    do_character_log(
+        &gs.characters,
+        &mut gs.outbox,
         cn,
         FontColor::Green,
         &format!(
@@ -119,10 +160,13 @@ pub fn skill_soul_reflection(gs: &mut GameState, cn: usize) {
     );
     chlog!(cn, "Cast Soul Reflection ({} routed)", routed);
 
-    EffectManager::fx_add_effect(gs, 7, 0, caster_x, caster_y, 0);
+    EffectManager::fx_add_effect(&mut gs.effects, 7, 0, caster_x, caster_y, 0);
 
     add_skill_cooldown(
-        gs,
+        &gs.map,
+        &mut gs.items,
+        &gs.item_templates,
+        &mut gs.characters,
         cn,
         TICKS * 30,
         SK_SOUL_REFLECTION as u16,
@@ -136,11 +180,23 @@ pub fn skill_soul_reflection(gs: &mut GameState, cn: usize) {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state.
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
+/// * `outbox` - Queue for outgoing player chat and sounds.
+/// * `aura_states` - Active aura state per character.
 /// * `cn` - Character index toggling the aura.
-pub fn skill_curse_aura(gs: &mut GameState, cn: usize) {
+pub fn skill_curse_aura(
+    characters: &[core::types::Character],
+    globals: &core::types::Global,
+    outbox: &mut crate::outbox::Outbox,
+    aura_states: &mut std::collections::HashMap<usize, crate::aura::AuraState>,
+    cn: usize,
+) {
     aura::logic::toggle_aura(
-        gs,
+        characters,
+        globals,
+        outbox,
+        aura_states,
         cn,
         AuraId::CurseAura,
         "You surround yourself with an aura of curses.\n",
@@ -155,11 +211,23 @@ pub fn skill_curse_aura(gs: &mut GameState, cn: usize) {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state.
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
+/// * `outbox` - Queue for outgoing player chat and sounds.
+/// * `aura_states` - Active aura state per character.
 /// * `cn` - Character index toggling the aura.
-pub fn skill_war_banner_aura(gs: &mut GameState, cn: usize) {
+pub fn skill_war_banner_aura(
+    characters: &[core::types::Character],
+    globals: &core::types::Global,
+    outbox: &mut crate::outbox::Outbox,
+    aura_states: &mut std::collections::HashMap<usize, crate::aura::AuraState>,
+    cn: usize,
+) {
     aura::logic::toggle_aura(
-        gs,
+        characters,
+        globals,
+        outbox,
+        aura_states,
         cn,
         AuraId::WarBannerAura,
         "You raise a war banner.\n",
@@ -369,11 +437,23 @@ mod tests {
         with_test_gs(|gs| {
             let (cn, _nr) = add_test_player(gs);
 
-            skill_curse_aura(gs, cn);
-            assert!(has_aura(gs, cn, AuraId::CurseAura));
+            skill_curse_aura(
+                &gs.characters,
+                &gs.globals,
+                &mut gs.outbox,
+                &mut gs.aura_states,
+                cn,
+            );
+            assert!(has_aura(&gs.aura_states, cn, AuraId::CurseAura));
 
-            skill_curse_aura(gs, cn);
-            assert!(!has_aura(gs, cn, AuraId::CurseAura));
+            skill_curse_aura(
+                &gs.characters,
+                &gs.globals,
+                &mut gs.outbox,
+                &mut gs.aura_states,
+                cn,
+            );
+            assert!(!has_aura(&gs.aura_states, cn, AuraId::CurseAura));
         });
     }
 
@@ -382,11 +462,23 @@ mod tests {
         with_test_gs(|gs| {
             let (cn, _nr) = add_test_player(gs);
 
-            skill_war_banner_aura(gs, cn);
-            assert!(has_aura(gs, cn, AuraId::WarBannerAura));
+            skill_war_banner_aura(
+                &gs.characters,
+                &gs.globals,
+                &mut gs.outbox,
+                &mut gs.aura_states,
+                cn,
+            );
+            assert!(has_aura(&gs.aura_states, cn, AuraId::WarBannerAura));
 
-            skill_war_banner_aura(gs, cn);
-            assert!(!has_aura(gs, cn, AuraId::WarBannerAura));
+            skill_war_banner_aura(
+                &gs.characters,
+                &gs.globals,
+                &mut gs.outbox,
+                &mut gs.aura_states,
+                cn,
+            );
+            assert!(!has_aura(&gs.aura_states, cn, AuraId::WarBannerAura));
         });
     }
 
@@ -395,11 +487,23 @@ mod tests {
         with_test_gs(|gs| {
             let (cn, _nr) = add_test_player(gs);
 
-            skill_curse_aura(gs, cn);
-            skill_war_banner_aura(gs, cn);
+            skill_curse_aura(
+                &gs.characters,
+                &gs.globals,
+                &mut gs.outbox,
+                &mut gs.aura_states,
+                cn,
+            );
+            skill_war_banner_aura(
+                &gs.characters,
+                &gs.globals,
+                &mut gs.outbox,
+                &mut gs.aura_states,
+                cn,
+            );
 
-            assert!(has_aura(gs, cn, AuraId::WarBannerAura));
-            assert!(!has_aura(gs, cn, AuraId::CurseAura));
+            assert!(has_aura(&gs.aura_states, cn, AuraId::WarBannerAura));
+            assert!(!has_aura(&gs.aura_states, cn, AuraId::CurseAura));
         });
     }
 

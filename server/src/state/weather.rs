@@ -8,6 +8,7 @@
 //! See [`docs/server/DESIGN.md`](../../../docs/server/DESIGN.md) for the
 //! protocol overview and [`core::weather`] for the wire-format constants.
 
+use crate::state::logging::do_character_log;
 use core::server_commands::ServerCommandType;
 use core::weather::{WeatherFlags, WeatherKind};
 use core::weather_areas::{self, AREA_WEATHER_PROFILES};
@@ -129,9 +130,13 @@ pub fn clear_weather(gs: &mut GameState, player_id: usize) {
 ///
 /// # Arguments
 ///
-/// * `gs` - Mutable game state.
-pub fn area_weather_system_tick(gs: &mut GameState) {
-    area_weather_system_tick_with_rng(gs, random_mod);
+/// * `globals` - Global server state.
+/// * `area_weather` - Per-area weather state.
+pub fn area_weather_system_tick(
+    globals: &core::types::Global,
+    area_weather: &mut [crate::state::weather::AreaWeatherRuntime],
+) {
+    area_weather_system_tick_with_rng(globals, area_weather, random_mod);
 }
 
 /// Implementation of [`area_weather_system_tick`] with the RNG injected as a
@@ -140,12 +145,17 @@ pub fn area_weather_system_tick(gs: &mut GameState) {
 ///
 /// # Arguments
 ///
-/// * `gs` - Mutable game state.
+/// * `globals` - Global server state.
+/// * `area_weather` - Per-area weather state.
 /// * `rng` - Given an exclusive upper bound, returns a value in `[0, bound)`.
-fn area_weather_system_tick_with_rng(gs: &mut GameState, mut rng: impl FnMut(u32) -> u32) {
-    let ticker = gs.globals.ticker as u32;
+fn area_weather_system_tick_with_rng(
+    globals: &core::types::Global,
+    area_weather: &mut [crate::state::weather::AreaWeatherRuntime],
+    mut rng: impl FnMut(u32) -> u32,
+) {
+    let ticker = globals.ticker as u32;
     for (idx, profile) in AREA_WEATHER_PROFILES.iter().enumerate() {
-        let Some(runtime) = gs.area_weather.get_mut(idx) else {
+        let Some(runtime) = area_weather.get_mut(idx) else {
             continue;
         };
 
@@ -299,13 +309,25 @@ pub fn weather_tick(gs: &mut GameState, nr: usize) {
 
     if target_kind != WeatherKind::None && target_kind != prev_kind {
         if let Some(msg) = core::weather::weather_start_message(target_kind) {
-            gs.do_character_log(cn, core::types::FontColor::Blue, msg);
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
+                cn,
+                core::types::FontColor::Blue,
+                msg,
+            );
         }
     } else if target_kind == WeatherKind::None
         && prev_kind != WeatherKind::None
         && let Some(msg) = core::weather::weather_stop_message(prev_kind)
     {
-        gs.do_character_log(cn, core::types::FontColor::Blue, msg);
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
+            cn,
+            core::types::FontColor::Blue,
+            msg,
+        );
     }
 }
 
@@ -522,7 +544,7 @@ mod tests {
             gs.globals.ticker = 0;
             // Roll 0 always satisfies "trigger_roll < trigger_chance" (chance > 0)
             // and always picks the first candidate / minimum duration.
-            area_weather_system_tick_with_rng(gs, |_bound| 0);
+            area_weather_system_tick_with_rng(&gs.globals, &mut gs.area_weather, |_bound| 0);
 
             let strange_forest_idx = weather_areas::area_weather_profile_index_for(550, 320)
                 .expect("Strange Forest profile");
@@ -538,7 +560,7 @@ mod tests {
             // Advance past expiry; the expiry-clear branch always short-circuits
             // before any re-trigger roll for that same area/tick.
             gs.globals.ticker = active.expire_tick as i32;
-            area_weather_system_tick_with_rng(gs, |_bound| 0);
+            area_weather_system_tick_with_rng(&gs.globals, &mut gs.area_weather, |_bound| 0);
             assert!(
                 gs.area_weather[strange_forest_idx].active.is_none(),
                 "expired weather should clear"
@@ -550,7 +572,7 @@ mod tests {
     fn area_weather_system_tick_sets_ignore_indoor_fade_for_pentagram_quest() {
         with_test_gs(|gs| {
             gs.globals.ticker = 0;
-            area_weather_system_tick_with_rng(gs, |_bound| 0);
+            area_weather_system_tick_with_rng(&gs.globals, &mut gs.area_weather, |_bound| 0);
 
             let idx = weather_areas::area_weather_profile_index_for(300, 400)
                 .expect("Pentagram Quest profile");
@@ -577,7 +599,7 @@ mod tests {
             gs.globals.ticker = 0;
             // A roll always >= any trigger_chance_per_eval (all configured
             // profiles use chances well under 1000) should never trigger.
-            area_weather_system_tick_with_rng(gs, |_bound| 1000);
+            area_weather_system_tick_with_rng(&gs.globals, &mut gs.area_weather, |_bound| 1000);
             assert!(
                 gs.area_weather.iter().all(|r| r.active.is_none()),
                 "no area should have triggered"

@@ -1,3 +1,5 @@
+use crate::state::stats::do_update_char;
+use crate::state::visibility::{compute_dlight, do_add_light, remove_lights};
 use core::{
     constants::{
         AT_AGIL, AT_BRAVE, AT_INT, AT_STREN, AT_WILL, DX_DOWN, MAXCHARS, MAXEFFECT, MAXITEM,
@@ -42,21 +44,42 @@ pub fn execute_world_action(
             "populate completed".to_owned()
         }
         WorldActionKind::WipeRuntime => {
-            pop_wipe(gs);
+            pop_wipe(
+                &mut gs.items,
+                &mut gs.characters,
+                &mut gs.effects,
+                &mut gs.globals,
+            );
             "runtime world state wiped".to_owned()
         }
         WorldActionKind::RebuildLights => {
-            init_lights(gs);
+            init_lights(
+                &mut gs.map,
+                &gs.items,
+                &gs.characters,
+                &gs.globals,
+                &mut gs.see_map,
+                &mut gs.vis,
+            );
             "map lighting rebuilt".to_owned()
         }
         WorldActionKind::SyncPlayerSkills => {
-            pop_skill(gs);
+            pop_skill(&mut gs.characters, &gs.character_templates);
             "player skills synchronized".to_owned()
         }
         WorldActionKind::PlaceMapItemFromTemplate { x, y, template_id } => {
             place_map_item_from_template(gs, *x, *y, *template_id)?
         }
-        WorldActionKind::ClearMapItem { x, y } => clear_map_item(gs, *x, *y)?,
+        WorldActionKind::ClearMapItem { x, y } => clear_map_item(
+            &mut gs.map,
+            &mut gs.items,
+            &gs.characters,
+            &gs.globals,
+            &mut gs.see_map,
+            &mut gs.vis,
+            *x,
+            *y,
+        )?,
         WorldActionKind::ResetChar { template_id } => {
             if !(1..MAXTCHARS).contains(template_id) {
                 return Err(format!("character template {} out of range", template_id));
@@ -68,7 +91,7 @@ pub fn execute_world_action(
             if !(2..MAXTITEM).contains(template_id) {
                 return Err(format!("item template {} out of range", template_id));
             }
-            reset_item(gs, *template_id);
+            reset_item(&mut gs.map, &mut gs.items, &gs.item_templates, *template_id);
             format!("item template {} reset", template_id)
         }
         WorldActionKind::ResetAll => {
@@ -134,14 +157,38 @@ fn place_map_item_from_template(
 
     // Placing over an existing item replaces it rather than erroring.
     if replaced_item_id.is_some() {
-        free_map_item(gs, x, y);
+        free_map_item(
+            &mut gs.map,
+            &mut gs.items,
+            &gs.characters,
+            &gs.globals,
+            &mut gs.see_map,
+            &mut gs.vis,
+            x,
+            y,
+        );
     }
 
-    let Some(item_id) = God::create_item(gs, template_id) else {
+    let Some(item_id) = God::create_item(
+        &mut gs.items,
+        &gs.item_templates,
+        &mut gs.characters,
+        template_id,
+    ) else {
         return Err("no free runtime item slots available".to_owned());
     };
 
-    if !God::drop_item(gs, item_id, x, y) {
+    if !God::drop_item(
+        &mut gs.map,
+        &mut gs.items,
+        &gs.characters,
+        &gs.globals,
+        &mut gs.see_map,
+        &mut gs.vis,
+        item_id,
+        x,
+        y,
+    ) {
         gs.items[item_id] = core::types::Item::default();
         return Err(format!(
             "failed to place allocated item {} at ({x},{y})",
@@ -168,25 +215,46 @@ fn place_map_item_from_template(
 ///
 /// # Arguments
 ///
-/// * `gs` - Mutable game state.
+/// * `map` - World map tiles.
+/// * `items` - Item table.
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
+/// * `see_map` - Per-character visibility caches.
+/// * `vis` - Global visibility scratch state.
 /// * `x` - Tile X coordinate.
 /// * `y` - Tile Y coordinate.
-fn free_map_item(gs: &mut GameState, x: usize, y: usize) {
+fn free_map_item(
+    map: &mut [core::types::Map],
+    items: &mut [core::types::Item],
+    characters: &[core::types::Character],
+    globals: &core::types::Global,
+    see_map: &mut [core::types::SeeMap],
+    vis: &mut crate::state::visibility::VisScratch,
+    x: usize,
+    y: usize,
+) {
     let map_index = x + y * SERVER_MAPX as usize;
-    let item_id = gs.map[map_index].it as usize;
-    if item_id == 0 || item_id >= gs.items.len() {
+    let item_id = map[map_index].it as usize;
+    if item_id == 0 || item_id >= items.len() {
         return;
     }
-    gs.remove_lights(x as i32, y as i32);
-    gs.map[map_index].it = 0;
-    gs.items[item_id] = core::types::Item::default();
+    remove_lights(
+        map, items, characters, globals, see_map, vis, x as i32, y as i32,
+    );
+    map[map_index].it = 0;
+    items[item_id] = core::types::Item::default();
 }
 
 /// Clear one map item and free its runtime item slot.
 ///
 /// # Arguments
 ///
-/// * `gs` - Mutable game state.
+/// * `map` - World map tiles.
+/// * `items` - Item table.
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
+/// * `see_map` - Per-character visibility caches.
+/// * `vis` - Global visibility scratch state.
 /// * `x` - Tile X coordinate.
 /// * `y` - Tile Y coordinate.
 ///
@@ -194,24 +262,33 @@ fn free_map_item(gs: &mut GameState, x: usize, y: usize) {
 ///
 /// * `Ok(message)` when the map item is cleared successfully.
 /// * `Err(message)` when coordinates are invalid or no item is present.
-fn clear_map_item(gs: &mut GameState, x: usize, y: usize) -> Result<String, String> {
+fn clear_map_item(
+    map: &mut [core::types::Map],
+    items: &mut [core::types::Item],
+    characters: &[core::types::Character],
+    globals: &core::types::Global,
+    see_map: &mut [core::types::SeeMap],
+    vis: &mut crate::state::visibility::VisScratch,
+    x: usize,
+    y: usize,
+) -> Result<String, String> {
     if x >= SERVER_MAPX as usize || y >= SERVER_MAPY as usize {
         return Err(format!("map coordinates ({x},{y}) out of range"));
     }
 
     let map_index = x + y * SERVER_MAPX as usize;
-    let item_id = gs.map[map_index].it as usize;
+    let item_id = map[map_index].it as usize;
     if item_id == 0 {
         return Err(format!("tile ({x},{y}) has no item"));
     }
-    if item_id >= gs.items.len() {
+    if item_id >= items.len() {
         return Err(format!(
             "tile ({x},{y}) references out-of-range item {}",
             item_id
         ));
     }
 
-    free_map_item(gs, x, y);
+    free_map_item(map, items, characters, globals, see_map, vis, x, y);
 
     Ok(format!("cleared item {} from ({}, {})", item_id, x, y))
 }
@@ -221,8 +298,20 @@ fn clear_map_item(gs: &mut GameState, x: usize, y: usize) -> Result<String, Stri
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used by this function.
-pub fn init_lights(gs: &mut GameState) {
+/// * `map` - World map tiles.
+/// * `items` - Item table.
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
+/// * `see_map` - Per-character visibility caches.
+/// * `vis` - Global visibility scratch state.
+pub fn init_lights(
+    map: &mut [core::types::Map],
+    items: &[core::types::Item],
+    characters: &[core::types::Character],
+    globals: &core::types::Global,
+    see_map: &mut [core::types::SeeMap],
+    vis: &mut crate::state::visibility::VisScratch,
+) {
     let mut cnt1 = 0;
     let mut cnt2 = 0;
 
@@ -230,8 +319,8 @@ pub fn init_lights(gs: &mut GameState) {
     for y in 0..SERVER_MAPY as usize {
         for x in 0..SERVER_MAPX as usize {
             let m = x + y * SERVER_MAPX as usize;
-            gs.map[m].light = 0;
-            gs.map[m].dlight = 0;
+            map[m].light = 0;
+            map[m].dlight = 0;
         }
     }
 
@@ -241,32 +330,54 @@ pub fn init_lights(gs: &mut GameState) {
             let m = x + y * SERVER_MAPX as usize;
 
             // Compute daylight for indoor tiles first
-            let is_indoors = gs.map[m].flags & u64::from(MF_INDOORS) != 0;
+            let is_indoors = map[m].flags & u64::from(MF_INDOORS) != 0;
 
             if is_indoors {
-                gs.compute_dlight(x as i32, y as i32);
+                compute_dlight(
+                    map, items, characters, globals, see_map, vis, x as i32, y as i32,
+                );
                 cnt2 += 1;
             }
 
             // Then add light from items
-            let in_id = gs.map[m].it;
+            let in_id = map[m].it;
 
             if in_id == 0 {
                 continue;
             }
 
-            let active = gs.items[in_id as usize].active;
-            let light_active = gs.items[in_id as usize].light[1];
-            let light_inactive = gs.items[in_id as usize].light[0];
+            let active = items[in_id as usize].active;
+            let light_active = items[in_id as usize].light[1];
+            let light_inactive = items[in_id as usize].light[0];
 
             if active != 0 {
                 if light_active != 0 {
-                    gs.do_add_light(x as i32, y as i32, i32::from(light_active));
+                    do_add_light(
+                        map,
+                        items,
+                        characters,
+                        globals,
+                        see_map,
+                        vis,
+                        x as i32,
+                        y as i32,
+                        i32::from(light_active),
+                    );
                     cnt1 += 1;
                 }
             } else {
                 if light_inactive != 0 {
-                    gs.do_add_light(x as i32, y as i32, i32::from(light_inactive));
+                    do_add_light(
+                        map,
+                        items,
+                        characters,
+                        globals,
+                        see_map,
+                        vis,
+                        x as i32,
+                        y as i32,
+                        i32::from(light_inactive),
+                    );
                     cnt1 += 1;
                 }
             }
@@ -279,35 +390,43 @@ pub fn init_lights(gs: &mut GameState) {
 /// Create an item for a character using an explicit game-state borrow.
 ///
 /// # Arguments
-/// * `gs` - Mutable game state.
+/// * `items` - Item table.
+/// * `item_templates` - Item template table.
+/// * `characters` - Character table.
 /// * `temp` - Item template id.
 /// * `cn` - Character receiving or influencing the item roll.
 ///
 /// # Returns
 ///
 /// * Value returned by `pop_create_item`.
-pub fn pop_create_item(gs: &mut GameState, temp: usize, cn: usize) -> usize {
+pub fn pop_create_item(
+    items: &mut [core::types::Item],
+    item_templates: &[core::types::Item],
+    characters: &mut [core::types::Character],
+    temp: usize,
+    cn: usize,
+) -> usize {
     let mut in_id = 0;
-    let alignment = gs.characters[cn].alignment;
+    let alignment = characters[cn].alignment;
 
     // First check: Gorn uniques (1/150 chance)
     if in_id == 0 && alignment < 0 && helpers::random_mod(150) == 0 {
         in_id = match temp {
-            27 => God::create_item(gs, 542),  // bronze dagger
-            28 => God::create_item(gs, 543),  // steel dagger
-            29 => God::create_item(gs, 544),  // gold dagger
-            30 => God::create_item(gs, 545),  // crystal dagger
-            523 => God::create_item(gs, 546), // titan dagger
-            31 => God::create_item(gs, 547),  // bronze sword
-            32 => God::create_item(gs, 548),  // steel sword
-            33 => God::create_item(gs, 549),  // gold sword
-            34 => God::create_item(gs, 550),  // crystal sword
-            524 => God::create_item(gs, 551), // titan sword
-            35 => God::create_item(gs, 552),  // bronze two
-            36 => God::create_item(gs, 553),  // steel two
-            37 => God::create_item(gs, 554),  // gold two
-            38 => God::create_item(gs, 555),  // crystal two
-            125 => God::create_item(gs, 556), // titan two
+            27 => God::create_item(items, item_templates, characters, 542), // bronze dagger
+            28 => God::create_item(items, item_templates, characters, 543), // steel dagger
+            29 => God::create_item(items, item_templates, characters, 544), // gold dagger
+            30 => God::create_item(items, item_templates, characters, 545), // crystal dagger
+            523 => God::create_item(items, item_templates, characters, 546), // titan dagger
+            31 => God::create_item(items, item_templates, characters, 547), // bronze sword
+            32 => God::create_item(items, item_templates, characters, 548), // steel sword
+            33 => God::create_item(items, item_templates, characters, 549), // gold sword
+            34 => God::create_item(items, item_templates, characters, 550), // crystal sword
+            524 => God::create_item(items, item_templates, characters, 551), // titan sword
+            35 => God::create_item(items, item_templates, characters, 552), // bronze two
+            36 => God::create_item(items, item_templates, characters, 553), // steel two
+            37 => God::create_item(items, item_templates, characters, 554), // gold two
+            38 => God::create_item(items, item_templates, characters, 555), // crystal two
+            125 => God::create_item(items, item_templates, characters, 556), // titan two
             _ => None,
         }
         .unwrap_or(0);
@@ -316,21 +435,21 @@ pub fn pop_create_item(gs: &mut GameState, temp: usize, cn: usize) -> usize {
     // Second check: Kwai uniques (1/150 chance)
     if in_id == 0 && alignment < 0 && helpers::random_mod(150) == 0 {
         in_id = match temp {
-            27 => God::create_item(gs, 527),  // bronze dagger
-            28 => God::create_item(gs, 528),  // steel dagger
-            29 => God::create_item(gs, 529),  // gold dagger
-            30 => God::create_item(gs, 530),  // crystal dagger
-            523 => God::create_item(gs, 531), // titan dagger
-            31 => God::create_item(gs, 532),  // bronze sword
-            32 => God::create_item(gs, 533),  // steel sword
-            33 => God::create_item(gs, 534),  // gold sword
-            34 => God::create_item(gs, 535),  // crystal sword
-            524 => God::create_item(gs, 536), // titan sword
-            35 => God::create_item(gs, 537),  // bronze two
-            36 => God::create_item(gs, 538),  // steel two
-            37 => God::create_item(gs, 539),  // gold two
-            38 => God::create_item(gs, 540),  // crystal two
-            125 => God::create_item(gs, 541), // titan two
+            27 => God::create_item(items, item_templates, characters, 527), // bronze dagger
+            28 => God::create_item(items, item_templates, characters, 528), // steel dagger
+            29 => God::create_item(items, item_templates, characters, 529), // gold dagger
+            30 => God::create_item(items, item_templates, characters, 530), // crystal dagger
+            523 => God::create_item(items, item_templates, characters, 531), // titan dagger
+            31 => God::create_item(items, item_templates, characters, 532), // bronze sword
+            32 => God::create_item(items, item_templates, characters, 533), // steel sword
+            33 => God::create_item(items, item_templates, characters, 534), // gold sword
+            34 => God::create_item(items, item_templates, characters, 535), // crystal sword
+            524 => God::create_item(items, item_templates, characters, 536), // titan sword
+            35 => God::create_item(items, item_templates, characters, 537), // bronze two
+            36 => God::create_item(items, item_templates, characters, 538), // steel two
+            37 => God::create_item(items, item_templates, characters, 539), // gold two
+            38 => God::create_item(items, item_templates, characters, 540), // crystal two
+            125 => God::create_item(items, item_templates, characters, 541), // titan two
             _ => None,
         }
         .unwrap_or(0);
@@ -339,21 +458,21 @@ pub fn pop_create_item(gs: &mut GameState, temp: usize, cn: usize) -> usize {
     // Third check: Purple One uniques (1/150 chance)
     if in_id == 0 && alignment < 0 && helpers::random_mod(150) == 0 {
         in_id = match temp {
-            27 => God::create_item(gs, 572),  // bronze dagger
-            28 => God::create_item(gs, 573),  // steel dagger
-            29 => God::create_item(gs, 574),  // gold dagger
-            30 => God::create_item(gs, 575),  // crystal dagger
-            523 => God::create_item(gs, 576), // titan dagger
-            31 => God::create_item(gs, 577),  // bronze sword
-            32 => God::create_item(gs, 578),  // steel sword
-            33 => God::create_item(gs, 579),  // gold sword
-            34 => God::create_item(gs, 580),  // crystal sword
-            524 => God::create_item(gs, 581), // titan sword
-            35 => God::create_item(gs, 582),  // bronze two
-            36 => God::create_item(gs, 583),  // steel two
-            37 => God::create_item(gs, 584),  // gold two
-            38 => God::create_item(gs, 585),  // crystal two
-            125 => God::create_item(gs, 586), // titan two
+            27 => God::create_item(items, item_templates, characters, 572), // bronze dagger
+            28 => God::create_item(items, item_templates, characters, 573), // steel dagger
+            29 => God::create_item(items, item_templates, characters, 574), // gold dagger
+            30 => God::create_item(items, item_templates, characters, 575), // crystal dagger
+            523 => God::create_item(items, item_templates, characters, 576), // titan dagger
+            31 => God::create_item(items, item_templates, characters, 577), // bronze sword
+            32 => God::create_item(items, item_templates, characters, 578), // steel sword
+            33 => God::create_item(items, item_templates, characters, 579), // gold sword
+            34 => God::create_item(items, item_templates, characters, 580), // crystal sword
+            524 => God::create_item(items, item_templates, characters, 581), // titan sword
+            35 => God::create_item(items, item_templates, characters, 582), // bronze two
+            36 => God::create_item(items, item_templates, characters, 583), // steel two
+            37 => God::create_item(items, item_templates, characters, 584), // gold two
+            38 => God::create_item(items, item_templates, characters, 585), // crystal two
+            125 => God::create_item(items, item_templates, characters, 586), // titan two
             _ => None,
         }
         .unwrap_or(0);
@@ -362,21 +481,21 @@ pub fn pop_create_item(gs: &mut GameState, temp: usize, cn: usize) -> usize {
     // Fourth check: Skua uniques (1/150 chance)
     if in_id == 0 && alignment < 0 && helpers::random_mod(150) == 0 {
         in_id = match temp {
-            27 => God::create_item(gs, 280),  // bronze dagger
-            28 => God::create_item(gs, 281),  // steel dagger
-            29 => God::create_item(gs, 282),  // gold dagger
-            30 => God::create_item(gs, 283),  // crystal dagger
-            523 => God::create_item(gs, 525), // titan dagger
-            31 => God::create_item(gs, 284),  // bronze sword
-            32 => God::create_item(gs, 285),  // steel sword
-            33 => God::create_item(gs, 286),  // gold sword
-            34 => God::create_item(gs, 287),  // crystal sword
-            524 => God::create_item(gs, 526), // titan sword
-            35 => God::create_item(gs, 288),  // bronze two
-            36 => God::create_item(gs, 289),  // steel two
-            37 => God::create_item(gs, 290),  // gold two
-            38 => God::create_item(gs, 291),  // crystal two
-            125 => God::create_item(gs, 292), // titan two
+            27 => God::create_item(items, item_templates, characters, 280), // bronze dagger
+            28 => God::create_item(items, item_templates, characters, 281), // steel dagger
+            29 => God::create_item(items, item_templates, characters, 282), // gold dagger
+            30 => God::create_item(items, item_templates, characters, 283), // crystal dagger
+            523 => God::create_item(items, item_templates, characters, 525), // titan dagger
+            31 => God::create_item(items, item_templates, characters, 284), // bronze sword
+            32 => God::create_item(items, item_templates, characters, 285), // steel sword
+            33 => God::create_item(items, item_templates, characters, 286), // gold sword
+            34 => God::create_item(items, item_templates, characters, 287), // crystal sword
+            524 => God::create_item(items, item_templates, characters, 526), // titan sword
+            35 => God::create_item(items, item_templates, characters, 288), // bronze two
+            36 => God::create_item(items, item_templates, characters, 289), // steel two
+            37 => God::create_item(items, item_templates, characters, 290), // gold two
+            38 => God::create_item(items, item_templates, characters, 291), // crystal two
+            125 => God::create_item(items, item_templates, characters, 292), // titan two
             _ => None,
         }
         .unwrap_or(0);
@@ -384,24 +503,24 @@ pub fn pop_create_item(gs: &mut GameState, temp: usize, cn: usize) -> usize {
 
     // Default: create item from template
     if in_id == 0 {
-        in_id = God::create_item(gs, temp).unwrap_or(0);
+        in_id = God::create_item(items, item_templates, characters, temp).unwrap_or(0);
 
         // Apply item damage for regular items
         if in_id != 0 {
-            let max_damage = gs.items[in_id].max_damage;
+            let max_damage = items[in_id].max_damage;
             if max_damage > 0 {
                 // 50% chance to age the item first
                 if helpers::random_mod(2) == 0 {
-                    gs.items[in_id].current_damage = max_damage + 1;
-                    use_item::item_age(gs, in_id);
+                    items[in_id].current_damage = max_damage + 1;
+                    use_item::item_age(items, in_id);
                 }
                 // Set random damage
-                gs.items[in_id].current_damage = helpers::random_mod(max_damage);
+                items[in_id].current_damage = helpers::random_mod(max_damage);
             }
         }
     } else {
-        let char_name = gs.characters[cn].get_name().to_owned();
-        let item_name = gs.items[in_id].get_name().to_owned();
+        let char_name = characters[cn].get_name().to_owned();
+        let item_name = items[in_id].get_name().to_owned();
         log::info!("{} got unique item {}.", char_name, item_name);
     }
 
@@ -413,15 +532,23 @@ pub fn pop_create_item(gs: &mut GameState, temp: usize, cn: usize) -> usize {
 /// Create a bonus item using an explicit game-state borrow.
 ///
 /// # Arguments
-/// * `gs` - Mutable game state.
+/// * `items` - Item table.
+/// * `item_templates` - Item template table.
+/// * `characters` - Character table.
 /// * `cn` - Character receiving the bonus.
 /// * `_chance` - Legacy chance parameter retained for parity.
 ///
 /// # Returns
 ///
 /// * Value returned by `pop_create_bonus`.
-pub fn pop_create_bonus(gs: &mut GameState, cn: usize, _chance: i32) -> i32 {
-    let points_tot = gs.characters[cn].points_tot;
+pub fn pop_create_bonus(
+    items: &mut [core::types::Item],
+    item_templates: &[core::types::Item],
+    characters: &mut [core::types::Character],
+    cn: usize,
+    _chance: i32,
+) -> i32 {
+    let points_tot = characters[cn].points_tot;
 
     let template = if points_tot > 20000000 {
         // Very high rank items
@@ -489,11 +616,11 @@ pub fn pop_create_bonus(gs: &mut GameState, cn: usize, _chance: i32) -> i32 {
         }
     };
 
-    let in_id = God::create_item(gs, template);
+    let in_id = God::create_item(items, item_templates, characters, template);
 
     if let Some(in_id) = in_id {
-        let char_name = gs.characters[cn].get_name().to_owned();
-        let item_name = gs.items[in_id].get_name().to_owned();
+        let char_name = characters[cn].get_name().to_owned();
+        let item_name = items[in_id].get_name().to_owned();
         log::info!("{} got {} (template={})", char_name, item_name, template);
         in_id as i32
     } else {
@@ -506,14 +633,21 @@ pub fn pop_create_bonus(gs: &mut GameState, cn: usize, _chance: i32) -> i32 {
 /// Create a randomized rainbow belt using an explicit game-state borrow.
 ///
 /// # Arguments
-/// * `gs` - Mutable game state.
+/// * `items` - Item table.
+/// * `item_templates` - Item template table.
+/// * `characters` - Character table.
 /// * `cn` - Character receiving the belt.
 ///
 /// # Returns
 ///
 /// * Value returned by `pop_create_bonus_belt`.
-pub fn pop_create_bonus_belt(gs: &mut GameState, cn: usize) -> i32 {
-    let points_tot = gs.characters[cn].points_tot;
+pub fn pop_create_bonus_belt(
+    items: &mut [core::types::Item],
+    item_templates: &[core::types::Item],
+    characters: &mut [core::types::Character],
+    cn: usize,
+) -> i32 {
+    let points_tot = characters[cn].points_tot;
 
     // Calculate rank (from points2rank - needs to be implemented elsewhere)
     let rank = if points_tot < 1000 {
@@ -526,7 +660,7 @@ pub fn pop_create_bonus_belt(gs: &mut GameState, cn: usize) -> i32 {
         return 0;
     }
 
-    let in_id = God::create_item(gs, 1106); // Rainbow belt template
+    let in_id = God::create_item(items, item_templates, characters, 1106); // Rainbow belt template
     if in_id.is_none() {
         return 0;
     }
@@ -534,7 +668,7 @@ pub fn pop_create_bonus_belt(gs: &mut GameState, cn: usize) -> i32 {
 
     // Customize the belt item (clear template and set sprite/name/description)
     {
-        let item = &mut gs.items[in_id];
+        let item = &mut items[in_id];
         item.temp = 0; // Clear template
         item.sprite[0] = 16964;
         let name_bytes = b"Rainbow Belt";
@@ -562,7 +696,7 @@ pub fn pop_create_bonus_belt(gs: &mut GameState, cn: usize) -> i32 {
 
     // Update item properties
     {
-        let item = &mut gs.items[in_id];
+        let item = &mut items[in_id];
         item.power += 5 * num_skills;
         item.value += 10000 * num_skills;
     }
@@ -577,7 +711,7 @@ pub fn pop_create_bonus_belt(gs: &mut GameState, cn: usize) -> i32 {
         }
 
         {
-            let item = &mut gs.items[in_id];
+            let item = &mut items[in_id];
             match skill_number {
                 // Attributes
                 0 => {
@@ -956,7 +1090,13 @@ pub fn pop_create_char(gs: &mut GameState, template_id: usize, drop: bool) -> Op
             continue;
         }
 
-        let tmp_instance = God::create_item(gs, tmp_template as usize).unwrap_or(0);
+        let tmp_instance = God::create_item(
+            &mut gs.items,
+            &gs.item_templates,
+            &mut gs.characters,
+            tmp_template as usize,
+        )
+        .unwrap_or(0);
         if tmp_instance == 0 {
             flag = true;
             gs.characters[cn].item[m] = 0;
@@ -974,7 +1114,13 @@ pub fn pop_create_char(gs: &mut GameState, template_id: usize, drop: bool) -> Op
             continue;
         }
 
-        let tmp_instance = pop_create_item(gs, tmp_template as usize, cn);
+        let tmp_instance = pop_create_item(
+            &mut gs.items,
+            &gs.item_templates,
+            &mut gs.characters,
+            tmp_template as usize,
+            cn,
+        );
         if tmp_instance == 0 {
             flag = true;
             gs.characters[cn].worn[m] = 0;
@@ -993,7 +1139,13 @@ pub fn pop_create_char(gs: &mut GameState, template_id: usize, drop: bool) -> Op
     // Create carried item (citem) from template.
     let tmp_template = gs.characters[cn].citem;
     if tmp_template != 0 {
-        let tmp_instance = God::create_item(gs, tmp_template as usize).unwrap_or(0);
+        let tmp_instance = God::create_item(
+            &mut gs.items,
+            &gs.item_templates,
+            &mut gs.characters,
+            tmp_template as usize,
+        )
+        .unwrap_or(0);
         if tmp_instance == 0 {
             flag = true;
             gs.characters[cn].citem = 0;
@@ -1006,7 +1158,7 @@ pub fn pop_create_char(gs: &mut GameState, template_id: usize, drop: bool) -> Op
 
     // Roll back if any item creation failed.
     if flag {
-        God::destroy_items(gs, cn);
+        God::destroy_items(&mut gs.items, &mut gs.characters, cn);
         gs.characters[cn].used = USE_EMPTY;
         return None;
     }
@@ -1057,7 +1209,13 @@ pub fn pop_create_char(gs: &mut GameState, template_id: usize, drop: bool) -> Op
             && chance > 0
             && helpers::random_mod(chance as u32) == 0
         {
-            let tmp = pop_create_bonus(gs, cn, chance);
+            let tmp = pop_create_bonus(
+                &mut gs.items,
+                &gs.item_templates,
+                &mut gs.characters,
+                cn,
+                chance,
+            );
             if tmp != 0 {
                 let tmp = tmp as usize;
                 gs.items[tmp].carried = cn as u16;
@@ -1073,7 +1231,8 @@ pub fn pop_create_char(gs: &mut GameState, template_id: usize, drop: bool) -> Op
         if let Some(slot) = first_empty_slot
             && helpers::random_mod(10000) == 0
         {
-            let tmp = pop_create_bonus_belt(gs, cn);
+            let tmp =
+                pop_create_bonus_belt(&mut gs.items, &gs.item_templates, &mut gs.characters, cn);
             if tmp != 0 {
                 let tmp = tmp as usize;
                 gs.items[tmp].carried = cn as u16;
@@ -1091,13 +1250,13 @@ pub fn pop_create_char(gs: &mut GameState, template_id: usize, drop: bool) -> Op
 
         if x < 0 || y < 0 || !God::drop_char(gs, cn, x as usize, y as usize) {
             log::error!("Could not drop char template {}", template_id);
-            God::destroy_items(gs, cn);
+            God::destroy_items(&mut gs.items, &mut gs.characters, cn);
             gs.characters[cn].used = USE_EMPTY;
             return None;
         }
     }
 
-    gs.do_update_char(cn);
+    do_update_char(&mut gs.characters, cn);
     gs.globals.npcs_created += 1;
 
     Some(cn)
@@ -1147,8 +1306,16 @@ pub fn reset_char(gs: &mut GameState, n: usize) {
             log::info!(" --> {} ({}) ({},{})", char_name, cn, x, y);
 
             // Destroy items and remove from map
-            God::destroy_items(gs, cn);
-            player::map::plr_map_remove(gs, cn);
+            God::destroy_items(&mut gs.items, &mut gs.characters, cn);
+            player::map::plr_map_remove(
+                &mut gs.map,
+                &mut gs.items,
+                &mut gs.characters,
+                &gs.globals,
+                &mut gs.see_map,
+                &mut gs.vis,
+                cn,
+            );
 
             // Mark character as unused
             gs.characters[cn].used = USE_EMPTY;
@@ -1183,7 +1350,7 @@ pub fn reset_char(gs: &mut GameState, n: usize) {
             && gs.characters[corpse_cn].temp as usize == n
         {
             log::info!(" --> grave {}", m);
-            God::destroy_items(gs, corpse_cn);
+            God::destroy_items(&mut gs.items, &mut gs.characters, corpse_cn);
             gs.characters[corpse_cn].used = USE_EMPTY;
             gs.items[m].data[0] = 0;
             cnt += 1;
@@ -1201,7 +1368,7 @@ pub fn reset_char(gs: &mut GameState, n: usize) {
         let template_y = gs.character_templates[n].y;
 
         EffectManager::fx_add_effect(
-            gs,
+            &mut gs.effects,
             2,          // Effect type 2 = respawn timer
             TICKS * 10, // 10 seconds delay
             i32::from(template_x),
@@ -1237,20 +1404,24 @@ pub fn skillcost(val: i32, dif: i32, start: i32) -> i32 {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used by this function.
-pub fn pop_skill(gs: &mut GameState) {
+/// * `characters` - Character table.
+/// * `character_templates` - Character template table.
+pub fn pop_skill(
+    characters: &mut [core::types::Character],
+    character_templates: &[core::types::Character],
+) {
     for cn in 1..MAXCHARS {
-        let is_player = (gs.characters[cn].flags & CharacterFlags::Player.bits()) != 0
-            && gs.characters[cn].used == USE_ACTIVE;
+        let is_player = (characters[cn].flags & CharacterFlags::Player.bits()) != 0
+            && characters[cn].used == USE_ACTIVE;
         if !is_player {
             continue;
         }
 
-        let t = gs.characters[cn].temp as usize;
+        let t = characters[cn].temp as usize;
 
-        let template_skills = gs.character_templates[t].skill;
+        let template_skills = character_templates[t].skill;
 
-        player::talent_trees::apply_template_skills(&mut gs.characters[cn], &template_skills, true);
+        player::talent_trees::apply_template_skills(&mut characters[cn], &template_skills, true);
     }
     log::info!("Changed Skills.");
 }
@@ -1260,20 +1431,27 @@ pub fn pop_skill(gs: &mut GameState) {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used by this function.
+/// * `map` - World map tiles.
+/// * `items` - Item table.
+/// * `item_templates` - Item template table.
 /// * `n` - Value passed to `reset_item`.
-pub fn reset_item(gs: &mut GameState, n: usize) {
+pub fn reset_item(
+    map: &mut [core::types::Map],
+    items: &mut [core::types::Item],
+    item_templates: &[core::types::Item],
+    n: usize,
+) {
     if !(2..MAXTITEM).contains(&n) {
         return; // Never reset blank template (1)
     }
 
-    let name = gs.item_templates[n].get_name().to_owned();
+    let name = item_templates[n].get_name().to_owned();
     log::info!("Resetting item {} ({})", n, name);
 
     for in_id in 1..MAXITEM {
-        let used = gs.items[in_id].used;
-        let item_temp = gs.items[in_id].temp;
-        let is_spell = (gs.items[in_id].flags & ItemFlags::IF_SPELL.bits()) != 0;
+        let used = items[in_id].used;
+        let item_temp = items[in_id].temp;
+        let is_spell = (items[in_id].flags & ItemFlags::IF_SPELL.bits()) != 0;
 
         if used != USE_ACTIVE {
             continue;
@@ -1288,16 +1466,16 @@ pub fn reset_item(gs: &mut GameState, n: usize) {
             continue;
         }
 
-        let item_name = gs.items[in_id].get_name().to_owned();
-        let carried = gs.items[in_id].carried;
-        let x = gs.items[in_id].x;
-        let y = gs.items[in_id].y;
+        let item_name = items[in_id].get_name().to_owned();
+        let carried = items[in_id].carried;
+        let x = items[in_id].x;
+        let y = items[in_id].y;
 
         log::info!(" --> {} ({}) ({}, {},{})", item_name, in_id, carried, x, y);
 
         // Check if item should be reset or removed
-        let template_flags = gs.item_templates[n].flags;
-        let template_sprite = gs.item_templates[n].sprite[0];
+        let template_flags = item_templates[n].flags;
+        let template_sprite = item_templates[n].sprite[0];
 
         let should_reset = (template_flags
             & (ItemFlags::IF_TAKE.bits()
@@ -1310,32 +1488,32 @@ pub fn reset_item(gs: &mut GameState, n: usize) {
 
         if should_reset {
             // Reset item from template (for takeable/interactive items or carried items)
-            let item_template = gs.item_templates[n];
+            let item_template = item_templates[n];
 
-            let x = gs.items[in_id].x;
-            let y = gs.items[in_id].y;
-            let carried = gs.items[in_id].carried;
+            let x = items[in_id].x;
+            let y = items[in_id].y;
+            let carried = items[in_id].carried;
 
-            gs.items[in_id] = item_template;
-            gs.items[in_id].x = x;
-            gs.items[in_id].y = y;
-            gs.items[in_id].carried = carried;
-            gs.items[in_id].temp = n as u16;
+            items[in_id] = item_template;
+            items[in_id].x = x;
+            items[in_id].y = y;
+            items[in_id].carried = carried;
+            items[in_id].temp = n as u16;
         } else {
             // Remove item and place floor sprite (for non-interactive map items)
             let map_index = x as usize + y as usize * SERVER_MAPX as usize;
 
-            gs.map[map_index].it = 0;
-            gs.map[map_index].fsprite = template_sprite as u16;
+            map[map_index].it = 0;
+            map[map_index].fsprite = template_sprite as u16;
 
             if (template_flags & ItemFlags::IF_MOVEBLOCK.bits()) != 0 {
-                gs.map[map_index].flags |= u64::from(MF_MOVEBLOCK);
+                map[map_index].flags |= u64::from(MF_MOVEBLOCK);
             }
             if (template_flags & ItemFlags::IF_SIGHTBLOCK.bits()) != 0 {
-                gs.map[map_index].flags |= u64::from(MF_SIGHTBLOCK);
+                map[map_index].flags |= u64::from(MF_SIGHTBLOCK);
             }
 
-            gs.items[in_id].used = USE_EMPTY;
+            items[in_id].used = USE_EMPTY;
         }
     }
 }
@@ -1345,12 +1523,18 @@ pub fn reset_item(gs: &mut GameState, n: usize) {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used by this function.
-pub fn reset_changed_items(gs: &mut GameState) {
+/// * `map` - World map tiles.
+/// * `items` - Item table.
+/// * `item_templates` - Item template table.
+pub fn reset_changed_items(
+    map: &mut [core::types::Map],
+    items: &mut [core::types::Item],
+    item_templates: &[core::types::Item],
+) {
     let changelist: Vec<usize> = vec![];
 
     for n in changelist {
-        reset_item(gs, n);
+        reset_item(map, items, item_templates, n);
     }
 }
 
@@ -1383,7 +1567,12 @@ pub fn pop_tick(gs: &mut GameState) {
     // Check for item reset
     let reset_item_id = gs.globals.reset_item;
     if reset_item_id != 0 {
-        reset_item(gs, reset_item_id as usize);
+        reset_item(
+            &mut gs.map,
+            &mut gs.items,
+            &gs.item_templates,
+            reset_item_id as usize,
+        );
         gs.globals.reset_item = 0;
     }
 }
@@ -1395,34 +1584,46 @@ pub fn pop_tick(gs: &mut GameState) {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used by this function.
+/// * `map` - World map tiles.
+/// * `items` - Item table.
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
+/// * `see_map` - Per-character visibility caches.
+/// * `vis` - Global visibility scratch state.
 ///
 /// # Returns
 ///
 /// * Number of enemies removed.
-fn despawn_pentagram_enemies(gs: &mut GameState) -> usize {
+fn despawn_pentagram_enemies(
+    map: &mut [core::types::Map],
+    items: &mut [core::types::Item],
+    characters: &mut [core::types::Character],
+    globals: &core::types::Global,
+    see_map: &mut [core::types::SeeMap],
+    vis: &mut crate::state::visibility::VisScratch,
+) -> usize {
     let mut count = 0;
     for item_idx in 1..MAXITEM {
-        if gs.items[item_idx].used == USE_EMPTY || gs.items[item_idx].driver != 33 {
+        if items[item_idx].used == USE_EMPTY || items[item_idx].driver != 33 {
             continue;
         }
         for slot in 1..4 {
-            let cn = gs.items[item_idx].data[slot] as usize;
+            let cn = items[item_idx].data[slot] as usize;
             if cn == 0 || cn >= MAXCHARS {
                 continue;
             }
-            let ch = &gs.characters[cn];
+            let ch = &characters[cn];
             let linked = ch.used == USE_ACTIVE
                 && ch.data[0] == item_idx as i32
                 && (ch.flags & (CharacterFlags::Body.bits() | CharacterFlags::Player.bits())) == 0;
             if linked {
-                God::destroy_items(gs, cn);
-                player::map::plr_map_remove(gs, cn);
-                gs.characters[cn].used = USE_EMPTY;
+                God::destroy_items(items, characters, cn);
+                player::map::plr_map_remove(map, items, characters, globals, see_map, vis, cn);
+                characters[cn].used = USE_EMPTY;
                 count += 1;
             }
             // Clear stale links too so a recycled slot is never misread later.
-            gs.items[item_idx].data[slot] = 0;
+            items[item_idx].data[slot] = 0;
         }
     }
     count
@@ -1447,7 +1648,14 @@ pub fn reset_all_char_templates(gs: &mut GameState) -> usize {
             count += 1;
         }
     }
-    let penta = despawn_pentagram_enemies(gs);
+    let penta = despawn_pentagram_enemies(
+        &mut gs.map,
+        &mut gs.items,
+        &mut gs.characters,
+        &gs.globals,
+        &mut gs.see_map,
+        &mut gs.vis,
+    );
     log::info!("Despawned {} pentagram enemies", penta);
     count
 }
@@ -1470,7 +1678,7 @@ pub fn pop_reset_all(gs: &mut GameState) {
         let used = gs.item_templates[n].used;
         let driver = gs.item_templates[n].driver;
         if used != USE_EMPTY && driver != 36 && driver != 38 {
-            reset_item(gs, n);
+            reset_item(&mut gs.map, &mut gs.items, &gs.item_templates, n);
         }
     }
     log::info!("Reset all templates");
@@ -1481,42 +1689,50 @@ pub fn pop_reset_all(gs: &mut GameState) {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used by this function.
-pub fn pop_wipe(gs: &mut GameState) {
+/// * `items` - Item table.
+/// * `characters` - Character table.
+/// * `effects` - Effect table.
+/// * `globals` - Global server state.
+pub fn pop_wipe(
+    items: &mut [core::types::Item],
+    characters: &mut [core::types::Character],
+    effects: &mut [core::types::Effect],
+    globals: &mut core::types::Global,
+) {
     // Clear all characters
     for n in 1..MAXCHARS {
-        let is_player = (gs.characters[n].flags & CharacterFlags::Player.bits()) != 0;
+        let is_player = (characters[n].flags & CharacterFlags::Player.bits()) != 0;
 
         if !is_player {
-            gs.characters[n].used = USE_EMPTY;
+            characters[n].used = USE_EMPTY;
         }
     }
 
     // Clear all items
     for n in 1..MAXITEM {
-        gs.items[n].used = USE_EMPTY;
+        items[n].used = USE_EMPTY;
     }
 
     // Clear all effects
     for n in 1..MAXEFFECT {
-        gs.effects[n].used = USE_EMPTY;
+        effects[n].used = USE_EMPTY;
     }
 
     // Reset global statistics
-    gs.globals.players_created = 0;
-    gs.globals.npcs_created = 0;
-    gs.globals.players_died = 0;
-    gs.globals.npcs_died = 0;
-    gs.globals.expire_cnt = 0;
-    gs.globals.expire_run = 0;
-    gs.globals.gc_cnt = 0;
-    gs.globals.gc_run = 0;
-    gs.globals.lost_cnt = 0;
-    gs.globals.lost_run = 0;
-    gs.globals.reset_char = 0;
-    gs.globals.reset_item = 0;
-    gs.globals.total_online_time = 0;
-    gs.globals.uptime = 0;
+    globals.players_created = 0;
+    globals.npcs_created = 0;
+    globals.players_died = 0;
+    globals.npcs_died = 0;
+    globals.expire_cnt = 0;
+    globals.expire_run = 0;
+    globals.gc_cnt = 0;
+    globals.gc_run = 0;
+    globals.lost_cnt = 0;
+    globals.lost_run = 0;
+    globals.reset_char = 0;
+    globals.reset_item = 0;
+    globals.total_online_time = 0;
+    globals.uptime = 0;
 
     log::info!("Wiped all dynamic game data");
 }
@@ -1576,7 +1792,17 @@ mod tests {
             gs.items[pent].data[2] = other as u32;
             gs.items[pent].data[3] = player as u32;
 
-            assert_eq!(despawn_pentagram_enemies(gs), 1);
+            assert_eq!(
+                despawn_pentagram_enemies(
+                    &mut gs.map,
+                    &mut gs.items,
+                    &mut gs.characters,
+                    &gs.globals,
+                    &mut gs.see_map,
+                    &mut gs.vis
+                ),
+                1
+            );
             assert_eq!(gs.characters[enemy].used, USE_EMPTY);
             assert_eq!(gs.characters[other].used, USE_ACTIVE);
             assert_eq!(gs.characters[player].used, USE_ACTIVE);
@@ -1623,7 +1849,17 @@ mod tests {
             let item_id = gs.map[map_index].it as usize;
             assert_ne!(item_id, 0);
 
-            clear_map_item(gs, x, y).expect("clear");
+            clear_map_item(
+                &mut gs.map,
+                &mut gs.items,
+                &gs.characters,
+                &gs.globals,
+                &mut gs.see_map,
+                &mut gs.vis,
+                x,
+                y,
+            )
+            .expect("clear");
 
             assert_eq!(gs.map[map_index].it, 0);
             assert_eq!(gs.items[item_id].used, USE_EMPTY);

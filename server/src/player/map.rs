@@ -1,3 +1,6 @@
+use crate::state::logging::do_character_log;
+use crate::state::stats::char_wears_item;
+use crate::state::visibility::do_add_light;
 use core::{
     constants::{
         CharacterFlags, DANGER_GLYPH_MASK, DangerGlyph, INFRARED, INJURED, INJURED1, INJURED2,
@@ -111,10 +114,23 @@ fn danger_glyph_for(
 /// drivers for stepped-on items when appropriate.
 ///
 /// # Arguments
-/// * `gs` - Active game state used to update map occupancy and lighting.
+/// * `map` - World map tiles.
+/// * `items` - Item table.
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
+/// * `see_map` - Per-character visibility caches.
+/// * `vis` - Global visibility scratch state.
 /// * `cn` - Character index to remove from the map
-pub fn plr_map_remove(gs: &mut GameState, cn: usize) {
-    let ch = gs.characters[cn];
+pub fn plr_map_remove(
+    map: &mut [core::types::Map],
+    items: &mut [core::types::Item],
+    characters: &mut [core::types::Character],
+    globals: &core::types::Global,
+    see_map: &mut [core::types::SeeMap],
+    vis: &mut crate::state::visibility::VisScratch,
+    cn: usize,
+) {
+    let ch = characters[cn];
     let m = (ch.x as usize) + (ch.y as usize) * core::constants::SERVER_MAPX as usize;
     let to_m = (ch.tox as usize) + (ch.toy as usize) * core::constants::SERVER_MAPX as usize;
     let light = ch.light;
@@ -124,23 +140,42 @@ pub fn plr_map_remove(gs: &mut GameState, cn: usize) {
     // Only release slots this character actually holds. `check_valid` relocates
     // a character whose tile is owned by someone else; clearing unconditionally
     // would evict that rightful occupant and leave its tile looking empty.
-    if gs.map[m].ch == cn as u32 {
-        gs.map[m].ch = 0;
+    if map[m].ch == cn as u32 {
+        map[m].ch = 0;
     }
-    if gs.map[to_m].to_ch == cn as u32 {
-        gs.map[to_m].to_ch = 0;
+    if map[to_m].to_ch == cn as u32 {
+        map[to_m].to_ch = 0;
     }
     if light != 0 {
-        gs.do_add_light(i32::from(x), i32::from(y), -i32::from(light));
+        do_add_light(
+            map,
+            items,
+            characters,
+            globals,
+            see_map,
+            vis,
+            i32::from(x),
+            i32::from(y),
+            -i32::from(light),
+        );
     }
     if !is_body {
-        let in_id = gs.map[m].it;
+        let in_id = map[m].it;
         if in_id != 0 {
-            let has_step_action = (gs.items[in_id as usize].flags
+            let has_step_action = (items[in_id as usize].flags
                 & core::constants::ItemFlags::IF_STEPACTION.bits())
                 != 0;
             if has_step_action {
-                driver::step_driver_remove(gs, cn, in_id as usize);
+                driver::step_driver_remove(
+                    map,
+                    items,
+                    characters,
+                    globals,
+                    see_map,
+                    vis,
+                    cn,
+                    in_id as usize,
+                );
             }
         }
     }
@@ -217,7 +252,17 @@ pub fn plr_map_set(gs: &mut GameState, cn: usize) {
                         gs.map[idx].ch = cn as u32;
 
                         if light != 0 {
-                            gs.do_add_light(nx, ny, i32::from(light));
+                            do_add_light(
+                                &mut gs.map,
+                                &gs.items,
+                                &gs.characters,
+                                &gs.globals,
+                                &mut gs.see_map,
+                                &mut gs.vis,
+                                nx,
+                                ny,
+                                i32::from(light),
+                            );
                         }
 
                         return;
@@ -247,7 +292,17 @@ pub fn plr_map_set(gs: &mut GameState, cn: usize) {
                     gs.map[idx].ch = cn as u32;
 
                     if light != 0 {
-                        gs.do_add_light(frx, fry, i32::from(light));
+                        do_add_light(
+                            &mut gs.map,
+                            &gs.items,
+                            &gs.characters,
+                            &gs.globals,
+                            &mut gs.see_map,
+                            &mut gs.vis,
+                            frx,
+                            fry,
+                            i32::from(light),
+                        );
                     }
 
                     return;
@@ -262,7 +317,17 @@ pub fn plr_map_set(gs: &mut GameState, cn: usize) {
                     );
 
                     if current_light != 0 {
-                        gs.do_add_light(i32::from(tx), i32::from(ty), i32::from(current_light));
+                        do_add_light(
+                            &mut gs.map,
+                            &gs.items,
+                            &gs.characters,
+                            &gs.globals,
+                            &mut gs.see_map,
+                            &mut gs.vis,
+                            i32::from(tx),
+                            i32::from(ty),
+                            i32::from(current_light),
+                        );
                     }
                     return;
                 }
@@ -286,8 +351,8 @@ pub fn plr_map_set(gs: &mut GameState, cn: usize) {
         // Check for no magic zone, respect items that exempt char from nomagic
         let is_nomagic = (gs.map[m].flags & u64::from(core::constants::MF_NOMAGIC)) != 0;
 
-        let wears_466 = gs.char_wears_item(cn, 466);
-        let wears_481 = gs.char_wears_item(cn, 481);
+        let wears_466 = char_wears_item(&gs.items, &gs.characters, cn, 466);
+        let wears_481 = char_wears_item(&gs.items, &gs.characters, cn, 481);
 
         if is_nomagic && !wears_466 && !wears_481 {
             // Match original behavior: only apply/remove spells and log once
@@ -300,7 +365,9 @@ pub fn plr_map_set(gs: &mut GameState, cn: usize) {
 
             if became_nomagic {
                 driver::remove_spells(gs, cn);
-                gs.do_character_log(
+                do_character_log(
+                    &gs.characters,
+                    &mut gs.outbox,
                     cn,
                     core::types::FontColor::Red,
                     "You feel your magic fail.\n",
@@ -315,7 +382,9 @@ pub fn plr_map_set(gs: &mut GameState, cn: usize) {
             }
 
             if was_nomagic {
-                gs.do_character_log(
+                do_character_log(
+                    &gs.characters,
+                    &mut gs.outbox,
                     cn,
                     core::types::FontColor::Red,
                     "You feel your magic return.\n",
@@ -330,14 +399,26 @@ pub fn plr_map_set(gs: &mut GameState, cn: usize) {
 
     if !is_body {
         if light != 0 {
-            gs.do_add_light(i32::from(x), i32::from(y), i32::from(light));
+            do_add_light(
+                &mut gs.map,
+                &gs.items,
+                &gs.characters,
+                &gs.globals,
+                &mut gs.see_map,
+                &mut gs.vis,
+                i32::from(x),
+                i32::from(y),
+                i32::from(light),
+            );
         }
 
         // Check for death trap
         let is_deathtrap = (gs.map[m].flags & u64::from(core::constants::MF_DEATHTRAP)) != 0;
 
         if is_deathtrap {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Red,
                 "You entered a Deathtrap!\n",
@@ -1556,7 +1637,15 @@ mod tests {
             gs.map[here].light = 7;
             gs.map[there].to_ch = cn as u32;
 
-            plr_map_remove(gs, cn);
+            plr_map_remove(
+                &mut gs.map,
+                &mut gs.items,
+                &mut gs.characters,
+                &gs.globals,
+                &mut gs.see_map,
+                &mut gs.vis,
+                cn,
+            );
 
             assert_eq!(gs.map[here].ch, 0);
             assert_eq!(gs.map[there].to_ch, 0);

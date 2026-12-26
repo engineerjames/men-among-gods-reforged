@@ -8,6 +8,9 @@ use crate::effect::EffectManager;
 use crate::game_state::GameState;
 use crate::god::God;
 use crate::helpers;
+use crate::state::combat::{may_attack_msg, remember_pvp};
+use crate::state::logging::{char_play_sound, do_character_log};
+use crate::state::visibility::do_char_can_see;
 use core::constants::{CharacterFlags, ItemFlags};
 use core::skills::{SK_IMMUN, SK_RESIST, SK_SENSE, SK_STUN};
 use core::string_operations::c_string_to_str;
@@ -34,14 +37,14 @@ pub fn spell_stun(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool 
         return false;
     }
 
-    let in_opt = God::create_item(gs, 1);
+    let in_opt = God::create_item(&mut gs.items, &gs.item_templates, &mut gs.characters, 1);
     if in_opt.is_none() {
         return false;
     }
     let in_idx = in_opt.unwrap();
 
-    let mut power = spell_immunity(gs, power, i32::from(gs.characters[co].skill[SK_IMMUN][5]));
-    power = spell_race_mod(gs, power, gs.characters[cn].kindred);
+    let mut power = spell_immunity(power, i32::from(gs.characters[co].skill[SK_IMMUN][5]));
+    power = spell_race_mod(&gs.globals, power, gs.characters[cn].kindred);
 
     {
         let mut name_bytes = [0u8; 40];
@@ -60,8 +63,10 @@ pub fn spell_stun(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool 
     }
 
     // Attach before announcing: Seeing Red (or a stronger stun) can reject it.
-    if add_spell(gs, co, in_idx) == 0 {
-        gs.do_character_log(
+    if add_spell(&gs.map, &mut gs.items, &mut gs.characters, co, in_idx) == 0 {
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             FontColor::Green,
             "Magical interference neutralised the stun's effect.\n",
@@ -70,7 +75,9 @@ pub fn spell_stun(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool 
     }
 
     if gs.characters[co].skill[SK_SENSE][5] + 10 > power as u16 {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             co,
             FontColor::Green,
             &format!(
@@ -79,10 +86,18 @@ pub fn spell_stun(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool 
             ),
         );
     } else {
-        gs.do_character_log(co, FontColor::Green, "You have been stunned.\n");
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
+            co,
+            FontColor::Green,
+            "You have been stunned.\n",
+        );
     }
 
-    gs.do_character_log(
+    do_character_log(
+        &gs.characters,
+        &mut gs.outbox,
         cn,
         FontColor::Green,
         &format!(
@@ -110,8 +125,20 @@ pub fn spell_stun(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool 
         0,
     );
 
-    GameState::char_play_sound(gs, co, i32::from(gs.characters[cn].sound) + 7, -150, 0);
-    GameState::char_play_sound(gs, cn, i32::from(gs.characters[cn].sound) + 1, -150, 0);
+    char_play_sound(
+        &mut gs.outbox,
+        co,
+        i32::from(gs.characters[cn].sound) + 7,
+        -150,
+        0,
+    );
+    char_play_sound(
+        &mut gs.outbox,
+        cn,
+        i32::from(gs.characters[cn].sound) + 1,
+        -150,
+        0,
+    );
     chlog!(
         cn,
         "Cast Stun on {} for {} power",
@@ -120,7 +147,7 @@ pub fn spell_stun(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool 
     );
 
     EffectManager::fx_add_effect(
-        gs,
+        &mut gs.effects,
         5,
         0,
         i32::from(gs.characters[co].x),
@@ -142,10 +169,20 @@ pub fn spell_stun(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool 
 ///
 /// * Panics if `cn`, the selected target index, or an adjacent target index is invalid.
 pub fn skill_stun(gs: &mut GameState, cn: usize) {
-    let co = resolve_offensive_target(gs, cn);
+    let co = resolve_offensive_target(
+        &gs.map,
+        &gs.items,
+        &gs.characters,
+        &gs.globals,
+        &mut gs.see_map,
+        &mut gs.vis,
+        cn,
+    );
 
     if cn == co {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Green,
             "You cannot stun yourself!\n",
@@ -153,8 +190,20 @@ pub fn skill_stun(gs: &mut GameState, cn: usize) {
         return;
     }
 
-    if gs.do_char_can_see(cn, co) == 0 {
-        gs.do_character_log(
+    if do_char_can_see(
+        &gs.map,
+        &gs.items,
+        &gs.characters,
+        &gs.globals,
+        &mut gs.see_map,
+        &mut gs.vis,
+        cn,
+        co,
+    ) == 0
+    {
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Green,
             "You cannot see your target.\n",
@@ -162,12 +211,12 @@ pub fn skill_stun(gs: &mut GameState, cn: usize) {
         return;
     }
 
-    gs.remember_pvp(cn, co);
-    if is_exhausted(gs, cn) {
+    remember_pvp(&gs.map, &mut gs.characters, &gs.globals, cn, co);
+    if is_exhausted(&gs.items, &gs.characters, &mut gs.outbox, cn) {
         return;
     }
 
-    if !gs.may_attack_msg(cn, co, true) {
+    if !may_attack_msg(&gs.map, &gs.characters, &mut gs.outbox, cn, co, true) {
         chlog!(
             cn,
             "Prevented from attacking {}",
@@ -176,22 +225,29 @@ pub fn skill_stun(gs: &mut GameState, cn: usize) {
         return;
     }
 
-    if spellcost(gs, cn, 20) != 0 {
+    if spellcost(&mut gs.characters, &mut gs.outbox, cn, 20) != 0 {
         return;
     }
 
     if chance_base(
-        gs,
+        &gs.characters,
+        &mut gs.outbox,
         cn,
         i32::from(gs.characters[cn].skill[SK_STUN][5]),
         12,
-        effective_resist(gs, cn, i32::from(gs.characters[co].skill[SK_RESIST][5])),
+        effective_resist(
+            &gs.talent_runtime,
+            cn,
+            i32::from(gs.characters[co].skill[SK_RESIST][5]),
+        ),
     ) != 0
     {
         if cn != co
             && gs.characters[co].skill[SK_SENSE][5] > gs.characters[cn].skill[SK_STUN][5] + 5
         {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 co,
                 core::types::FontColor::Green,
                 &format!(
@@ -214,7 +270,13 @@ pub fn skill_stun(gs: &mut GameState, cn: usize) {
     }
 
     if (gs.characters[co].flags & CharacterFlags::Immortal.bits()) != 0 {
-        gs.do_character_log(cn, core::types::FontColor::Red, "You lost your focus.\n");
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
+            cn,
+            core::types::FontColor::Red,
+            "You lost your focus.\n",
+        );
         return;
     }
 
@@ -239,7 +301,7 @@ pub fn skill_stun(gs: &mut GameState, cn: usize) {
             let o_rand = helpers::random_mod_i32(20);
             if i32::from(gs.characters[cn].skill[SK_STUN][5]) + s_rand
                 > effective_resist(
-                    gs,
+                    &gs.talent_runtime,
                     cn,
                     i32::from(gs.characters[maybe_co].skill[SK_RESIST][5]),
                 ) + o_rand
@@ -255,14 +317,21 @@ pub fn skill_stun(gs: &mut GameState, cn: usize) {
     }
 
     EffectManager::fx_add_effect(
-        gs,
+        &mut gs.effects,
         7,
         0,
         i32::from(gs.characters[cn].x),
         i32::from(gs.characters[cn].y),
         0,
     );
-    add_exhaust(gs, cn, core::constants::TICKS * 3);
+    add_exhaust(
+        &gs.map,
+        &mut gs.items,
+        &gs.item_templates,
+        &mut gs.characters,
+        cn,
+        core::constants::TICKS * 3,
+    );
 }
 
 #[cfg(test)]
@@ -358,7 +427,7 @@ mod tests {
 
             assert_eq!(gs.characters[cn].a_mana, 80_000);
             assert!(active_spell_item(gs, co, SK_STUN).is_none());
-            assert!(!is_exhausted(gs, cn));
+            assert!(!is_exhausted(&gs.items, &gs.characters, &mut gs.outbox, cn));
         });
     }
 }

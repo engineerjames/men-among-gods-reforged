@@ -7,6 +7,9 @@ use crate::chlog;
 use crate::effect::EffectManager;
 use crate::game_state::GameState;
 use crate::helpers;
+use crate::state::combat::{may_aoe_attack, remember_pvp};
+use crate::state::logging::{char_play_sound, do_area_sound, do_character_log};
+use crate::state::visibility::do_char_can_see;
 use core::constants::{CT_COMPANION, CharacterFlags};
 use core::skills::{SK_ANGUISH_LAVA, SK_BLAST, SK_IMMUN, SK_SPELLCASTER_KINDRED_SPIRIT};
 use core::traits::{KIN_ARCHHARAKIM, KIN_HARAKIM};
@@ -16,37 +19,43 @@ use core::types::{Character, FontColor};
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state containing owner and companion state.
+/// * `characters` - Character table.
 /// * `cn` - Caster character index.
 ///
 /// # Returns
 ///
 /// * `true` for ghost companions whose owner has Spellcaster Kindred Spirit.
-fn blast_uses_endurance(gs: &GameState, cn: usize) -> bool {
-    if gs.characters[cn].temp != CT_COMPANION as u16 {
+fn blast_uses_endurance(characters: &[core::types::Character], cn: usize) -> bool {
+    if characters[cn].temp != CT_COMPANION as u16 {
         return false;
     }
-    let owner = gs.characters[cn].data[63] as usize;
+    let owner = characters[cn].data[63] as usize;
     Character::is_sane_character(owner)
-        && gs.characters[owner].skill[SK_SPELLCASTER_KINDRED_SPIRIT][0] != 0
+        && characters[owner].skill[SK_SPELLCASTER_KINDRED_SPIRIT][0] != 0
 }
 
 /// Consumes the appropriate resource for a Blast cast.
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state containing caster resources.
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
 /// * `cn` - Caster character index.
 /// * `cost` - Base spell cost in whole resource units.
 ///
 /// # Returns
 ///
 /// * `0` when the resource was consumed successfully, otherwise `-1`.
-pub(super) fn spellcost_blast(gs: &mut GameState, cn: usize, cost: i32) -> i32 {
-    if blast_uses_endurance(gs, cn) {
-        spellcost_endurance(gs, cn, cost)
+pub(super) fn spellcost_blast(
+    characters: &mut [core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+    cost: i32,
+) -> i32 {
+    if blast_uses_endurance(characters, cn) {
+        spellcost_endurance(characters, outbox, cn, cost)
     } else {
-        spellcost(gs, cn, cost)
+        spellcost(characters, outbox, cn, cost)
     }
 }
 
@@ -61,20 +70,52 @@ pub(super) fn spellcost_blast(gs: &mut GameState, cn: usize, cost: i32) -> i32 {
 ///
 /// * Panics if `cn`, the selected target index, or an area target index is invalid.
 pub fn skill_blast(gs: &mut GameState, cn: usize) {
-    let co = resolve_offensive_target(gs, cn);
+    let co = resolve_offensive_target(
+        &gs.map,
+        &gs.items,
+        &gs.characters,
+        &gs.globals,
+        &mut gs.see_map,
+        &mut gs.vis,
+        cn,
+    );
 
-    if gs.do_char_can_see(cn, co) == 0 {
-        gs.do_character_log(cn, FontColor::Green, "You cannot see your target.\n");
+    if do_char_can_see(
+        &gs.map,
+        &gs.items,
+        &gs.characters,
+        &gs.globals,
+        &mut gs.see_map,
+        &mut gs.vis,
+        cn,
+        co,
+    ) == 0
+    {
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
+            cn,
+            FontColor::Green,
+            "You cannot see your target.\n",
+        );
         return;
     }
 
     if cn == co {
-        gs.do_character_log(cn, FontColor::Green, "You cannot blast yourself!\n");
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
+            cn,
+            FontColor::Green,
+            "You cannot blast yourself!\n",
+        );
         return;
     }
 
     if (gs.characters[co].flags & CharacterFlags::Stoned.bits()) != 0 {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             FontColor::Green,
             "Your target is lagging. Try again later.\n",
@@ -82,7 +123,8 @@ pub fn skill_blast(gs: &mut GameState, cn: usize) {
         return;
     }
 
-    if !gs.may_attack_msg(cn, co, true) {
+    if !crate::state::combat::may_attack_msg(&gs.map, &gs.characters, &mut gs.outbox, cn, co, true)
+    {
         chlog!(
             cn,
             "Prevented from attacking {}",
@@ -91,13 +133,13 @@ pub fn skill_blast(gs: &mut GameState, cn: usize) {
         return;
     }
 
-    gs.remember_pvp(cn, co);
+    remember_pvp(&gs.map, &mut gs.characters, &gs.globals, cn, co);
 
-    if is_exhausted(gs, cn) {
+    if is_exhausted(&gs.items, &gs.characters, &mut gs.outbox, cn) {
         return;
     }
 
-    let (power, dam) = compute_blast_damage(gs, cn, co);
+    let (power, dam) = compute_blast_damage(&mut gs.items, &gs.characters, &gs.globals, cn, co);
 
     let mut cost = dam / 8 + 5;
     if (gs.characters[cn].flags & CharacterFlags::Player.bits()) != 0
@@ -106,13 +148,20 @@ pub fn skill_blast(gs: &mut GameState, cn: usize) {
         cost /= 3;
     }
 
-    if spellcost_blast(gs, cn, cost) != 0 {
+    if spellcost_blast(&mut gs.characters, &mut gs.outbox, cn, cost) != 0 {
         return;
     }
 
     cast_blast_effect(gs, cn, co, power, dam);
 
-    add_exhaust(gs, cn, core::constants::TICKS * 6);
+    add_exhaust(
+        &gs.map,
+        &mut gs.items,
+        &gs.item_templates,
+        &mut gs.characters,
+        cn,
+        core::constants::TICKS * 6,
+    );
 }
 
 /// Computes Blast damage against `co`, applying immunity/race modifiers and
@@ -123,35 +172,43 @@ pub fn skill_blast(gs: &mut GameState, cn: usize) {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used to read skills and the target's items.
+/// * `items` - Item table.
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
 /// * `cn` - Caster character index.
 /// * `co` - Target character index.
 ///
 /// # Returns
 ///
 /// * `(power, damage)` to pass to [`cast_blast_effect`].
-pub(crate) fn compute_blast_damage(gs: &mut GameState, cn: usize, co: usize) -> (i32, i32) {
-    let mut power = i32::from(gs.characters[cn].skill[SK_BLAST][5]);
-    power = spell_immunity(gs, power, i32::from(gs.characters[co].skill[SK_IMMUN][5]));
-    power = spell_race_mod(gs, power, gs.characters[cn].kindred);
+pub(crate) fn compute_blast_damage(
+    items: &mut [core::types::Item],
+    characters: &[core::types::Character],
+    globals: &core::types::Global,
+    cn: usize,
+    co: usize,
+) -> (i32, i32) {
+    let mut power = i32::from(characters[cn].skill[SK_BLAST][5]);
+    power = spell_immunity(power, i32::from(characters[co].skill[SK_IMMUN][5]));
+    power = spell_race_mod(globals, power, characters[cn].kindred);
 
     let mut dam = power * 2;
 
     // Anguish (Lava): if the target carries the marker, amplify and consume.
     let mut anguish_lava_item: Option<usize> = None;
     for n in 0..20 {
-        let in_ = gs.characters[co].spell[n] as usize;
-        if in_ != 0 && gs.items[in_].temp == SK_ANGUISH_LAVA as u16 {
+        let in_ = characters[co].spell[n] as usize;
+        if in_ != 0 && items[in_].temp == SK_ANGUISH_LAVA as u16 {
             anguish_lava_item = Some(in_);
             break;
         }
     }
     if let Some(in_) = anguish_lava_item {
-        let anguish_power = gs.items[in_].power as i32;
+        let anguish_power = items[in_].power as i32;
         // 150% at skill 0, double at modified skill 300, half slope beyond.
         let mult_pct = skill_knee_300(anguish_power, 150, 200);
         dam = dam * mult_pct / 100;
-        gs.items[in_].active = 0;
+        items[in_].active = 0;
     }
 
     (power, dam)
@@ -172,14 +229,23 @@ pub(crate) fn compute_blast_damage(gs: &mut GameState, cn: usize, co: usize) -> 
 /// * `power` - Effective Blast power from [`compute_blast_damage`], used only for the cast log line.
 /// * `dam` - Damage amount from [`compute_blast_damage`].
 pub fn cast_blast_effect(gs: &mut GameState, cn: usize, co: usize, power: i32, mut dam: i32) {
-    gs.do_area_sound(
+    do_area_sound(
+        &gs.map,
+        &gs.characters,
+        &mut gs.outbox,
         co,
         0,
         i32::from(gs.characters[co].x),
         i32::from(gs.characters[co].y),
         i32::from(gs.characters[cn].sound) + 6,
     );
-    GameState::char_play_sound(gs, co, i32::from(gs.characters[cn].sound) + 6, -150, 0);
+    char_play_sound(
+        &mut gs.outbox,
+        co,
+        i32::from(gs.characters[cn].sound) + 6,
+        -150,
+        0,
+    );
 
     chlog!(
         cn,
@@ -190,13 +256,17 @@ pub fn cast_blast_effect(gs: &mut GameState, cn: usize, co: usize, power: i32, m
     let tmp = gs.do_hurt(cn, co, dam, 1);
 
     if tmp < 1 {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             FontColor::Green,
             "You cannot penetrate your target's armor.\n",
         );
     } else {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             FontColor::Green,
             &format!("You blast your target for {} HP.\n", tmp),
@@ -204,7 +274,7 @@ pub fn cast_blast_effect(gs: &mut GameState, cn: usize, co: usize, power: i32, m
     }
 
     EffectManager::fx_add_effect(
-        gs,
+        &mut gs.effects,
         5,
         0,
         i32::from(gs.characters[co].x),
@@ -225,34 +295,49 @@ pub fn cast_blast_effect(gs: &mut GameState, cn: usize, co: usize, power: i32, m
     let caster_x = i32::from(gs.characters[cn].x);
     let caster_y = i32::from(gs.characters[cn].y);
 
-    for maybe_co in helpers::skill_aoe_targets(gs, Some(cn), caster_x, caster_y, aoe_base) {
+    for maybe_co in helpers::skill_aoe_targets(
+        &gs.map,
+        &gs.items,
+        &gs.characters,
+        &gs.globals,
+        &mut gs.see_map,
+        &mut gs.vis,
+        Some(cn),
+        caster_x,
+        caster_y,
+        aoe_base,
+    ) {
         if maybe_co == cn || maybe_co == co_orig {
             continue;
         }
         if use_legacy_cross && gs.characters[maybe_co].attack_cn != cn as u16 {
             continue;
         }
-        if !gs.may_aoe_attack(cn, maybe_co) {
+        if !may_aoe_attack(&gs.map, &gs.characters, &mut gs.outbox, cn, maybe_co) {
             continue;
         }
 
-        gs.remember_pvp(cn, maybe_co);
+        remember_pvp(&gs.map, &mut gs.characters, &gs.globals, cn, maybe_co);
         let tmp2 = gs.do_hurt(cn, maybe_co, dam, 1);
         if tmp2 < 1 {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 FontColor::Green,
                 "You cannot penetrate your target's armor.\n",
             );
         } else {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 FontColor::Green,
                 &format!("You blast your target for {} HP.\n", tmp2),
             );
         }
         EffectManager::fx_add_effect(
-            gs,
+            &mut gs.effects,
             5,
             0,
             i32::from(gs.characters[maybe_co].x),
@@ -262,7 +347,7 @@ pub fn cast_blast_effect(gs: &mut GameState, cn: usize, co: usize, power: i32, m
     }
 
     EffectManager::fx_add_effect(
-        gs,
+        &mut gs.effects,
         7,
         0,
         i32::from(gs.characters[cn].x),
@@ -283,10 +368,16 @@ mod tests {
             let (cn, co) = caster_and_target(gs);
             gs.characters[cn].skill[SK_BLAST][5] = 50;
 
-            assert_eq!(compute_blast_damage(gs, cn, co), (50, 100));
+            assert_eq!(
+                compute_blast_damage(&mut gs.items, &gs.characters, &gs.globals, cn, co),
+                (50, 100)
+            );
 
             gs.characters[co].skill[SK_IMMUN][5] = 40;
-            assert_eq!(compute_blast_damage(gs, cn, co), (30, 60));
+            assert_eq!(
+                compute_blast_damage(&mut gs.items, &gs.characters, &gs.globals, cn, co),
+                (30, 60)
+            );
         });
     }
 
@@ -298,7 +389,10 @@ mod tests {
             attach_marker(gs, co, 0, 500, SK_ANGUISH_LAVA as u16);
 
             // Marker power 25 -> 150% + 4% bonus.
-            assert_eq!(compute_blast_damage(gs, cn, co), (50, 154));
+            assert_eq!(
+                compute_blast_damage(&mut gs.items, &gs.characters, &gs.globals, cn, co),
+                (50, 154)
+            );
             assert_eq!(gs.items[500].active, 0);
         });
     }
@@ -312,7 +406,10 @@ mod tests {
                 attach_marker(gs, co, 0, 500, SK_ANGUISH_LAVA as u16);
                 gs.items[500].power = marker_power;
 
-                assert_eq!(compute_blast_damage(gs, cn, co), (50, expected));
+                assert_eq!(
+                    compute_blast_damage(&mut gs.items, &gs.characters, &gs.globals, cn, co),
+                    (50, expected)
+                );
             }
         });
     }
@@ -324,7 +421,10 @@ mod tests {
             gs.characters[cn].a_mana = 10_000;
             gs.characters[cn].a_end = 10_000;
 
-            assert_eq!(spellcost_blast(gs, cn, 5), 0);
+            assert_eq!(
+                spellcost_blast(&mut gs.characters, &mut gs.outbox, cn, 5),
+                0
+            );
 
             assert_eq!(gs.characters[cn].a_mana, 5_000);
             assert_eq!(gs.characters[cn].a_end, 10_000);
@@ -341,13 +441,13 @@ mod tests {
             gs.characters[cn].skill_target1 = cn as u16;
             skill_blast(gs, cn);
             assert_eq!(gs.characters[cn].a_mana, 100_000);
-            assert!(!is_exhausted(gs, cn));
+            assert!(!is_exhausted(&gs.items, &gs.characters, &mut gs.outbox, cn));
 
             gs.characters[cn].skill_target1 = co as u16;
             gs.characters[co].flags |= CharacterFlags::Stoned.bits();
             skill_blast(gs, cn);
             assert_eq!(gs.characters[cn].a_mana, 100_000);
-            assert!(!is_exhausted(gs, cn));
+            assert!(!is_exhausted(&gs.items, &gs.characters, &mut gs.outbox, cn));
         });
     }
 
@@ -357,7 +457,14 @@ mod tests {
             let (cn, _co) = caster_and_target(gs);
             gs.characters[cn].skill[SK_BLAST][5] = 50;
             gs.characters[cn].a_mana = 100_000;
-            add_exhaust(gs, cn, 10);
+            add_exhaust(
+                &gs.map,
+                &mut gs.items,
+                &gs.item_templates,
+                &mut gs.characters,
+                cn,
+                10,
+            );
 
             skill_blast(gs, cn);
 

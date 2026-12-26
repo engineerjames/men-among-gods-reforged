@@ -1,3 +1,4 @@
+use crate::state::logging::do_character_log;
 use core::client_commands::ClientCommandType;
 
 use crate::{
@@ -124,7 +125,7 @@ pub fn plr_cmd(gs: &mut GameState, nr: usize) {
             return;
         }
         ClientCommandType::CmdCTick => {
-            plr_cmd_ctick(gs, nr);
+            plr_cmd_ctick(&gs.globals, &mut gs.players, nr);
             return;
         }
         ClientCommandType::CmdLearnTalent => {
@@ -144,7 +145,7 @@ pub fn plr_cmd(gs: &mut GameState, nr: usize) {
         }
         ClientCommandType::CmdAutolootConfig => {
             log::debug!("PLR_CMD_AUTOLOOT_CONFIG received for player {}", nr);
-            plr_cmd_autoloot_config(gs, nr);
+            plr_cmd_autoloot_config(&mut gs.players, nr);
             return;
         }
         _ => {}
@@ -154,7 +155,9 @@ pub fn plr_cmd(gs: &mut GameState, nr: usize) {
     let is_stunned = gs.characters[cn].stunned > 0;
 
     if is_stunned {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Red,
             "You have been stunned. You cannot move.\n",
@@ -172,47 +175,47 @@ pub fn plr_cmd(gs: &mut GameState, nr: usize) {
         }
         ClientCommandType::CmdGive => {
             log::debug!("PLR_CMD_GIVE received for player {}", character_name);
-            plr_cmd_give(gs, nr);
+            plr_cmd_give(&mut gs.characters, &gs.globals, &gs.players, nr);
             return;
         }
         ClientCommandType::CmdTurn => {
             log::debug!("PLR_CMD_TURN received for player {}", character_name);
-            plr_cmd_turn(gs, nr);
+            plr_cmd_turn(&mut gs.characters, &gs.globals, &gs.players, nr);
             return;
         }
         ClientCommandType::CmdDrop => {
             log::debug!("PLR_CMD_DROP received for player {}", character_name);
-            plr_cmd_drop(gs, nr);
+            plr_cmd_drop(&mut gs.characters, &gs.globals, &gs.players, nr);
             return;
         }
         ClientCommandType::CmdPickup => {
             log::debug!("PLR_CMD_PICKUP received for player {}", character_name);
-            plr_cmd_pickup(gs, nr);
+            plr_cmd_pickup(&mut gs.characters, &gs.globals, &gs.players, nr);
             return;
         }
         ClientCommandType::CmdAttack => {
             log::debug!("PLR_CMD_ATTACK received for player {}", character_name);
-            plr_cmd_attack(gs, nr);
+            plr_cmd_attack(&gs.map, &mut gs.characters, &gs.globals, &gs.players, nr);
             return;
         }
         ClientCommandType::CmdMode => {
             log::debug!("PLR_CMD_MODE received for player {}", character_name);
-            plr_cmd_mode(gs, nr);
+            plr_cmd_mode(&mut gs.characters, &gs.players, nr);
             return;
         }
         ClientCommandType::CmdMove => {
             log::debug!("PLR_CMD_MOVE received for player {}", character_name);
-            plr_cmd_move(gs, nr);
+            plr_cmd_move(&mut gs.characters, &gs.globals, &gs.players, nr);
             return;
         }
         ClientCommandType::CmdReset => {
             log::debug!("PLR_CMD_RESET received for player {}", character_name);
-            plr_cmd_reset(gs, nr);
+            plr_cmd_reset(&mut gs.characters, &gs.globals, &gs.players, nr);
             return;
         }
         ClientCommandType::CmdSkill => {
             log::debug!("PLR_CMD_SKILL received for player {}", character_name);
-            plr_cmd_skill(gs, nr);
+            plr_cmd_skill(&mut gs.characters, &gs.players, nr);
             return;
         }
         ClientCommandType::CmdInvLook => {
@@ -222,7 +225,7 @@ pub fn plr_cmd(gs: &mut GameState, nr: usize) {
         }
         ClientCommandType::CmdUse => {
             log::debug!("PLR_CMD_USE received for player {}", character_name);
-            plr_cmd_use(gs, nr);
+            plr_cmd_use(&mut gs.characters, &gs.globals, &gs.players, nr);
             return;
         }
         ClientCommandType::CmdAutoloot => {

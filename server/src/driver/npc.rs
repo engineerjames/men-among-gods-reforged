@@ -1,11 +1,18 @@
 use crate::dialogue::{self, Event};
 use crate::driver;
+use crate::driver::skill::spell_immunity;
 use crate::effect::EffectManager;
 use crate::game_state::GameState;
 use crate::god::God;
 use crate::helpers;
 use crate::player;
 use crate::populate;
+use crate::state::inventory::do_sort;
+use crate::state::logging::{do_area_log, do_character_log, do_sayx};
+use crate::state::stats::do_update_char;
+use crate::state::visibility::{
+    can_go, check_dlight, do_add_light, do_char_can_see, do_char_can_see_item,
+};
 use core::constants::*;
 use core::skills;
 use core::string_operations::c_string_to_str;
@@ -104,7 +111,8 @@ pub fn npc_should_consider_enemy(cn: &Character, co: &Character, always: bool) -
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used by this legacy driver hook.
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
 /// * `cn` - Character index executing this legacy driver hook.
 /// * `co` - Target or counterpart character index for this hook.
 /// * `always` - Value passed through to the legacy `npc_add_enemy` hook.
@@ -116,51 +124,57 @@ pub fn npc_should_consider_enemy(cn: &Character, co: &Character, always: bool) -
 /// # Panics
 ///
 /// * Panics if any legacy id or index parameter used by `npc_add_enemy` is outside the corresponding game-state collection.
-pub fn npc_add_enemy(gs: &mut GameState, cn: usize, co: usize, always: bool) -> bool {
-    if !npc_should_consider_enemy(&gs.characters[cn], &gs.characters[co], always) {
+pub fn npc_add_enemy(
+    characters: &mut [core::types::Character],
+    globals: &core::types::Global,
+    cn: usize,
+    co: usize,
+    always: bool,
+) -> bool {
+    if !npc_should_consider_enemy(&characters[cn], &characters[co], always) {
         return false;
     }
 
-    let ticker = gs.globals.ticker;
-    gs.characters[cn].data[76] =
-        i32::from(gs.characters[co].x) + i32::from(gs.characters[co].y) * SERVER_MAPX;
-    gs.characters[cn].data[77] = ticker;
+    let ticker = globals.ticker;
+    characters[cn].data[76] =
+        i32::from(characters[co].x) + i32::from(characters[co].y) * SERVER_MAPX;
+    characters[cn].data[77] = ticker;
 
-    let cc = gs.characters[cn].attack_cn;
+    let cc = characters[cn].attack_cn;
     let d1 = if cc > 0 && usize::from(cc) < MAXCHARS {
-        npc_dist(&gs.characters[cn], &gs.characters[cc as usize])
+        npc_dist(&characters[cn], &characters[cc as usize])
     } else {
         i32::MAX
     };
-    let d2 = npc_dist(&gs.characters[cn], &gs.characters[co]);
+    let d2 = npc_dist(&characters[cn], &characters[co]);
 
     // Switching to a closer enemy (d1 > d2) used to be gated behind the
     // GF_CLOSEENEMY global flag (god `/closeenemy` toggle). It is now always on.
-    if gs.characters[cn].attack_cn == 0
+    if characters[cn].attack_cn == 0
         || d1 > d2
         || (d1 == d2
-            && (cc == 0 || gs.characters[cc as usize].attack_cn != cn as u16)
-            && gs.characters[co].attack_cn == cn as u16)
+            && (cc == 0 || characters[cc as usize].attack_cn != cn as u16)
+            && characters[co].attack_cn == cn as u16)
     {
-        gs.characters[cn].attack_cn = co as u16;
-        gs.characters[cn].goto_x = 0;
-        gs.characters[cn].data[58] = 2;
+        characters[cn].attack_cn = co as u16;
+        characters[cn].goto_x = 0;
+        characters[cn].data[58] = 2;
     }
 
-    let idx = co as i32 | (helpers::char_id(&gs.characters[co]) << 16);
+    let idx = co as i32 | (helpers::char_id(&characters[co]) << 16);
 
     // Check if already in enemy list
     for n in 80..92 {
-        if gs.characters[cn].data[n] == idx {
+        if characters[cn].data[n] == idx {
             return false;
         }
     }
 
     // Shift enemy list and add new enemy
     for n in (81..92).rev() {
-        gs.characters[cn].data[n] = gs.characters[cn].data[n - 1];
+        characters[cn].data[n] = characters[cn].data[n - 1];
     }
-    gs.characters[cn].data[80] = idx;
+    characters[cn].data[80] = idx;
 
     true
 }
@@ -191,7 +205,8 @@ pub fn npc_is_enemy(cn: &Character, co: &Character, co_idx: usize) -> bool {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used by this legacy driver hook.
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
 /// * `npc` - Value passed through to the legacy `npc_list_enemies` hook.
 /// * `cn` - Character index executing this legacy driver hook.
 ///
@@ -202,29 +217,44 @@ pub fn npc_is_enemy(cn: &Character, co: &Character, co_idx: usize) -> bool {
 /// # Panics
 ///
 /// * Panics if any legacy id or index parameter used by `npc_list_enemies` is outside the corresponding game-state collection.
-pub fn npc_list_enemies(gs: &mut GameState, npc: usize, cn: usize) -> bool {
-    let npc_name = c_string_to_str(&gs.characters[npc].name).to_owned();
+pub fn npc_list_enemies(
+    characters: &[core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    npc: usize,
+    cn: usize,
+) -> bool {
+    let npc_name = c_string_to_str(&characters[npc].name).to_owned();
     let mut enemies = Vec::new();
 
     for n in 80..92 {
-        let cv = (gs.characters[npc].data[n] & 0xFFFF) as usize;
+        let cv = (characters[npc].data[n] & 0xFFFF) as usize;
         if cv > 0 && cv < MAXCHARS {
-            enemies.push(c_string_to_str(&gs.characters[cv].name).to_owned());
+            enemies.push(c_string_to_str(&characters[cv].name).to_owned());
         }
     }
 
-    gs.do_character_log(
+    do_character_log(
+        characters,
+        outbox,
         cn,
         core::types::FontColor::Green,
         &format!("Enemies of {}:", npc_name),
     );
 
     if enemies.is_empty() {
-        gs.do_character_log(cn, core::types::FontColor::Green, "-none-");
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            core::types::FontColor::Green,
+            "-none-",
+        );
         false
     } else {
         for enemy_name in enemies {
-            gs.do_character_log(
+            do_character_log(
+                characters,
+                outbox,
                 cn,
                 core::types::FontColor::Green,
                 &format!("  {}", enemy_name),
@@ -238,7 +268,7 @@ pub fn npc_list_enemies(gs: &mut GameState, npc: usize, cn: usize) -> bool {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used by this legacy driver hook.
+/// * `characters` - Character table.
 /// * `npc` - Value passed through to the legacy `npc_remove_enemy` hook.
 /// * `enemy` - Value passed through to the legacy `npc_remove_enemy` hook.
 ///
@@ -249,18 +279,22 @@ pub fn npc_list_enemies(gs: &mut GameState, npc: usize, cn: usize) -> bool {
 /// # Panics
 ///
 /// * Panics if any legacy id or index parameter used by `npc_remove_enemy` is outside the corresponding game-state collection.
-pub fn npc_remove_enemy(gs: &mut GameState, npc: usize, enemy: usize) -> bool {
+pub fn npc_remove_enemy(
+    characters: &mut [core::types::Character],
+    npc: usize,
+    enemy: usize,
+) -> bool {
     let mut found = false;
 
     for n in 80..92 {
-        if (gs.characters[npc].data[n] & 0xFFFF) as usize == enemy {
+        if (characters[npc].data[n] & 0xFFFF) as usize == enemy {
             found = true;
         }
         if found {
             if n < 91 {
-                gs.characters[npc].data[n] = gs.characters[npc].data[n + 1];
+                characters[npc].data[n] = characters[npc].data[n + 1];
             } else {
-                gs.characters[npc].data[n] = 0;
+                characters[npc].data[n] = 0;
             }
         }
     }
@@ -275,7 +309,9 @@ pub fn npc_remove_enemy(gs: &mut GameState, npc: usize, enemy: usize) -> bool {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state.
+/// * `map` - World map tiles.
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
 /// * `npc` - Speaking NPC.
 /// * `n` - Legacy text slot (0 killed, 1 new enemy, 3 dying, 4 calling for help,
 ///   5 answering help, 8 intruder warning).
@@ -285,8 +321,15 @@ pub fn npc_remove_enemy(gs: &mut GameState, npc: usize, enemy: usize) -> bool {
 /// # Panics
 ///
 /// * Panics if `npc` is outside the character array.
-pub fn npc_saytext_n(gs: &mut GameState, npc: usize, n: usize, name: Option<&str>) {
-    let ch_npc = &gs.characters[npc];
+pub fn npc_saytext_n(
+    map: &[core::types::Map],
+    characters: &mut [core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    npc: usize,
+    n: usize,
+    name: Option<&str>,
+) {
+    let ch_npc = &characters[npc];
 
     if (ch_npc.flags & CharacterFlags::ShutUp.bits()) != 0 {
         return;
@@ -319,10 +362,10 @@ pub fn npc_saytext_n(gs: &mut GameState, npc: usize, n: usize, name: Option<&str
 
     if temp == CT_COMPANION as u16 {
         if talkative == -10 {
-            gs.do_sayx(npc, &text);
+            do_sayx(map, characters, outbox, npc, &text);
         }
     } else {
-        gs.do_sayx(npc, &text);
+        do_sayx(map, characters, outbox, npc, &text);
     }
 }
 
@@ -330,7 +373,8 @@ pub fn npc_saytext_n(gs: &mut GameState, npc: usize, n: usize, name: Option<&str
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state.
+/// * `items` - Item table.
+/// * `characters` - Character table.
 /// * `cn` - Guard; only `data[26] == 5` guards warn.
 /// * `co` - Player being checked, including their depot.
 ///
@@ -338,17 +382,22 @@ pub fn npc_saytext_n(gs: &mut GameState, npc: usize, n: usize, name: Option<&str
 ///
 /// * The personalized `npc_speech.yaml` warning, or `None` when the guard does not
 ///   check or the player carries no sacred weapon.
-fn sacred_weapon_warning(gs: &GameState, cn: usize, co: usize) -> Option<String> {
-    let guard = &gs.characters[cn];
+fn sacred_weapon_warning(
+    items: &[core::types::Item],
+    characters: &[core::types::Character],
+    cn: usize,
+    co: usize,
+) -> Option<String> {
+    let guard = &characters[cn];
     if guard.data[26] != crate::npc_speech::SACRED_WEAPON_CHECK {
         return None;
     }
-    let count = count_uniques(&gs.characters[co], &gs.items);
+    let count = count_uniques(&characters[co], items);
     let warning = crate::npc_speech::speech(guard.temp)?.sacred_weapon(count.max(0) as usize)?;
     Some(
         warning
             .replace("{npc}", guard.get_name())
-            .replace("{player}", gs.characters[co].get_name()),
+            .replace("{player}", characters[co].get_name()),
     )
 }
 
@@ -382,9 +431,15 @@ pub fn npc_gotattack(gs: &mut GameState, cn: usize, co: usize, _dam: i32) -> boo
             || gs.characters[cn].a_hp < i32::from(gs.characters[cn].hp[5]) * 500)
         && gs.characters[cn].data[70] < ticker
     {
-        gs.do_sayx(cn, "Skua! Protect the innocent! Send me a Peacekeeper!");
+        do_sayx(
+            &gs.map,
+            &mut gs.characters,
+            &mut gs.outbox,
+            cn,
+            "Skua! Protect the innocent! Send me a Peacekeeper!",
+        );
         EffectManager::fx_add_effect(
-            gs,
+            &mut gs.effects,
             6,
             0,
             i32::from(gs.characters[cn].x),
@@ -393,7 +448,14 @@ pub fn npc_gotattack(gs: &mut GameState, cn: usize, co: usize, _dam: i32) -> boo
         );
         gs.characters[cn].data[70] = ticker + (TICKS * 60);
 
-        let cc = God::create_char(gs, 80, true);
+        let cc = God::create_char(
+            &mut gs.items,
+            &gs.item_templates,
+            &mut gs.characters,
+            &gs.character_templates,
+            80,
+            true,
+        );
         if let Some(cc) = cc
             && cc > 0
             && cc < MAXCHARS as i32
@@ -420,7 +482,7 @@ pub fn npc_gotattack(gs: &mut GameState, cn: usize, co: usize, _dam: i32) -> boo
                 gs.characters[co].x as usize,
                 gs.characters[co].y as usize,
             ) {
-                God::destroy_items(gs, cc);
+                God::destroy_items(&mut gs.items, &mut gs.characters, cc);
                 gs.characters[cc].used = 0;
             }
         }
@@ -431,11 +493,17 @@ pub fn npc_gotattack(gs: &mut GameState, cn: usize, co: usize, _dam: i32) -> boo
         && gs.characters[cn].data[70] < ticker
         && gs.characters[cn].a_mana < i32::from(gs.characters[cn].mana[5]) * 333
     {
-        gs.do_sayx(cn, "Skua! Help me!");
+        do_sayx(
+            &gs.map,
+            &mut gs.characters,
+            &mut gs.outbox,
+            cn,
+            "Skua! Help me!",
+        );
         gs.characters[cn].data[70] = ticker + (TICKS * 60 * 2);
         gs.characters[cn].a_mana = i32::from(gs.characters[cn].mana[5]) * 1000;
         EffectManager::fx_add_effect(
-            gs,
+            &mut gs.effects,
             6,
             0,
             i32::from(gs.characters[cn].x),
@@ -453,7 +521,14 @@ pub fn npc_gotattack(gs: &mut GameState, cn: usize, co: usize, _dam: i32) -> boo
         gs.characters[cn].data[55] = ticker;
         if co < MAXCHARS {
             let co_name = gs.characters[co].get_name().to_owned();
-            npc_saytext_n(gs, cn, 4, Some(&co_name));
+            npc_saytext_n(
+                &gs.map,
+                &mut gs.characters,
+                &mut gs.outbox,
+                cn,
+                4,
+                Some(&co_name),
+            );
         }
         gs.do_npc_shout(
             cn,
@@ -466,7 +541,16 @@ pub fn npc_gotattack(gs: &mut GameState, cn: usize, co: usize, _dam: i32) -> boo
     }
 
     // Can't see attacker - panic mode
-    let character_can_see = gs.do_char_can_see(cn, co);
+    let character_can_see = do_char_can_see(
+        &gs.map,
+        &gs.items,
+        &gs.characters,
+        &gs.globals,
+        &mut gs.see_map,
+        &mut gs.vis,
+        cn,
+        co,
+    );
     if co >= MAXCHARS || character_can_see == 0 {
         gs.characters[cn].data[78] = ticker + (TICKS * 30);
         return true;
@@ -476,8 +560,15 @@ pub fn npc_gotattack(gs: &mut GameState, cn: usize, co: usize, _dam: i32) -> boo
     if co < MAXCHARS {
         let co_name = gs.characters[co].get_name().to_owned();
         let cn_name = gs.characters[cn].get_name().to_owned();
-        if npc_add_enemy(gs, cn, co, true) {
-            npc_saytext_n(gs, cn, 1, Some(&co_name));
+        if npc_add_enemy(&mut gs.characters, &gs.globals, cn, co, true) {
+            npc_saytext_n(
+                &gs.map,
+                &mut gs.characters,
+                &mut gs.outbox,
+                cn,
+                1,
+                Some(&co_name),
+            );
             log::info!(
                 "NPC {} ({}) added {} ({}) to enemy list for attacking",
                 cn,
@@ -563,7 +654,9 @@ pub fn npc_didmiss(_cn: usize, _co: usize) -> bool {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used by this legacy driver hook.
+/// * `map` - World map tiles.
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
 /// * `cn` - Character index executing this legacy driver hook.
 /// * `cc` - Secondary character index for this hook.
 /// * `co` - Target or counterpart character index for this hook.
@@ -575,24 +668,31 @@ pub fn npc_didmiss(_cn: usize, _co: usize) -> bool {
 /// # Panics
 ///
 /// * Panics if any legacy id or index parameter used by `npc_killed` is outside the corresponding game-state collection.
-pub fn npc_killed(gs: &mut GameState, cn: usize, cc: usize, co: usize) -> bool {
-    if gs.characters[cn].attack_cn == co as u16 {
-        gs.characters[cn].attack_cn = 0;
+pub fn npc_killed(
+    map: &[core::types::Map],
+    characters: &mut [core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+    cc: usize,
+    co: usize,
+) -> bool {
+    if characters[cn].attack_cn == co as u16 {
+        characters[cn].attack_cn = 0;
     }
-    gs.characters[cn].data[76] = 0;
-    gs.characters[cn].data[77] = 0;
-    gs.characters[cn].data[78] = 0;
+    characters[cn].data[76] = 0;
+    characters[cn].data[77] = 0;
+    characters[cn].data[78] = 0;
 
-    let idx = co as i32 | (helpers::char_id(&gs.characters[co]) << 16);
+    let idx = co as i32 | (helpers::char_id(&characters[co]) << 16);
 
     for n in 80..92 {
-        if gs.characters[cn].data[n] == idx {
+        if characters[cn].data[n] == idx {
             if cn == cc && co < MAXCHARS {
-                let co_name = gs.characters[co].get_name().to_owned();
-                npc_saytext_n(gs, cn, 0, Some(&co_name));
-                gs.characters[cn].data[n] = 0;
+                let co_name = characters[co].get_name().to_owned();
+                npc_saytext_n(map, characters, outbox, cn, 0, Some(&co_name));
+                characters[cn].data[n] = 0;
             } else {
-                gs.characters[cn].data[n] = 0;
+                characters[cn].data[n] = 0;
             }
             return true;
         }
@@ -605,7 +705,9 @@ pub fn npc_killed(gs: &mut GameState, cn: usize, cc: usize, co: usize) -> bool {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used by this legacy driver hook.
+/// * `map` - World map tiles.
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
 /// * `cn` - Character index executing this legacy driver hook.
 /// * `co` - Target or counterpart character index for this hook.
 ///
@@ -616,8 +718,14 @@ pub fn npc_killed(gs: &mut GameState, cn: usize, cc: usize, co: usize) -> bool {
 /// # Panics
 ///
 /// * Panics if any legacy id or index parameter used by `npc_didkill` is outside the corresponding game-state collection.
-pub fn npc_didkill(gs: &mut GameState, cn: usize, co: usize) -> bool {
-    npc_killed(gs, cn, cn, co)
+pub fn npc_didkill(
+    map: &[core::types::Map],
+    characters: &mut [core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+    co: usize,
+) -> bool {
+    npc_killed(map, characters, outbox, cn, cn, co)
 }
 
 /// Handles the legacy `npc_gotexp` NPC driver hook.
@@ -638,7 +746,9 @@ pub fn npc_gotexp(_cn: usize, _amount: i32) -> bool {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used by this legacy driver hook.
+/// * `map` - World map tiles.
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
 /// * `cn` - Character index executing this legacy driver hook.
 /// * `cc` - Secondary character index for this hook.
 /// * `co` - Target or counterpart character index for this hook.
@@ -650,8 +760,15 @@ pub fn npc_gotexp(_cn: usize, _amount: i32) -> bool {
 /// # Panics
 ///
 /// * Panics if any legacy id or index parameter used by `npc_seekill` is outside the corresponding game-state collection.
-pub fn npc_seekill(gs: &mut GameState, cn: usize, cc: usize, co: usize) -> bool {
-    npc_killed(gs, cn, cc, co)
+pub fn npc_seekill(
+    map: &[core::types::Map],
+    characters: &mut [core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+    cc: usize,
+    co: usize,
+) -> bool {
+    npc_killed(map, characters, outbox, cn, cc, co)
 }
 
 /// Handles the legacy `npc_seeattack` NPC driver hook.
@@ -673,8 +790,26 @@ pub fn npc_seekill(gs: &mut GameState, cn: usize, cc: usize, co: usize) -> bool 
 pub fn npc_seeattack(gs: &mut GameState, cn: usize, cc: usize, co: usize) -> bool {
     gs.characters[cn].data[92] = TICKS * 60;
 
-    let cn_can_see_co = gs.do_char_can_see(cn, co);
-    let cn_can_see_cc = gs.do_char_can_see(cn, cc);
+    let cn_can_see_co = do_char_can_see(
+        &gs.map,
+        &gs.items,
+        &gs.characters,
+        &gs.globals,
+        &mut gs.see_map,
+        &mut gs.vis,
+        cn,
+        co,
+    );
+    let cn_can_see_cc = do_char_can_see(
+        &gs.map,
+        &gs.items,
+        &gs.characters,
+        &gs.globals,
+        &mut gs.see_map,
+        &mut gs.vis,
+        cn,
+        cc,
+    );
 
     if cn_can_see_co == 0 || cn_can_see_cc == 0 {
         return true; // Processed - can't see participants
@@ -685,22 +820,45 @@ pub fn npc_seeattack(gs: &mut GameState, cn: usize, cc: usize, co: usize) -> boo
         let diff = (gs.characters[cc].alignment - 50) - gs.characters[co].alignment;
         let (ret, c2, c3) = if diff <= 0 {
             if gs.characters[cn].data[24] > 0 {
-                (npc_add_enemy(gs, cn, cc, true), cc, co)
+                (
+                    npc_add_enemy(&mut gs.characters, &gs.globals, cn, cc, true),
+                    cc,
+                    co,
+                )
             } else {
-                (npc_add_enemy(gs, cn, co, true), co, cc)
+                (
+                    npc_add_enemy(&mut gs.characters, &gs.globals, cn, co, true),
+                    co,
+                    cc,
+                )
             }
         } else {
             if gs.characters[cn].data[24] > 0 {
-                (npc_add_enemy(gs, cn, co, true), co, cc)
+                (
+                    npc_add_enemy(&mut gs.characters, &gs.globals, cn, co, true),
+                    co,
+                    cc,
+                )
             } else {
-                (npc_add_enemy(gs, cn, cc, true), cc, co)
+                (
+                    npc_add_enemy(&mut gs.characters, &gs.globals, cn, cc, true),
+                    cc,
+                    co,
+                )
             }
         };
 
         if ret {
             let c2_name = gs.characters[c2].get_name().to_owned();
             let c3_name = gs.characters[c3].get_name().to_owned();
-            npc_saytext_n(gs, cn, 1, Some(&c2_name));
+            npc_saytext_n(
+                &gs.map,
+                &mut gs.characters,
+                &mut gs.outbox,
+                cn,
+                1,
+                Some(&c2_name),
+            );
             log::info!(
                 "NPC {} added {} to enemy list for attacking {}",
                 cn,
@@ -715,10 +873,17 @@ pub fn npc_seeattack(gs: &mut GameState, cn: usize, cc: usize, co: usize) -> boo
     if gs.characters[cn].data[31] != 0
         && gs.characters[co].temp == gs.characters[cn].data[31] as u16
     {
-        if npc_add_enemy(gs, cn, cc, true) {
+        if npc_add_enemy(&mut gs.characters, &gs.globals, cn, cc, true) {
             let cc_name = gs.characters[cc].get_name().to_owned();
             let co_name = gs.characters[co].get_name().to_owned();
-            npc_saytext_n(gs, cn, 1, Some(&cc_name));
+            npc_saytext_n(
+                &gs.map,
+                &mut gs.characters,
+                &mut gs.outbox,
+                cn,
+                1,
+                Some(&cc_name),
+            );
             log::info!(
                 "NPC {} added {} to enemy list for attacking {} (protect char)",
                 cn,
@@ -734,10 +899,17 @@ pub fn npc_seeattack(gs: &mut GameState, cn: usize, cc: usize, co: usize) -> boo
     // Protect character by number (CHD_MASTER)
     if gs.characters[cn].data[63] != 0 {
         if co == gs.characters[cn].data[63] as usize {
-            if npc_add_enemy(gs, cn, cc, true) {
+            if npc_add_enemy(&mut gs.characters, &gs.globals, cn, cc, true) {
                 let cc_name = gs.characters[cc].get_name().to_owned();
                 let co_name = gs.characters[co].get_name().to_owned();
-                npc_saytext_n(gs, cn, 1, Some(&cc_name));
+                npc_saytext_n(
+                    &gs.map,
+                    &mut gs.characters,
+                    &mut gs.outbox,
+                    cn,
+                    1,
+                    Some(&cc_name),
+                );
                 log::info!(
                     "NPC {} added {} to enemy list for attacking {} (protect char)",
                     cn,
@@ -750,10 +922,17 @@ pub fn npc_seeattack(gs: &mut GameState, cn: usize, cc: usize, co: usize) -> boo
             }
         }
         if cc == gs.characters[cn].data[63] as usize {
-            if npc_add_enemy(gs, cn, co, true) {
+            if npc_add_enemy(&mut gs.characters, &gs.globals, cn, co, true) {
                 let co_name = gs.characters[co].get_name().to_owned();
                 let cc_name = gs.characters[cc].get_name().to_owned();
-                npc_saytext_n(gs, cn, 1, Some(&co_name));
+                npc_saytext_n(
+                    &gs.map,
+                    &mut gs.characters,
+                    &mut gs.outbox,
+                    cn,
+                    1,
+                    Some(&co_name),
+                );
                 log::info!(
                     "NPC {} added {} to enemy list for being attacked by {} (protect char)",
                     cn,
@@ -770,10 +949,17 @@ pub fn npc_seeattack(gs: &mut GameState, cn: usize, cc: usize, co: usize) -> boo
     // Protect by group (CHD_HELPGROUP)
     if gs.characters[cn].data[59] != 0 {
         if gs.characters[cn].data[59] == gs.characters[co].data[42] {
-            if npc_add_enemy(gs, cn, cc, true) {
+            if npc_add_enemy(&mut gs.characters, &gs.globals, cn, cc, true) {
                 let cc_name = gs.characters[cc].get_name().to_owned();
                 let co_name = gs.characters[co].get_name().to_owned();
-                npc_saytext_n(gs, cn, 1, Some(&cc_name));
+                npc_saytext_n(
+                    &gs.map,
+                    &mut gs.characters,
+                    &mut gs.outbox,
+                    cn,
+                    1,
+                    Some(&cc_name),
+                );
                 log::info!(
                     "NPC {} added {} to enemy list for attacking {} (protect group)",
                     cn,
@@ -786,10 +972,17 @@ pub fn npc_seeattack(gs: &mut GameState, cn: usize, cc: usize, co: usize) -> boo
             }
         }
         if gs.characters[cn].data[59] == gs.characters[cc].data[42] {
-            if npc_add_enemy(gs, cn, co, true) {
+            if npc_add_enemy(&mut gs.characters, &gs.globals, cn, co, true) {
                 let co_name = gs.characters[co].get_name().to_owned();
                 let cc_name = gs.characters[cc].get_name().to_owned();
-                npc_saytext_n(gs, cn, 1, Some(&co_name));
+                npc_saytext_n(
+                    &gs.map,
+                    &mut gs.characters,
+                    &mut gs.outbox,
+                    cn,
+                    1,
+                    Some(&co_name),
+                );
                 log::info!(
                     "NPC {} added {} to enemy list for being attacked by {} (protect group)",
                     cn,
@@ -932,7 +1125,13 @@ pub fn npc_give(gs: &mut GameState, cn: usize, co: usize, in_item: usize, money:
 
     if in_item == 0 && money != 0 {
         // NPC doesn't take money
-        gs.do_sayx(cn, "I don't take money from you!");
+        do_sayx(
+            &gs.map,
+            &mut gs.characters,
+            &mut gs.outbox,
+            cn,
+            "I don't take money from you!",
+        );
         gs.characters[co].gold += money;
         gs.characters[cn].gold -= money;
     } else if in_item != 0 && !accept_turn_in(gs, cn, co, in_item, cn) {
@@ -940,10 +1139,14 @@ pub fn npc_give(gs: &mut GameState, cn: usize, co: usize, in_item: usize, money:
             dialogue::interact(gs, cn, co, Event::WrongItem);
         }
         // Not accepted - return item to giver
-        if God::take_from_char(gs, in_item, cn) && !give_or_hold(gs, co, in_item) {
+        if God::take_from_char(&mut gs.items, &mut gs.characters, in_item, cn)
+            && !give_or_hold(gs, co, in_item)
+        {
             give_or_hold(gs, cn, in_item);
         }
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             co,
             core::types::FontColor::Green,
             &format!(
@@ -1008,7 +1211,9 @@ fn accept_turn_in(gs: &mut GameState, cn: usize, co: usize, in_item: usize, owne
         }
         return false;
     }
-    if (quest.is_some() || skill_nr != 0) && !God::take_from_char(gs, in_item, owner) {
+    if (quest.is_some() || skill_nr != 0)
+        && !God::take_from_char(&mut gs.items, &mut gs.characters, in_item, owner)
+    {
         log::error!("Cannot take quest item {in_item} from character {owner}");
         return false;
     }
@@ -1034,7 +1239,10 @@ fn accept_turn_in(gs: &mut GameState, cn: usize, co: usize, in_item: usize, owne
         }
         gs.characters[co].data[43] += 1;
         gs.characters[co].set_do_update_flags();
-        gs.do_area_log(
+        do_area_log(
+            &gs.map,
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             0,
             i32::from(gs.characters[cn].x),
@@ -1049,7 +1257,10 @@ fn accept_turn_in(gs: &mut GameState, cn: usize, co: usize, in_item: usize, owne
     }
 
     if skill_nr != 0 {
-        gs.do_sayx(
+        do_sayx(
+            &gs.map,
+            &mut gs.characters,
+            &mut gs.outbox,
             cn,
             &format!("Now I'll teach you {}.", skills::get_skill_name(skill_nr)),
         );
@@ -1065,11 +1276,16 @@ fn accept_turn_in(gs: &mut GameState, cn: usize, co: usize, in_item: usize, owne
     // Return-gift branch.
     let give_temp = gs.characters[cn].data[66];
     if give_temp != 0 {
-        let Some(new_item) = God::create_item(gs, give_temp as usize) else {
+        let Some(new_item) = God::create_item(
+            &mut gs.items,
+            &gs.item_templates,
+            &mut gs.characters,
+            give_temp as usize,
+        ) else {
             log::error!("Could not create exchange item {give_temp} for NPC {cn}");
             return false;
         };
-        if !God::take_from_char(gs, in_item, owner) {
+        if !God::take_from_char(&mut gs.items, &mut gs.characters, in_item, owner) {
             gs.items[new_item].used = USE_EMPTY;
             log::error!("Cannot take exchange item {in_item} from character {owner}");
             return false;
@@ -1089,7 +1305,10 @@ fn accept_turn_in(gs: &mut GameState, cn: usize, co: usize, in_item: usize, owne
                 sighted: owner == co,
             },
         ) {
-            gs.do_sayx(
+            do_sayx(
+                &gs.map,
+                &mut gs.characters,
+                &mut gs.outbox,
                 cn,
                 &format!(
                     "Here is your {} in exchange.",
@@ -1106,18 +1325,18 @@ fn accept_turn_in(gs: &mut GameState, cn: usize, co: usize, in_item: usize, owne
         && (core::constants::RIDDLE_MIN_AREA..=core::constants::RIDDLE_MAX_AREA).contains(&ar)
     {
         let idx = (ar - core::constants::RIDDLE_MIN_AREA) as usize;
-        let still = crate::lab9::lab9_get_guesser(gs, idx);
+        let still = crate::lab9::lab9_get_guesser(&gs.lab9, idx);
         if still != 0 && still as usize != co {
-            gs.do_sayx(
-                cn,
-                &format!(
+            {
+                let message = &format!(
                     "I'm still riddling {}; please come back later!\n",
                     gs.characters[still as usize].get_name().to_owned()
-                ),
-            );
+                );
+                do_sayx(&gs.map, &mut gs.characters, &mut gs.outbox, cn, message);
+            };
             return false;
         }
-        if !God::take_from_char(gs, in_item, owner) {
+        if !God::take_from_char(&mut gs.items, &mut gs.characters, in_item, owner) {
             log::error!("Cannot take riddle item {in_item} from character {owner}");
             return false;
         }
@@ -1131,7 +1350,14 @@ fn accept_turn_in(gs: &mut GameState, cn: usize, co: usize, in_item: usize, owne
                 sighted: owner == co,
             },
         );
-        crate::lab9::lab9_pose_riddle(gs, cn, co);
+        crate::lab9::lab9_pose_riddle(
+            &gs.map,
+            &mut gs.characters,
+            &mut gs.outbox,
+            &mut gs.lab9,
+            cn,
+            co,
+        );
         return true;
     }
 
@@ -1139,7 +1365,7 @@ fn accept_turn_in(gs: &mut GameState, cn: usize, co: usize, in_item: usize, owne
         return true;
     }
     // Generic sight acceptance with no special reward.
-    God::take_from_char(gs, in_item, co);
+    God::take_from_char(&mut gs.items, &mut gs.characters, in_item, co);
     gs.items[in_item].used = core::constants::USE_EMPTY;
     true
 }
@@ -1185,7 +1411,9 @@ pub fn npc_scan_player_items(gs: &mut GameState, cn: usize, co: usize) -> bool {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used by this legacy driver hook.
+/// * `map` - World map tiles.
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
 /// * `cn` - Character index executing this legacy driver hook.
 /// * `co` - Target or counterpart character index for this hook.
 ///
@@ -1196,20 +1424,28 @@ pub fn npc_scan_player_items(gs: &mut GameState, cn: usize, co: usize) -> bool {
 /// # Panics
 ///
 /// * Panics if any legacy id or index parameter used by `npc_died` is outside the corresponding game-state collection.
-pub fn npc_died(gs: &mut GameState, cn: usize, co: usize) -> bool {
+pub fn npc_died(
+    map: &[core::types::Map],
+    characters: &mut [core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+    co: usize,
+) -> bool {
     // Mirror C++ behavior: chance = characters[cn].data[48]
-    let chance = gs.characters[cn].data[48];
+    let chance = characters[cn].data[48];
     if chance != 0 && co > 0 {
         // random 0..99 < chance
         let roll = helpers::random_mod_i32(100);
         if roll < chance {
             let co_name = if co < MAXCHARS {
-                gs.characters[co].get_name().to_owned()
+                characters[co].get_name().to_owned()
             } else {
                 String::new()
             };
             npc_saytext_n(
-                gs,
+                map,
+                characters,
+                outbox,
                 cn,
                 3,
                 if co_name.is_empty() {
@@ -1228,7 +1464,10 @@ pub fn npc_died(gs: &mut GameState, cn: usize, co: usize) -> bool {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used by this legacy driver hook.
+/// * `map` - World map tiles.
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
+/// * `outbox` - Queue for outgoing player chat and sounds.
 /// * `cn` - Character index executing this legacy driver hook.
 /// * `co` - Target or counterpart character index for this hook.
 /// * `code` - Value passed through to the legacy `npc_shout` hook.
@@ -1242,20 +1481,32 @@ pub fn npc_died(gs: &mut GameState, cn: usize, co: usize) -> bool {
 /// # Panics
 ///
 /// * Panics if any legacy id or index parameter used by `npc_shout` is outside the corresponding game-state collection.
-pub fn npc_shout(gs: &mut GameState, cn: usize, co: usize, code: i32, x: i32, y: i32) -> bool {
-    if gs.characters[cn].data[53] != 0 && gs.characters[cn].data[53] == code {
-        gs.characters[cn].data[92] = TICKS * 60;
-        gs.characters[cn].data[54] = x + y * SERVER_MAPX;
-        gs.characters[cn].data[55] = gs.globals.ticker;
+pub fn npc_shout(
+    map: &[core::types::Map],
+    characters: &mut [core::types::Character],
+    globals: &core::types::Global,
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+    co: usize,
+    code: i32,
+    x: i32,
+    y: i32,
+) -> bool {
+    if characters[cn].data[53] != 0 && characters[cn].data[53] == code {
+        characters[cn].data[92] = TICKS * 60;
+        characters[cn].data[54] = x + y * SERVER_MAPX;
+        characters[cn].data[55] = globals.ticker;
 
         let co_name = if co < MAXCHARS {
-            gs.characters[co].get_name().to_owned()
+            characters[co].get_name().to_owned()
         } else {
             String::new()
         };
 
         npc_saytext_n(
-            gs,
+            map,
+            characters,
+            outbox,
             cn,
             5,
             if co_name.is_empty() {
@@ -1266,8 +1517,8 @@ pub fn npc_shout(gs: &mut GameState, cn: usize, co: usize, code: i32, x: i32, y:
         );
 
         // Cancel current actions
-        gs.characters[cn].goto_x = 0;
-        gs.characters[cn].misc_action = 0;
+        characters[cn].goto_x = 0;
+        characters[cn].misc_action = 0;
 
         return true;
     }
@@ -1278,7 +1529,12 @@ pub fn npc_shout(gs: &mut GameState, cn: usize, co: usize, code: i32, x: i32, y:
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used by this legacy driver hook.
+/// * `map` - World map tiles.
+/// * `items` - Item table.
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
+/// * `see_map` - Per-character visibility caches.
+/// * `vis` - Global visibility scratch state.
 /// * `cn` - Character index executing this legacy driver hook.
 /// * `co` - Target or counterpart character index for this hook.
 ///
@@ -1289,14 +1545,23 @@ pub fn npc_shout(gs: &mut GameState, cn: usize, co: usize, code: i32, x: i32, y:
 /// # Panics
 ///
 /// * Panics if any legacy id or index parameter used by `npc_hitme` is outside the corresponding game-state collection.
-pub fn npc_hitme(gs: &mut GameState, cn: usize, co: usize) -> bool {
-    let cn_can_see_co = gs.do_char_can_see(cn, co);
+pub fn npc_hitme(
+    map: &[core::types::Map],
+    items: &[core::types::Item],
+    characters: &[core::types::Character],
+    globals: &core::types::Global,
+    see_map: &mut [core::types::SeeMap],
+    vis: &mut crate::state::visibility::VisScratch,
+    cn: usize,
+    co: usize,
+) -> bool {
+    let cn_can_see_co = do_char_can_see(map, items, characters, globals, see_map, vis, cn, co);
 
     if cn_can_see_co == 0 {
         return true;
     }
 
-    let _data_26 = gs.characters[cn].data[26];
+    let _data_26 = characters[cn].data[26];
 
     // TODO: Implement trap logic
     false
@@ -1348,9 +1613,35 @@ pub fn npc_msg(
 
     if special_driver != 0 {
         return match special_driver {
-            1 => driver::npc_stunrun_msg(gs, cn, msg_type as u8, dat1, dat2, dat3, dat4),
-            2 => driver::npc_cityattack_msg(gs, cn, msg_type, dat1, dat2, dat3, dat4),
-            3 => driver::npc_malte_msg(gs, cn, msg_type, dat1, dat2, dat3, dat4),
+            1 => driver::npc_stunrun_msg(
+                &gs.map,
+                &gs.items,
+                &mut gs.characters,
+                &gs.globals,
+                &mut gs.see_map,
+                &mut gs.vis,
+                cn,
+                msg_type as u8,
+                dat1,
+                dat2,
+                dat3,
+                dat4,
+            ),
+            2 => driver::npc_cityattack_msg(
+                &gs.map,
+                &gs.items,
+                &mut gs.characters,
+                &gs.globals,
+                &mut gs.see_map,
+                &mut gs.vis,
+                cn,
+                msg_type,
+                dat1,
+                dat2,
+                dat3,
+                dat4,
+            ),
+            3 => driver::npc_malte_msg(&mut gs.characters, cn, msg_type, dat1, dat2, dat3, dat4),
             4 => driver::npc_zoetje_msg(gs, cn, msg_type, dat1, dat2, dat3, dat4),
             _ => {
                 log::error!("Unknown special driver {} for {}", special_driver, cn);
@@ -1364,16 +1655,54 @@ pub fn npc_msg(
         x if x == i32::from(NT_GOTMISS) => npc_gotmiss(gs, cn, dat1 as usize),
         x if x == i32::from(NT_DIDHIT) => npc_didhit(cn, dat1 as usize, dat2),
         x if x == i32::from(NT_DIDMISS) => npc_didmiss(cn, dat1 as usize),
-        x if x == i32::from(NT_DIDKILL) => npc_didkill(gs, cn, dat1 as usize),
+        x if x == i32::from(NT_DIDKILL) => npc_didkill(
+            &gs.map,
+            &mut gs.characters,
+            &mut gs.outbox,
+            cn,
+            dat1 as usize,
+        ),
         x if x == i32::from(NT_GOTEXP) => npc_gotexp(cn, dat1),
-        x if x == i32::from(NT_SEEKILL) => npc_seekill(gs, cn, dat1 as usize, dat2 as usize),
+        x if x == i32::from(NT_SEEKILL) => npc_seekill(
+            &gs.map,
+            &mut gs.characters,
+            &mut gs.outbox,
+            cn,
+            dat1 as usize,
+            dat2 as usize,
+        ),
         x if x == i32::from(NT_SEEHIT) => npc_seehit(gs, cn, dat1 as usize, dat2 as usize),
         x if x == i32::from(NT_SEEMISS) => npc_seemiss(gs, cn, dat1 as usize, dat2 as usize),
         x if x == i32::from(NT_GIVE) => npc_give(gs, cn, dat1 as usize, dat2 as usize, dat3),
         x if x == i32::from(NT_SEE) => npc_see(gs, cn, dat1 as usize),
-        x if x == i32::from(NT_DIED) => npc_died(gs, cn, dat1 as usize),
-        x if x == i32::from(NT_SHOUT) => npc_shout(gs, cn, dat1 as usize, dat2, dat3, dat4),
-        x if x == i32::from(NT_HITME) => npc_hitme(gs, cn, dat1 as usize),
+        x if x == i32::from(NT_DIED) => npc_died(
+            &gs.map,
+            &mut gs.characters,
+            &mut gs.outbox,
+            cn,
+            dat1 as usize,
+        ),
+        x if x == i32::from(NT_SHOUT) => npc_shout(
+            &gs.map,
+            &mut gs.characters,
+            &gs.globals,
+            &mut gs.outbox,
+            cn,
+            dat1 as usize,
+            dat2,
+            dat3,
+            dat4,
+        ),
+        x if x == i32::from(NT_HITME) => npc_hitme(
+            &gs.map,
+            &gs.items,
+            &gs.characters,
+            &gs.globals,
+            &mut gs.see_map,
+            &mut gs.vis,
+            cn,
+            dat1 as usize,
+        ),
         _ => {
             log::error!("Unknown NPC message for {}: {}", cn, msg_type);
             false
@@ -1441,7 +1770,8 @@ pub fn spellflag(spell: usize) -> u32 {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used by this legacy driver hook.
+/// * `map` - World map tiles.
+/// * `items` - Item table.
 /// * `x` - Target x coordinate.
 /// * `y` - Target y coordinate.
 ///
@@ -1452,17 +1782,22 @@ pub fn spellflag(spell: usize) -> u32 {
 /// # Panics
 ///
 /// * Panics if any legacy id or index parameter used by `npc_check_target` is outside the corresponding game-state collection.
-pub fn npc_check_target(gs: &GameState, x: usize, y: usize) -> bool {
+pub fn npc_check_target(
+    map: &[core::types::Map],
+    items: &[core::types::Item],
+    x: usize,
+    y: usize,
+) -> bool {
     if x < 1 || x >= SERVER_MAPX as usize || y < 1 || y >= SERVER_MAPY as usize {
         return false;
     }
 
     let m = x + y * SERVER_MAPX as usize;
 
-    let map_item = if gs.map[m].it == 0 {
+    let map_item = if map[m].it == 0 {
         None
     } else {
-        Some(gs.items[gs.map[m].it as usize])
+        Some(items[map[m].it as usize])
     };
 
     if map_item.is_none() {
@@ -1470,11 +1805,11 @@ pub fn npc_check_target(gs: &GameState, x: usize, y: usize) -> bool {
     }
 
     let map_item = map_item.unwrap();
-    !(gs.map[m].flags
+    !(map[m].flags
         & (u64::from(core::constants::MF_MOVEBLOCK) | u64::from(core::constants::MF_NOMONST))
         != 0
-        || gs.map[m].ch != 0
-        || gs.map[m].to_ch != 0
+        || map[m].ch != 0
+        || map[m].to_ch != 0
         || (map_item.flags & ItemFlags::IF_MOVEBLOCK.bits() != 0 && map_item.driver != 2))
 }
 
@@ -1545,41 +1880,46 @@ const FEAR_DIRS: [(i32, i32); 8] = [
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state.
+/// * `map` - World map tiles.
+/// * `items` - Item table.
+/// * `characters` - Character table.
 /// * `cn` - Terrified NPC index.
 /// * `src` - Character index the NPC is fleeing from.
 ///
 /// # Panics
 ///
 /// * Panics if `cn` is outside the character table.
-pub fn npc_flee_from(gs: &mut GameState, cn: usize, src: usize) {
-    gs.characters[cn].attack_cn = 0;
-    gs.characters[cn].skill_nr = 0;
-    gs.characters[cn].data[58] = 2;
-    if gs.characters[cn].a_end > 10000 && gs.characters[cn].mode != 2 {
-        gs.characters[cn].mode = 2;
-        gs.do_update_char(cn);
+pub fn npc_flee_from(
+    map: &[core::types::Map],
+    items: &[core::types::Item],
+    characters: &mut [core::types::Character],
+    cn: usize,
+    src: usize,
+) {
+    characters[cn].attack_cn = 0;
+    characters[cn].skill_nr = 0;
+    characters[cn].data[58] = 2;
+    if characters[cn].a_end > 10000 && characters[cn].mode != 2 {
+        characters[cn].mode = 2;
+        do_update_char(characters, cn);
     }
 
-    let x = i32::from(gs.characters[cn].x);
-    let y = i32::from(gs.characters[cn].y);
-    let (sx, sy) = if src != 0 && src < MAXCHARS && gs.characters[src].used != USE_EMPTY {
-        (
-            i32::from(gs.characters[src].x),
-            i32::from(gs.characters[src].y),
-        )
+    let x = i32::from(characters[cn].x);
+    let y = i32::from(characters[cn].y);
+    let (sx, sy) = if src != 0 && src < MAXCHARS && characters[src].used != USE_EMPTY {
+        (i32::from(characters[src].x), i32::from(characters[src].y))
     } else {
         (x, y)
     };
     let dist_to_src = |tx: i32, ty: i32| (tx - sx).abs().max((ty - sy).abs());
     let current = dist_to_src(x, y);
 
-    let goto_x = i32::from(gs.characters[cn].goto_x);
-    if goto_x != 0 && dist_to_src(goto_x, i32::from(gs.characters[cn].goto_y)) > current {
+    let goto_x = i32::from(characters[cn].goto_x);
+    if goto_x != 0 && dist_to_src(goto_x, i32::from(characters[cn].goto_y)) > current {
         return;
     }
-    gs.characters[cn].goto_x = 0;
-    gs.characters[cn].goto_y = 0;
+    characters[cn].goto_x = 0;
+    characters[cn].goto_y = 0;
 
     let away = ((x - sx).signum(), (y - sy).signum());
     let base = FEAR_DIRS
@@ -1605,13 +1945,13 @@ pub fn npc_flee_from(gs: &mut GameState, cn: usize, src: usize) {
                 continue;
             }
             let m = (tx + ty * SERVER_MAPX) as usize;
-            if gs.map[m].flags & u64::from(MF_NOMONST) != 0
-                || !player::commands::plr_check_target(gs, m)
+            if map[m].flags & u64::from(MF_NOMONST) != 0
+                || !player::commands::plr_check_target(map, items, m)
             {
                 continue;
             }
-            gs.characters[cn].goto_x = tx as u16;
-            gs.characters[cn].goto_y = ty as u16;
+            characters[cn].goto_x = tx as u16;
+            characters[cn].goto_y = ty as u16;
             return;
         }
     }
@@ -1692,7 +2032,9 @@ pub fn npc_spell_preconditions_met(cn: &Character, co: &Character, spell: usize)
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used by this legacy driver hook.
+/// * `items` - Item table.
+/// * `characters` - Character table.
+/// * `effects` - Effect table.
 /// * `cn` - Character index executing this legacy driver hook.
 /// * `co` - Target or counterpart character index for this hook.
 /// * `spell` - Value passed through to the legacy `npc_try_spell` hook.
@@ -1704,18 +2046,25 @@ pub fn npc_spell_preconditions_met(cn: &Character, co: &Character, spell: usize)
 /// # Panics
 ///
 /// * Panics if any legacy id or index parameter used by `npc_try_spell` is outside the corresponding game-state collection.
-pub fn npc_try_spell(gs: &mut GameState, cn: usize, co: usize, spell: usize) -> bool {
-    if !npc_spell_preconditions_met(&gs.characters[cn], &gs.characters[co], spell) {
+pub fn npc_try_spell(
+    items: &[core::types::Item],
+    characters: &mut [core::types::Character],
+    effects: &mut [core::types::Effect],
+    cn: usize,
+    co: usize,
+    spell: usize,
+) -> bool {
+    if !npc_spell_preconditions_met(&characters[cn], &characters[co], spell) {
         return false;
     }
 
     let mut should_return_false_early = false;
     for n in 0..20 {
-        let item_index = gs.characters[cn].spell[n];
+        let item_index = characters[cn].spell[n];
         if item_index == 0 {
             continue;
         }
-        if gs.items[item_index as usize].temp as usize == skills::SK_BLAST {
+        if items[item_index as usize].temp as usize == skills::SK_BLAST {
             should_return_false_early = true;
             break;
         }
@@ -1724,24 +2073,24 @@ pub fn npc_try_spell(gs: &mut GameState, cn: usize, co: usize, spell: usize) -> 
         return false;
     }
 
-    let mana = gs.characters[cn].a_mana / 1000;
+    let mana = characters[cn].a_mana / 1000;
 
     // C++ logic: scan target's active spells; if we find the same spell with
     // sufficient power and still > 50% duration remaining, we do NOT cast it again.
     let mut found = false;
     for n in 0..20 {
-        let item_index = gs.characters[co].spell[n];
+        let item_index = characters[co].spell[n];
         if item_index == 0 {
             continue;
         }
 
-        let should_break = gs.items[item_index as usize].temp as usize == spell
-            && gs.items[item_index as usize].power + 10
+        let should_break = items[item_index as usize].temp as usize == spell
+            && items[item_index as usize].power + 10
                 >= spell_immunity(
-                    i32::from(gs.characters[cn].skill[spell][5]),
-                    i32::from(gs.characters[co].skill[skills::SK_IMMUN][5]),
+                    i32::from(characters[cn].skill[spell][5]),
+                    i32::from(characters[co].skill[skills::SK_IMMUN][5]),
                 ) as u32
-            && gs.items[item_index as usize].active > gs.items[item_index as usize].duration / 2;
+            && items[item_index as usize].active > items[item_index as usize].duration / 2;
 
         if should_break {
             found = true;
@@ -1753,39 +2102,20 @@ pub fn npc_try_spell(gs: &mut GameState, cn: usize, co: usize, spell: usize) -> 
     if !found {
         let tmp = spellflag(spell);
 
-        if mana >= get_spellcost(&gs.characters[cn], spell)
-            && gs.characters[co].data[96] as u32 & tmp == 0
+        if mana >= get_spellcost(&characters[cn], spell)
+            && characters[co].data[96] as u32 & tmp == 0
         {
-            gs.characters[cn].skill_nr = spell as u16;
-            gs.characters[cn].skill_target1 = co as u16;
-            gs.characters[co].data[96] |= tmp as i32;
+            characters[cn].skill_nr = spell as u16;
+            characters[cn].skill_target1 = co as u16;
+            characters[co].data[96] |= tmp as i32;
             // Match C++ parameter semantics: effect[11].data[0]=target character id,
             // effect[11].data[1]=spellflag bitmask to clear later.
-            EffectManager::fx_add_effect(gs, 11, 8, co as i32, tmp as i32, 0);
+            EffectManager::fx_add_effect(effects, 11, 8, co as i32, tmp as i32, 0);
             return true;
         }
     }
 
     false
-}
-
-/// Handles the legacy `spell_immunity` NPC driver hook.
-///
-/// # Arguments
-///
-/// * `power` - Value passed through to the legacy `spell_immunity` hook.
-/// * `immunity` - Value passed through to the legacy `spell_immunity` hook.
-///
-/// # Returns
-///
-/// * Value produced by the legacy `spell_immunity` implementation.
-pub fn spell_immunity(power: i32, immunity: i32) -> i32 {
-    let half_immunity = immunity / 2;
-    if power <= half_immunity {
-        return 1;
-    }
-
-    power - half_immunity
 }
 
 /// Handles the legacy `npc_can_spell` NPC driver hook.
@@ -1864,7 +2194,10 @@ pub fn npc_quaff_potion(gs: &mut GameState, cn: usize, itemp: i32, stemp: i32) -
         return false;
     }
 
-    gs.do_area_log(
+    do_area_log(
+        &gs.map,
+        &gs.characters,
+        &mut gs.outbox,
         cn,
         0,
         i32::from(gs.characters[cn].x),
@@ -1890,14 +2223,14 @@ pub fn npc_quaff_potion(gs: &mut GameState, cn: usize, itemp: i32, stemp: i32) -
 /// * Panics if any legacy id or index parameter used by `die_companion` is outside the corresponding game-state collection.
 pub fn die_companion(gs: &mut GameState, cn: usize) {
     EffectManager::fx_add_effect(
-        gs,
+        &mut gs.effects,
         7,
         0,
         i32::from(gs.characters[cn].x),
         i32::from(gs.characters[cn].y),
         0,
     );
-    God::destroy_items(gs, cn);
+    God::destroy_items(&mut gs.items, &mut gs.characters, cn);
     gs.characters[cn].gold = 0;
 
     gs.do_character_killed(cn, 0, false);
@@ -1923,7 +2256,7 @@ pub fn die_companion(gs: &mut GameState, cn: usize) {
 /// * Panics if any legacy id or index parameter used by `npc_driver_high` is outside the corresponding game-state collection.
 pub fn npc_driver_high(gs: &mut GameState, cn: usize) -> bool {
     if let Some(src) = npc_fear_source(&gs.characters[cn], &gs.items) {
-        npc_flee_from(gs, cn, src);
+        npc_flee_from(&gs.map, &gs.items, &mut gs.characters, cn, src);
         return true;
     }
 
@@ -1931,10 +2264,24 @@ pub fn npc_driver_high(gs: &mut GameState, cn: usize) -> bool {
     let special_driver = gs.characters[cn].data[25];
     if special_driver != 0 {
         return match special_driver {
-            1 => driver::npc_stunrun_high(gs, cn),
-            2 => driver::npc_cityattack_high(gs, cn),
-            3 => driver::npc_malte_high(gs, cn),
-            4 => driver::npc_zoetje_high(gs, cn),
+            1 => driver::npc_stunrun_high(
+                &gs.map,
+                &mut gs.items,
+                &gs.item_templates,
+                &mut gs.characters,
+                &mut gs.effects,
+                &gs.globals,
+                cn,
+            ),
+            2 => driver::npc_cityattack_high(
+                &gs.items,
+                &mut gs.characters,
+                &mut gs.effects,
+                &gs.globals,
+                cn,
+            ),
+            3 => driver::npc_malte_high(cn),
+            4 => driver::npc_zoetje_high(cn),
             _ => {
                 log::error!("Unknown special driver {} for {}", special_driver, cn);
                 false
@@ -1963,11 +2310,19 @@ pub fn npc_driver_high(gs: &mut GameState, cn: usize) -> bool {
         }
     }
     if do_die {
-        gs.do_sayx(cn, "Free!");
-        God::destroy_items(gs, cn);
-        player::map::plr_map_remove(gs, cn);
+        do_sayx(&gs.map, &mut gs.characters, &mut gs.outbox, cn, "Free!");
+        God::destroy_items(&mut gs.items, &mut gs.characters, cn);
+        player::map::plr_map_remove(
+            &mut gs.map,
+            &mut gs.items,
+            &mut gs.characters,
+            &gs.globals,
+            &mut gs.see_map,
+            &mut gs.vis,
+            cn,
+        );
         gs.characters[cn].used = USE_EMPTY;
-        npc_remove_enemy(gs, cn, 0);
+        npc_remove_enemy(&mut gs.characters, cn, 0);
         return true;
     }
 
@@ -2012,14 +2367,23 @@ pub fn npc_driver_high(gs: &mut GameState, cn: usize) -> bool {
     if (core::constants::RIDDLE_MIN_AREA..=core::constants::RIDDLE_MAX_AREA)
         .contains(&area_of_knowledge)
     {
-        crate::lab9::lab9_tick_riddle_timeout(gs, cn);
+        crate::lab9::lab9_tick_riddle_timeout(&mut gs.characters, &mut gs.outbox, &mut gs.lab9, cn);
     }
 
     // heal us if we're hurt
 
     let a_hp = gs.characters[cn].a_hp;
     let hp5 = gs.characters[cn].hp[5];
-    if a_hp < i32::from(hp5) * 600 && npc_try_spell(gs, cn, cn, skills::SK_HEAL) {
+    if a_hp < i32::from(hp5) * 600
+        && npc_try_spell(
+            &gs.items,
+            &mut gs.characters,
+            &mut gs.effects,
+            cn,
+            cn,
+            skills::SK_HEAL,
+        )
+    {
         return true;
     }
 
@@ -2039,7 +2403,16 @@ pub fn npc_driver_high(gs: &mut GameState, cn: usize) -> bool {
             gs.items[citem].current_age[0] = 0;
             gs.items[citem].current_age[1] = 0;
             gs.items[citem].current_damage = 0;
-            God::donate_item(gs, citem, donate_dest);
+            God::donate_item(
+                &mut gs.map,
+                &mut gs.items,
+                &gs.characters,
+                &gs.globals,
+                &mut gs.see_map,
+                &mut gs.vis,
+                citem,
+                donate_dest,
+            );
             gs.characters[cn].citem = 0;
         }
     }
@@ -2059,7 +2432,16 @@ pub fn npc_driver_high(gs: &mut GameState, cn: usize) -> bool {
             gs.items[it39].current_age[0] = 0;
             gs.items[it39].current_age[1] = 0;
             gs.items[it39].current_damage = 0;
-            God::donate_item(gs, it39, donate_dest);
+            God::donate_item(
+                &mut gs.map,
+                &mut gs.items,
+                &gs.characters,
+                &gs.globals,
+                &mut gs.see_map,
+                &mut gs.vis,
+                it39,
+                donate_dest,
+            );
             gs.characters[cn].item[39] = 0;
         }
     }
@@ -2068,19 +2450,56 @@ pub fn npc_driver_high(gs: &mut GameState, cn: usize) -> bool {
     let a_mana = gs.characters[cn].a_mana;
     let med_skill = gs.characters[cn].skill[skills::SK_MEDIT][0];
     if a_mana > i32::from(gs.characters[cn].mana[5]) * 850 && med_skill != 0 {
-        if a_mana > 75000 && npc_try_spell(gs, cn, cn, skills::SK_BLESS) {
+        if a_mana > 75000
+            && npc_try_spell(
+                &gs.items,
+                &mut gs.characters,
+                &mut gs.effects,
+                cn,
+                cn,
+                skills::SK_BLESS,
+            )
+        {
             return true;
         }
-        if npc_try_spell(gs, cn, cn, skills::SK_PROTECT) {
+        if npc_try_spell(
+            &gs.items,
+            &mut gs.characters,
+            &mut gs.effects,
+            cn,
+            cn,
+            skills::SK_PROTECT,
+        ) {
             return true;
         }
-        if npc_try_spell(gs, cn, cn, skills::SK_MSHIELD) {
+        if npc_try_spell(
+            &gs.items,
+            &mut gs.characters,
+            &mut gs.effects,
+            cn,
+            cn,
+            skills::SK_MSHIELD,
+        ) {
             return true;
         }
-        if npc_try_spell(gs, cn, cn, skills::SK_ENHANCE) {
+        if npc_try_spell(
+            &gs.items,
+            &mut gs.characters,
+            &mut gs.effects,
+            cn,
+            cn,
+            skills::SK_ENHANCE,
+        ) {
             return true;
         }
-        if npc_try_spell(gs, cn, cn, skills::SK_BLESS) {
+        if npc_try_spell(
+            &gs.items,
+            &mut gs.characters,
+            &mut gs.effects,
+            cn,
+            cn,
+            skills::SK_BLESS,
+        ) {
             return true;
         }
     }
@@ -2091,17 +2510,17 @@ pub fn npc_driver_high(gs: &mut GameState, cn: usize) -> bool {
     if data58 > 1 && a_end > 10000 {
         if gs.characters[cn].mode != 2 {
             gs.characters[cn].mode = 2;
-            gs.do_update_char(cn);
+            do_update_char(&mut gs.characters, cn);
         }
     } else if data58 == 1 && a_end > 10000 {
         if gs.characters[cn].mode != 1 {
             gs.characters[cn].mode = 1;
-            gs.do_update_char(cn);
+            do_update_char(&mut gs.characters, cn);
         }
     } else {
         if gs.characters[cn].mode != 0 {
             gs.characters[cn].mode = 0;
-            gs.do_update_char(cn);
+            do_update_char(&mut gs.characters, cn);
         }
     }
 
@@ -2111,10 +2530,20 @@ pub fn npc_driver_high(gs: &mut GameState, cn: usize) -> bool {
     if data62 > _data58 {
         let cx = gs.characters[cn].x as usize;
         let cy = gs.characters[cn].y as usize;
-        let light = gs.check_dlight(cx, cy);
+        let light = check_dlight(&gs.map, &gs.globals, cx, cy);
         let idx = cx + cy * SERVER_MAPX as usize;
         let map_light = gs.map[idx].light;
-        if light < 20 && map_light < 20 && npc_try_spell(gs, cn, cn, skills::SK_LIGHT) {
+        if light < 20
+            && map_light < 20
+            && npc_try_spell(
+                &gs.items,
+                &mut gs.characters,
+                &mut gs.effects,
+                cn,
+                cn,
+                skills::SK_LIGHT,
+            )
+        {
             return true;
         }
     }
@@ -2125,7 +2554,16 @@ pub fn npc_driver_high(gs: &mut GameState, cn: usize) -> bool {
     if co != 0 {
         let a_hp = gs.characters[co].a_hp;
         let hp5 = gs.characters[co].hp[5];
-        if a_hp < i32::from(hp5) * 600 && npc_try_spell(gs, cn, co, skills::SK_HEAL) {
+        if a_hp < i32::from(hp5) * 600
+            && npc_try_spell(
+                &gs.items,
+                &mut gs.characters,
+                &mut gs.effects,
+                cn,
+                co,
+                skills::SK_HEAL,
+            )
+        {
             return true;
         }
     }
@@ -2139,29 +2577,64 @@ pub fn npc_driver_high(gs: &mut GameState, cn: usize) -> bool {
             > (get_spellcost(&gs.characters[cn], skills::SK_BLESS) * 2
                 + get_spellcost(&gs.characters[cn], skills::SK_PROTECT)
                 + get_spellcost(&gs.characters[cn], skills::SK_ENHANCE))
-            && npc_try_spell(gs, cn, cn, skills::SK_BLESS)
+            && npc_try_spell(
+                &gs.items,
+                &mut gs.characters,
+                &mut gs.effects,
+                cn,
+                cn,
+                skills::SK_BLESS,
+            )
         {
             return true;
         }
 
         if gs.characters[co].a_hp < i32::from(gs.characters[co].hp[5]) * 600
-            && npc_try_spell(gs, cn, co, skills::SK_HEAL)
+            && npc_try_spell(
+                &gs.items,
+                &mut gs.characters,
+                &mut gs.effects,
+                cn,
+                co,
+                skills::SK_HEAL,
+            )
         {
             return true;
         }
 
         if !npc_can_spell(&gs.characters[co], &gs.characters[cn], skills::SK_PROTECT)
-            && npc_try_spell(gs, cn, co, skills::SK_PROTECT)
+            && npc_try_spell(
+                &gs.items,
+                &mut gs.characters,
+                &mut gs.effects,
+                cn,
+                co,
+                skills::SK_PROTECT,
+            )
         {
             return true;
         }
         if !npc_can_spell(&gs.characters[co], &gs.characters[cn], skills::SK_ENHANCE)
-            && npc_try_spell(gs, cn, co, skills::SK_ENHANCE)
+            && npc_try_spell(
+                &gs.items,
+                &mut gs.characters,
+                &mut gs.effects,
+                cn,
+                co,
+                skills::SK_ENHANCE,
+            )
         {
             return true;
         }
         if !npc_can_spell(&gs.characters[co], &gs.characters[cn], skills::SK_BLESS)
-            && npc_try_spell(gs, cn, co, skills::SK_BLESS)
+            && npc_try_spell(
+                &gs.items,
+                &mut gs.characters,
+                &mut gs.effects,
+                cn,
+                co,
+                skills::SK_BLESS,
+            )
         {
             return true;
         }
@@ -2169,7 +2642,14 @@ pub fn npc_driver_high(gs: &mut GameState, cn: usize) -> bool {
         if cc != 0
             && gs.characters[co].a_hp < i32::from(gs.characters[co].hp[5]) * 650
             && npc_is_enemy(&gs.characters[cn], &gs.characters[cc], cc)
-            && npc_try_spell(gs, cn, cc, skills::SK_BLAST)
+            && npc_try_spell(
+                &gs.items,
+                &mut gs.characters,
+                &mut gs.effects,
+                cn,
+                cc,
+                skills::SK_BLAST,
+            )
         {
             return true;
         }
@@ -2190,14 +2670,28 @@ pub fn npc_driver_high(gs: &mut GameState, cn: usize) -> bool {
         if co != 0
             && (gs.characters[cn].a_hp < i32::from(gs.characters[cn].hp[5]) * 600
                 || helpers::random_mod_i32(10) == 0)
-            && npc_try_spell(gs, cn, co, skills::SK_BLAST)
+            && npc_try_spell(
+                &gs.items,
+                &mut gs.characters,
+                &mut gs.effects,
+                cn,
+                co,
+                skills::SK_BLAST,
+            )
         {
             return true;
         }
 
         if co != 0
             && gs.globals.ticker > gs.characters[cn].data[75]
-            && npc_try_spell(gs, cn, co, skills::SK_STUN)
+            && npc_try_spell(
+                &gs.items,
+                &mut gs.characters,
+                &mut gs.effects,
+                cn,
+                co,
+                skills::SK_STUN,
+            )
         {
             gs.characters[cn].data[75] = gs.globals.ticker
                 + i32::from(gs.characters[cn].skill[skills::SK_STUN][5])
@@ -2205,27 +2699,80 @@ pub fn npc_driver_high(gs: &mut GameState, cn: usize) -> bool {
             return true;
         }
 
-        if gs.characters[cn].a_mana > 75000 && npc_try_spell(gs, cn, cn, skills::SK_BLESS) {
+        if gs.characters[cn].a_mana > 75000
+            && npc_try_spell(
+                &gs.items,
+                &mut gs.characters,
+                &mut gs.effects,
+                cn,
+                cn,
+                skills::SK_BLESS,
+            )
+        {
             return true;
         }
-        if npc_try_spell(gs, cn, cn, skills::SK_PROTECT) {
+        if npc_try_spell(
+            &gs.items,
+            &mut gs.characters,
+            &mut gs.effects,
+            cn,
+            cn,
+            skills::SK_PROTECT,
+        ) {
             return true;
         }
-        if npc_try_spell(gs, cn, cn, skills::SK_MSHIELD) {
+        if npc_try_spell(
+            &gs.items,
+            &mut gs.characters,
+            &mut gs.effects,
+            cn,
+            cn,
+            skills::SK_MSHIELD,
+        ) {
             return true;
         }
-        if npc_try_spell(gs, cn, cn, skills::SK_ENHANCE) {
+        if npc_try_spell(
+            &gs.items,
+            &mut gs.characters,
+            &mut gs.effects,
+            cn,
+            cn,
+            skills::SK_ENHANCE,
+        ) {
             return true;
         }
-        if npc_try_spell(gs, cn, cn, skills::SK_BLESS) {
+        if npc_try_spell(
+            &gs.items,
+            &mut gs.characters,
+            &mut gs.effects,
+            cn,
+            cn,
+            skills::SK_BLESS,
+        ) {
             return true;
         }
-        if co != 0 && npc_try_spell(gs, cn, co, skills::SK_CURSE) {
+        if co != 0
+            && npc_try_spell(
+                &gs.items,
+                &mut gs.characters,
+                &mut gs.effects,
+                cn,
+                co,
+                skills::SK_CURSE,
+            )
+        {
             return true;
         }
         if co != 0
             && gs.globals.ticker > gs.characters[cn].data[74] + (TICKS * 10)
-            && npc_try_spell(gs, cn, co, skills::SK_GHOST)
+            && npc_try_spell(
+                &gs.items,
+                &mut gs.characters,
+                &mut gs.effects,
+                cn,
+                co,
+                skills::SK_GHOST,
+            )
         {
             gs.characters[cn].data[74] = gs.globals.ticker;
             return true;
@@ -2233,7 +2780,14 @@ pub fn npc_driver_high(gs: &mut GameState, cn: usize) -> bool {
 
         if co != 0
             && gs.characters[co].armor + 5 > gs.characters[cn].weapon
-            && npc_try_spell(gs, cn, co, skills::SK_BLAST)
+            && npc_try_spell(
+                &gs.items,
+                &mut gs.characters,
+                &mut gs.effects,
+                cn,
+                co,
+                skills::SK_BLAST,
+            )
         {
             return true;
         }
@@ -2254,7 +2808,19 @@ pub fn npc_driver_high(gs: &mut GameState, cn: usize) -> bool {
 
     // are we on protect and want to follow our master?
     let co = gs.characters[cn].data[69] as usize;
-    if gs.characters[cn].attack_cn == 0 && co != 0 && driver::follow_driver(gs, cn, co) {
+    if gs.characters[cn].attack_cn == 0
+        && co != 0
+        && driver::follow_driver(
+            &gs.map,
+            &gs.items,
+            &mut gs.characters,
+            &gs.globals,
+            &mut gs.see_map,
+            &mut gs.vis,
+            cn,
+            co,
+        )
+    {
         let (cn_x, cn_y, co_y) = (
             gs.characters[cn].x,
             gs.characters[cn].y,
@@ -2325,8 +2891,25 @@ pub fn npc_driver_high(gs: &mut GameState, cn: usize) -> bool {
                         i32::from(gs.characters[cn].x),
                         i32::from(gs.characters[cn].y),
                     );
-                    let can_reach = gs.can_go(ch_x, ch_y, x as i32, y as i32) != 0;
-                    let can_see = gs.do_char_can_see_item(cn, map_it) != 0;
+                    let can_reach = can_go(
+                        &gs.map,
+                        &gs.items,
+                        &mut gs.vis,
+                        ch_x,
+                        ch_y,
+                        x as i32,
+                        y as i32,
+                    ) != 0;
+                    let can_see = do_char_can_see_item(
+                        &gs.map,
+                        &gs.items,
+                        &gs.characters,
+                        &gs.globals,
+                        &mut gs.see_map,
+                        &mut gs.vis,
+                        cn,
+                        map_it,
+                    ) != 0;
 
                     if can_reach && can_see && it_temp != 18 {
                         gs.characters[cn].misc_action = DR_PICKUP as u16;
@@ -2342,16 +2925,38 @@ pub fn npc_driver_high(gs: &mut GameState, cn: usize) -> bool {
                         i32::from(gs.characters[cn].x),
                         i32::from(gs.characters[cn].y),
                     );
-                    let can_reach = gs.can_go(ch_x, ch_y, x as i32, y as i32) != 0;
-                    let can_see = gs.do_char_can_see_item(cn, map_it) != 0;
+                    let can_reach = can_go(
+                        &gs.map,
+                        &gs.items,
+                        &mut gs.vis,
+                        ch_x,
+                        ch_y,
+                        x as i32,
+                        y as i32,
+                    ) != 0;
+                    let can_see = do_char_can_see_item(
+                        &gs.map,
+                        &gs.items,
+                        &gs.characters,
+                        &gs.globals,
+                        &mut gs.see_map,
+                        &mut gs.vis,
+                        cn,
+                        map_it,
+                    ) != 0;
 
                     if can_reach && can_see && x + 1 < SERVER_MAPX as usize {
                         let map_idx = x + 1 + y * SERVER_MAPX as usize;
                         let is_empty = gs.map[map_idx].it == 0;
 
                         if is_empty
-                            && player::commands::plr_check_target(gs, map_idx)
-                            && let Some(in2) = God::create_item(gs, 18)
+                            && player::commands::plr_check_target(&gs.map, &gs.items, map_idx)
+                            && let Some(in2) = God::create_item(
+                                &mut gs.items,
+                                &gs.item_templates,
+                                &mut gs.characters,
+                                18,
+                            )
                         {
                             gs.items[in2].carried = cn as u16;
                             gs.characters[cn].citem = in2 as u32;
@@ -2398,16 +3003,16 @@ pub fn npc_driver_low(gs: &mut GameState, cn: usize) {
     if special_driver != 0 {
         match special_driver {
             1 => {
-                driver::npc_stunrun_low(gs, cn);
+                driver::npc_stunrun_low(cn);
             }
             2 => {
-                driver::npc_cityattack_low(gs, cn);
+                driver::npc_cityattack_low(&gs.map, &gs.items, &mut gs.characters, &gs.globals, cn);
             }
             3 => {
                 driver::npc_malte_low(gs, cn);
             }
             4 => {
-                driver::npc_zoetje_low(gs, cn);
+                driver::npc_zoetje_low(&mut gs.characters, cn);
             }
             _ => {
                 log::error!("Unknown special driver {} for {}", special_driver, cn);
@@ -2605,7 +3210,7 @@ pub fn npc_driver_low(gs: &mut GameState, cn: usize) {
                     if (x - xo).abs() + (y - yo).abs() > data_73 {
                         // Try to return to origin
                         let plr_check_target = |tx: i32, ty: i32| -> bool {
-                            npc_check_target(gs, tx as usize, ty as usize)
+                            npc_check_target(&gs.map, &gs.items, tx as usize, ty as usize)
                         };
 
                         if plr_check_target(xo, yo) {
@@ -2634,12 +3239,21 @@ pub fn npc_driver_low(gs: &mut GameState, cn: usize) {
                     }
                 }
 
-                if !npc_check_target(gs, x as usize, y as usize) {
+                if !npc_check_target(&gs.map, &gs.items, x as usize, y as usize) {
                     panic = attempt + 1;
                     continue;
                 }
 
-                if gs.can_go(i32::from(ch_x), i32::from(ch_y), x, y) == 0 {
+                if can_go(
+                    &gs.map,
+                    &gs.items,
+                    &mut gs.vis,
+                    i32::from(ch_x),
+                    i32::from(ch_y),
+                    x,
+                    y,
+                ) == 0
+                {
                     panic = attempt + 1;
                     continue;
                 }
@@ -2805,20 +3419,32 @@ pub fn npc_driver_low(gs: &mut GameState, cn: usize) {
                     let co = match populate::pop_create_char(gs, 503 + m_idx, false) {
                         Some(co) => co,
                         None => {
-                            gs.do_sayx(cn, &format!("create char ({})", m_idx));
+                            do_sayx(
+                                &gs.map,
+                                &mut gs.characters,
+                                &mut gs.outbox,
+                                cn,
+                                &format!("create char ({})", m_idx),
+                            );
                             break;
                         }
                     };
 
                     if !God::drop_char_fuzzy(gs, co, 452, 345) {
-                        gs.do_sayx(cn, &format!("drop char ({})", m_idx));
-                        God::destroy_items(gs, co);
+                        do_sayx(
+                            &gs.map,
+                            &mut gs.characters,
+                            &mut gs.outbox,
+                            cn,
+                            &format!("drop char ({})", m_idx),
+                        );
+                        God::destroy_items(&mut gs.items, &mut gs.characters, co);
                         gs.characters[co].used = 0;
                         break;
                     }
 
                     EffectManager::fx_add_effect(
-                        gs,
+                        &mut gs.effects,
                         6,
                         0,
                         i32::from(gs.characters[co].x),
@@ -2828,14 +3454,20 @@ pub fn npc_driver_low(gs: &mut GameState, cn: usize) {
                 }
 
                 EffectManager::fx_add_effect(
-                    gs,
+                    &mut gs.effects,
                     7,
                     0,
                     i32::from(gs.characters[cn].x),
                     i32::from(gs.characters[cn].y),
                     0,
                 );
-                gs.do_sayx(cn, "Khuzak gurawin duskar!");
+                do_sayx(
+                    &gs.map,
+                    &mut gs.characters,
+                    &mut gs.outbox,
+                    cn,
+                    "Khuzak gurawin duskar!",
+                );
 
                 gs.characters[cn].a_mana -= (n * 100 * 1000) as i32;
 
@@ -2867,7 +3499,13 @@ pub fn update_shop(gs: &mut GameState, cn: usize) {
     let data_copy = gs.characters[cn].data;
     sale.copy_from_slice(&data_copy[0..10]);
 
-    gs.do_sort(cn, "v");
+    do_sort(
+        &mut gs.items,
+        &gs.item_templates,
+        &mut gs.characters,
+        cn,
+        "v",
+    );
 
     let mut m = 0;
     let mut x = 0;
@@ -2902,7 +3540,16 @@ pub fn update_shop(gs: &mut GameState, cn: usize) {
             let flags = gs.items[in_idx as usize].flags;
 
             if (flags & ItemFlags::IF_DONATE.bits()) != 0 {
-                God::donate_item(gs, in_idx as usize, 0);
+                God::donate_item(
+                    &mut gs.map,
+                    &mut gs.items,
+                    &gs.characters,
+                    &gs.globals,
+                    &mut gs.see_map,
+                    &mut gs.vis,
+                    in_idx as usize,
+                    0,
+                );
                 gs.items[in_idx as usize].used = USE_EMPTY;
             } else {
                 gs.items[in_idx as usize].used = USE_EMPTY;
@@ -2918,8 +3565,12 @@ pub fn update_shop(gs: &mut GameState, cn: usize) {
             continue;
         }
 
-        if let Some(in_idx) = God::create_item(gs, temp as usize)
-            && !God::give_character_item(gs, cn, in_idx)
+        if let Some(in_idx) = God::create_item(
+            &mut gs.items,
+            &gs.item_templates,
+            &mut gs.characters,
+            temp as usize,
+        ) && !God::give_character_item(gs, cn, in_idx)
         {
             gs.items[in_idx].used = USE_EMPTY;
         }
@@ -2945,7 +3596,13 @@ pub fn update_shop(gs: &mut GameState, cn: usize) {
         }
     }
 
-    gs.do_sort(cn, "v");
+    do_sort(
+        &mut gs.items,
+        &gs.item_templates,
+        &mut gs.characters,
+        cn,
+        "v",
+    );
 }
 
 // ****************************************************
@@ -2996,16 +3653,22 @@ pub fn shiva_activate_candle(gs: &mut GameState, cn: usize, in_idx: usize) -> bo
     let it_y = gs.items[in_idx].y;
 
     if light_0 != light_1 && it_x > 0 {
-        gs.do_add_light(
+        do_add_light(
+            &mut gs.map,
+            &gs.items,
+            &gs.characters,
+            &gs.globals,
+            &mut gs.see_map,
+            &mut gs.vis,
             i32::from(it_x),
             i32::from(it_y),
             i32::from(light_0) - i32::from(light_1),
         );
     }
 
-    EffectManager::fx_add_effect(gs, 6, 0, i32::from(it_x), i32::from(it_y), 0);
+    EffectManager::fx_add_effect(&mut gs.effects, 6, 0, i32::from(it_x), i32::from(it_y), 0);
     EffectManager::fx_add_effect(
-        gs,
+        &mut gs.effects,
         7,
         0,
         i32::from(gs.characters[cn].x),
@@ -3013,7 +3676,13 @@ pub fn shiva_activate_candle(gs: &mut GameState, cn: usize, in_idx: usize) -> bo
         0,
     );
 
-    gs.do_sayx(cn, "Shirak ishagur gorweran dulak!");
+    do_sayx(
+        &gs.map,
+        &mut gs.characters,
+        &mut gs.outbox,
+        cn,
+        "Shirak ishagur gorweran dulak!",
+    );
 
     gs.characters[cn].a_mana -= 800 * 1000;
 
@@ -3174,7 +3843,14 @@ pub fn npc_cityguard_see(gs: &mut GameState, cn: usize, co: usize, flag: i32) ->
 
             let co_name = gs.characters[co].get_name().to_owned();
 
-            npc_saytext_n(gs, cn, 4, Some(&co_name));
+            npc_saytext_n(
+                &gs.map,
+                &mut gs.characters,
+                &mut gs.outbox,
+                cn,
+                4,
+                Some(&co_name),
+            );
             gs.do_npc_shout(
                 cn,
                 i32::from(NT_SHOUT),
@@ -3240,7 +3916,16 @@ pub fn npc_see(gs: &mut GameState, cn: usize, co: usize) -> bool {
         }
     }
 
-    let can_see = gs.do_char_can_see(cn, co);
+    let can_see = do_char_can_see(
+        &gs.map,
+        &gs.items,
+        &gs.characters,
+        &gs.globals,
+        &mut gs.see_map,
+        &mut gs.vis,
+        cn,
+        co,
+    );
     if can_see == 0 {
         return true;
     }
@@ -3251,8 +3936,17 @@ pub fn npc_see(gs: &mut GameState, cn: usize, co: usize) -> bool {
     // 2. Player can see NPC (checked below)
     // 3. NPC is close enough to the player (within `dialogue::TALK_RANGE`)
     // 4. NPC wants an item that the player is carrying
-    let in_talk_range =
-        gs.do_char_can_see(co, cn) != 0 && helpers::get_distance(gs, cn, co) < dialogue::TALK_RANGE;
+    let in_talk_range = do_char_can_see(
+        &gs.map,
+        &gs.items,
+        &gs.characters,
+        &gs.globals,
+        &mut gs.see_map,
+        &mut gs.vis,
+        co,
+        cn,
+    ) != 0
+        && helpers::get_distance(&gs.characters, cn, co) < dialogue::TALK_RANGE;
 
     if in_talk_range && npc_scan_player_items(gs, cn, co) {
         return true;
@@ -3354,9 +4048,16 @@ pub fn npc_see(gs: &mut GameState, cn: usize, co: usize) -> bool {
                 }
             }
 
-            if should_attack && npc_add_enemy(gs, cn, co, false) {
+            if should_attack && npc_add_enemy(&mut gs.characters, &gs.globals, cn, co, false) {
                 let co_name = gs.characters[co].get_name().to_owned();
-                npc_saytext_n(gs, cn, 1, Some(&co_name));
+                npc_saytext_n(
+                    &gs.map,
+                    &mut gs.characters,
+                    &mut gs.outbox,
+                    cn,
+                    1,
+                    Some(&co_name),
+                );
                 log::info!(
                     "Added {} to kill list because he's not in my group",
                     co_name
@@ -3383,9 +4084,16 @@ pub fn npc_see(gs: &mut GameState, cn: usize, co: usize) -> bool {
         let dist = (x1 - x2).abs() + (y1 - y2).abs();
 
         if dist <= data_93 {
-            if npc_add_enemy(gs, cn, co, false) {
+            if npc_add_enemy(&mut gs.characters, &gs.globals, cn, co, false) {
                 let co_name = gs.characters[co].get_name().to_owned();
-                npc_saytext_n(gs, cn, 1, Some(&co_name));
+                npc_saytext_n(
+                    &gs.map,
+                    &mut gs.characters,
+                    &mut gs.outbox,
+                    cn,
+                    1,
+                    Some(&co_name),
+                );
                 log::info!(
                     "Added {} to kill list because he didn't say the password",
                     co_name
@@ -3393,7 +4101,7 @@ pub fn npc_see(gs: &mut GameState, cn: usize, co: usize) -> bool {
                 return true;
             }
         } else if dist <= data_93 * 2 && data_94 + (TICKS * 15) < ticker {
-            npc_saytext_n(gs, cn, 8, None);
+            npc_saytext_n(&gs.map, &mut gs.characters, &mut gs.outbox, cn, 8, None);
             gs.characters[cn].data[94] = ticker;
             return true;
         }
@@ -3419,9 +4127,9 @@ pub fn npc_see(gs: &mut GameState, cn: usize, co: usize) -> bool {
             // Sacred-weapon guards follow a new greeting with their warning.
             if fresh
                 && gs.conversations.contains_key(&(co, cn))
-                && let Some(warning) = sacred_weapon_warning(gs, cn, co)
+                && let Some(warning) = sacred_weapon_warning(&gs.items, &gs.characters, cn, co)
             {
-                dialogue::tell(gs, cn, co, &warning);
+                dialogue::tell(&gs.characters, &mut gs.outbox, cn, co, &warning);
             }
         }
         return false;
@@ -3450,8 +4158,8 @@ pub fn npc_see(gs: &mut GameState, cn: usize, co: usize) -> bool {
             gs.characters[cn].data[37] = co as i32;
             gs.characters[cn].data[56] = ticker + (TICKS * 30);
 
-            if let Some(warning) = sacred_weapon_warning(gs, cn, co) {
-                gs.do_sayx(cn, &warning);
+            if let Some(warning) = sacred_weapon_warning(&gs.items, &gs.characters, cn, co) {
+                do_sayx(&gs.map, &mut gs.characters, &mut gs.outbox, cn, &warning);
             }
         }
     }

@@ -1,3 +1,6 @@
+use crate::game_state::tick_element_switch_states;
+use crate::state::commerce::do_pay_depot;
+use crate::state::logging::do_character_log;
 use chrono::Timelike;
 use core::ban_action_store::BanActionKind;
 use core::ban_store::BanTarget;
@@ -427,28 +430,33 @@ impl Server {
     ///
     /// # Arguments
     ///
-    /// * `gs` - Mutable reference to the unified game state.
+    /// * `items` - Item table.
+    /// * `characters` - Character table.
     /// * `item_idx` - The item index to check.
-    fn tmplabcheck(gs: &mut GameState, item_idx: usize) {
-        let cn = gs.items[item_idx].carried as usize;
+    fn tmplabcheck(
+        items: &mut [core::types::Item],
+        characters: &mut [core::types::Character],
+        item_idx: usize,
+    ) {
+        let cn = items[item_idx].carried as usize;
         if cn == 0 || !ServerPlayer::is_sane_player(cn) {
             return;
         }
 
         // player is inside a lab?
-        if gs.characters[cn].temple_x != 512
-            && gs.characters[cn].temple_x != 558
-            && gs.characters[cn].temple_x != 813
+        if characters[cn].temple_x != 512
+            && characters[cn].temple_x != 558
+            && characters[cn].temple_x != 813
         {
             return;
         }
 
-        God::take_from_char(gs, item_idx, cn);
-        gs.items[item_idx].used = core::constants::USE_EMPTY;
+        God::take_from_char(items, characters, item_idx, cn);
+        items[item_idx].used = core::constants::USE_EMPTY;
 
         log::warn!(
             "Removed Lab Item {} from player {}",
-            gs.items[item_idx].get_name(),
+            items[item_idx].get_name(),
             cn
         );
     }
@@ -520,7 +528,7 @@ impl Server {
 
         // Initialize subsystems
         crate::lab9::lab9_initialize(gs);
-        populate::reset_changed_items(gs);
+        populate::reset_changed_items(&mut gs.map, &mut gs.items, &gs.item_templates);
 
         log::info!("Checking for lab items on players...");
         for n in 1..core::constants::MAXITEM {
@@ -528,7 +536,7 @@ impl Server {
                 continue;
             }
             if gs.items[n].has_laby_destroy() {
-                Self::tmplabcheck(gs, n);
+                Self::tmplabcheck(&mut gs.items, &mut gs.characters, n);
             }
             if gs.items[n].has_soulstone() {
                 let max_damage = gs.items[n].max_damage;
@@ -735,17 +743,26 @@ impl Server {
         gs.globals.uptime_per_hour[hour] = gs.globals.uptime_per_hour[hour].wrapping_add(1);
 
         let ticker = gs.globals.ticker;
-        core::measure!(gs.tick_element_switch_states(ticker));
+        core::measure!(tick_element_switch_states(
+            &mut gs.element_switch_states,
+            ticker
+        ));
         crate::dialogue::tick(gs);
 
         // Background save scheduling (Valkey only)
-        core::measure!(self.maybe_enqueue_background_save(gs));
-        self.maybe_publish_live_status(gs);
+        core::measure!(self.maybe_enqueue_background_save(
+            &gs.map,
+            &gs.items,
+            &gs.characters,
+            &gs.effects,
+            &gs.globals
+        ));
+        self.maybe_publish_live_status(&gs.characters, &gs.globals);
         self.maybe_sample_capacity(gs);
 
         core::measure!(
             "weather.area_system_tick",
-            crate::state::weather::area_weather_system_tick(gs)
+            crate::state::weather::area_weather_system_tick(&gs.globals, &mut gs.area_weather)
         );
 
         // Send tick to players and count online
@@ -764,7 +781,7 @@ impl Server {
                     continue;
                 }
 
-                player::tick::plr_tick(gs, n);
+                player::tick::plr_tick(&mut gs.characters, &mut gs.players, n);
                 crate::state::weather::weather_tick(gs, n);
 
                 if is_normal {
@@ -826,7 +843,7 @@ impl Server {
             }
         });
 
-        self.queue_login_persistence(gs);
+        self.queue_login_persistence(&gs.characters, &mut gs.players);
 
         // Send changes to players in normal state
         core::measure!("player.send_normal_state_updates", {
@@ -879,7 +896,7 @@ impl Server {
 
         // Wakeup mechanism (every 64 ticks)
         if (ticker & 63) == 0 {
-            self.wakeup_character(gs);
+            self.wakeup_character(&mut gs.characters);
         }
 
         core::measure!("character.main_tick", {
@@ -909,7 +926,7 @@ impl Server {
                         gs.characters[n].data[98] += 1;
                         if gs.characters[n].data[98] > (core::constants::TICKS * 60 * 30) {
                             log::info!("Removing lost body for character {}", n);
-                            God::destroy_items(gs, n);
+                            God::destroy_items(&mut gs.items, &mut gs.characters, n);
                             gs.characters[n].used = core::constants::USE_EMPTY;
                             continue;
                         }
@@ -924,7 +941,7 @@ impl Server {
                 }
 
                 // Check if character should be active
-                if gs.characters[n].status < 8 && !self.group_active(gs, n) {
+                if gs.characters[n].status < 8 && !self.group_active(&gs.characters, n) {
                     continue;
                 }
 
@@ -980,9 +997,16 @@ impl Server {
         core::measure!(populate::pop_tick(gs));
         core::measure!(EffectManager::effect_tick(gs));
         core::measure!(driver::item_tick(gs));
-        core::measure!(crate::aura::logic::tick_auras(gs, ticker));
+        core::measure!(crate::aura::logic::tick_auras(
+            &gs.map,
+            &mut gs.items,
+            &gs.item_templates,
+            &mut gs.characters,
+            &mut gs.aura_states,
+            ticker
+        ));
 
-        core::measure!(self.global_tick(gs));
+        core::measure!(self.global_tick(&mut gs.items, &mut gs.characters, &mut gs.globals));
     }
 
     /// Drain completed Valkey worker events without waiting for the worker.
@@ -1170,7 +1194,7 @@ impl Server {
             } else {
                 core::types::FontColor::Green
             };
-            gs.do_character_log(issuer, color, &message);
+            do_character_log(&gs.characters, &mut gs.outbox, issuer, color, &message);
         } else {
             log::info!(
                 "Durable ban result for {}: {}",
@@ -1239,25 +1263,34 @@ impl Server {
     }
 
     /// Queue post-login API metadata writes without waiting for Valkey.
-    fn queue_login_persistence(&self, gs: &mut GameState) {
+    ///
+    /// # Arguments
+    ///
+    /// * `characters` - Character table.
+    /// * `players` - Network player slots.
+    fn queue_login_persistence(
+        &self,
+        characters: &[core::types::Character],
+        players: &mut [crate::server::ServerPlayer],
+    ) {
         let Some(worker) = self.tick_valkey_worker.as_ref() else {
             return;
         };
 
-        for player_id in 1..gs.players.len() {
-            let player = &mut gs.players[player_id];
+        for player_id in 1..players.len() {
+            let player = &mut players[player_id];
             if player.state != core::constants::ST_NORMAL
                 || player.login_persistence_queued
                 || player.api_character_id == 0
                 || player.usnr == 0
-                || player.usnr >= gs.characters.len()
+                || player.usnr >= characters.len()
             {
                 continue;
             }
 
             let character_id = player.api_character_id;
             let server_id = player.usnr as u32;
-            let character = gs.characters[player.usnr];
+            let character = characters[player.usnr];
             let server_id_queued = !player.login_needs_server_id
                 || worker.submit_server_id(character_id, server_id).is_ok();
             let metadata_queued = worker
@@ -1279,8 +1312,8 @@ impl Server {
     ///
     /// # Arguments
     ///
-    /// * `gs` - Mutable reference to the unified game state.
-    fn wakeup_character(&mut self, gs: &mut GameState) {
+    /// * `characters` - Character table.
+    fn wakeup_character(&mut self, characters: &mut [core::types::Character]) {
         // Wakeup one character per 64 ticks
         static WAKEUP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
 
@@ -1289,7 +1322,7 @@ impl Server {
             wakeup_idx = 1;
         }
 
-        gs.characters[wakeup_idx].data[92] = core::constants::TICKS * 60;
+        characters[wakeup_idx].data[92] = core::constants::TICKS * 60;
 
         WAKEUP.store(wakeup_idx + 1, std::sync::atomic::Ordering::Relaxed);
     }
@@ -1302,21 +1335,21 @@ impl Server {
     ///
     /// # Arguments
     ///
-    /// * `gs` - Reference to the unified game state.
+    /// * `characters` - Character table.
     /// * `cn` - Character index to check.
     ///
     /// # Returns
     ///
     /// * `true` if the character should be considered active.
-    fn group_active(&self, gs: &GameState, cn: usize) -> bool {
-        if ((gs.characters[cn].flags & CharacterFlags::Player.bits() != 0)
-            || (gs.characters[cn].flags & CharacterFlags::Usurp.bits() != 0)
-            || (gs.characters[cn].flags & CharacterFlags::NoSleep.bits() != 0))
-            && gs.characters[cn].used == core::constants::USE_ACTIVE
+    fn group_active(&self, characters: &[core::types::Character], cn: usize) -> bool {
+        if ((characters[cn].flags & CharacterFlags::Player.bits() != 0)
+            || (characters[cn].flags & CharacterFlags::Usurp.bits() != 0)
+            || (characters[cn].flags & CharacterFlags::NoSleep.bits() != 0))
+            && characters[cn].used == core::constants::USE_ACTIVE
         {
             return true;
         }
-        if gs.characters[cn].data[92] > 0 {
+        if characters[cn].data[92] > 0 {
             return true;
         }
         false
@@ -1420,7 +1453,7 @@ impl Server {
                 cn
             );
             // Best-effort: destroy carried items and mark as unused
-            God::destroy_items(gs, cn);
+            God::destroy_items(&mut gs.items, &mut gs.characters, cn);
             gs.erase_api_character_slot(cn);
             gs.characters[cn].used = core::constants::USE_EMPTY;
             return false;
@@ -1546,92 +1579,99 @@ impl Server {
     ///
     /// # Arguments
     ///
-    /// * `gs` - Mutable reference to the unified game state.
-    fn global_tick(&self, gs: &mut GameState) {
+    /// * `items` - Item table.
+    /// * `characters` - Character table.
+    /// * `globals` - Global server state.
+    fn global_tick(
+        &self,
+        items: &mut [core::types::Item],
+        characters: &mut [core::types::Character],
+        globals: &mut core::types::Global,
+    ) {
         // Port of svr_glob.cpp::global_tick
         const MD_HOUR: i32 = 3600;
         const MD_DAY: i32 = MD_HOUR * 24;
         const MD_YEAR: i32 = 300;
 
         // Increment mdtime and compute day rollover + daylight/moon state
-        gs.globals.mdtime += 1;
+        globals.mdtime += 1;
 
         let mut day_rolled = false;
-        if gs.globals.mdtime >= MD_DAY {
-            gs.globals.mdday += 1;
-            gs.globals.mdtime = 0;
+        if globals.mdtime >= MD_DAY {
+            globals.mdday += 1;
+            globals.mdtime = 0;
             day_rolled = true;
             log::info!(
                 "day {} of the year {} begins",
-                gs.globals.mdday,
-                gs.globals.mdyear
+                globals.mdday,
+                globals.mdyear
             );
         }
 
-        if gs.globals.mdday >= MD_YEAR {
-            gs.globals.mdyear += 1;
-            gs.globals.mdday = 1;
+        if globals.mdday >= MD_YEAR {
+            globals.mdyear += 1;
+            globals.mdday = 1;
         }
 
-        if gs.globals.mdtime < MD_HOUR * 6 {
-            gs.globals.dlight = 0;
-        } else if gs.globals.mdtime < MD_HOUR * 7 {
-            gs.globals.dlight = (gs.globals.mdtime - MD_HOUR * 6) * 255 / MD_HOUR;
-        } else if gs.globals.mdtime < MD_HOUR * 22 {
-            gs.globals.dlight = 255;
-        } else if gs.globals.mdtime < MD_HOUR * 23 {
-            gs.globals.dlight = (MD_HOUR * 23 - gs.globals.mdtime) * 255 / MD_HOUR;
+        if globals.mdtime < MD_HOUR * 6 {
+            globals.dlight = 0;
+        } else if globals.mdtime < MD_HOUR * 7 {
+            globals.dlight = (globals.mdtime - MD_HOUR * 6) * 255 / MD_HOUR;
+        } else if globals.mdtime < MD_HOUR * 22 {
+            globals.dlight = 255;
+        } else if globals.mdtime < MD_HOUR * 23 {
+            globals.dlight = (MD_HOUR * 23 - globals.mdtime) * 255 / MD_HOUR;
         } else {
-            gs.globals.dlight = 0;
+            globals.dlight = 0;
         }
 
-        let mut tmp = gs.globals.mdday % 28 + 1;
+        let mut tmp = globals.mdday % 28 + 1;
 
-        gs.globals.newmoon = 0;
-        gs.globals.fullmoon = 0;
+        globals.newmoon = 0;
+        globals.fullmoon = 0;
 
         if tmp == 1 {
-            gs.globals.newmoon = 1;
+            globals.newmoon = 1;
             return;
         }
         if tmp == 15 {
-            gs.globals.fullmoon = 1;
+            globals.fullmoon = 1;
         }
 
         if tmp > 14 {
             tmp = 28 - tmp;
         }
-        if tmp > gs.globals.dlight {
-            gs.globals.dlight = tmp;
+        if tmp > globals.dlight {
+            globals.dlight = tmp;
         }
 
         // If a new day began, run pay_rent() and do_misc()
         if day_rolled {
             // pay_rent: call depot payment routine for each player
             for cn in 1..core::constants::MAXCHARS {
-                let is_player = gs.characters[cn].used != core::constants::USE_EMPTY
-                    && (gs.characters[cn].flags & CharacterFlags::Player.bits()) != 0;
+                let is_player = characters[cn].used != core::constants::USE_EMPTY
+                    && (characters[cn].flags & CharacterFlags::Player.bits()) != 0;
                 if !is_player {
                     continue;
                 }
-                gs.do_pay_depot(cn);
+                do_pay_depot(items, characters, cn);
             }
 
             // do_misc: adjust luck and clear temporary flags for players
             for cn in 1..core::constants::MAXCHARS {
-                let is_player = gs.characters[cn].used != core::constants::USE_EMPTY
-                    && (gs.characters[cn].flags & CharacterFlags::Player.bits()) != 0;
+                let is_player = characters[cn].used != core::constants::USE_EMPTY
+                    && (characters[cn].flags & CharacterFlags::Player.bits()) != 0;
                 if !is_player {
                     continue;
                 }
 
-                let uniques = crate::driver::count_uniques(&gs.characters[cn], &gs.items);
+                let uniques = crate::driver::count_uniques(&characters[cn], items);
 
                 if uniques > 1 {
                     // reduce luck for multi-unique holders if active
-                    if gs.characters[cn].used == core::constants::USE_ACTIVE {
-                        gs.characters[cn].luck -= 5;
-                        let luck_to_log = gs.characters[cn].luck;
+                    if characters[cn].used == core::constants::USE_ACTIVE {
+                        characters[cn].luck -= 5;
+                        let luck_to_log = characters[cn].luck;
                         log::info!(
                             "reduced luck by 5 to {} for having more than one unique",
                             luck_to_log,
@@ -1639,17 +1679,17 @@ impl Server {
                     }
                 } else {
                     // slowly recover luck towards 0
-                    if gs.characters[cn].luck < 0 {
-                        gs.characters[cn].luck += 1;
+                    if characters[cn].luck < 0 {
+                        characters[cn].luck += 1;
                     }
-                    if gs.characters[cn].luck < 0 {
-                        gs.characters[cn].luck += 1;
+                    if characters[cn].luck < 0 {
+                        characters[cn].luck += 1;
                     }
                     // clear temporary punishment flags
                     let mask = CharacterFlags::ShutUp.bits()
                         | CharacterFlags::NoDesc.bits()
                         | CharacterFlags::Kicked.bits();
-                    gs.characters[cn].flags &= !mask;
+                    characters[cn].flags &= !mask;
                 }
             }
         }
@@ -1684,8 +1724,19 @@ impl Server {
     ///
     /// # Arguments
     ///
-    /// * `gs` - Reference to the unified game state (read-only cloning).
-    fn maybe_enqueue_background_save(&mut self, gs: &GameState) {
+    /// * `map` - World map tiles.
+    /// * `items` - Item table.
+    /// * `characters` - Character table.
+    /// * `effects` - Effect table.
+    /// * `globals` - Global server state.
+    fn maybe_enqueue_background_save(
+        &mut self,
+        map: &[core::types::Map],
+        items: &[core::types::Item],
+        characters: &[core::types::Character],
+        effects: &[core::types::Effect],
+        globals: &core::types::Global,
+    ) {
         let saver = match &self.background_saver {
             Some(s) => s,
             None => return,
@@ -1698,10 +1749,10 @@ impl Server {
         self.save_tick_counter = 0;
 
         // Determine which cycle we're on (wraps around)
-        let cycle = (gs.globals.ticker.unsigned_abs() / background_saver::SAVE_INTERVAL_TICKS)
+        let cycle = (globals.ticker.unsigned_abs() / background_saver::SAVE_INTERVAL_TICKS)
             % background_saver::SAVE_CYCLE_COUNT;
 
-        Self::enqueue_save_cycle(saver, cycle, gs);
+        Self::enqueue_save_cycle(saver, cycle, map, items, characters, effects, globals);
     }
 
     /// Publish the public live-status snapshot (who list + in-game time)
@@ -1709,8 +1760,13 @@ impl Server {
     ///
     /// # Arguments
     ///
-    /// * `gs` - Reference to the unified game state (read-only).
-    fn maybe_publish_live_status(&mut self, gs: &GameState) {
+    /// * `characters` - Character table.
+    /// * `globals` - Global server state.
+    fn maybe_publish_live_status(
+        &mut self,
+        characters: &[core::types::Character],
+        globals: &core::types::Global,
+    ) {
         let Some(saver) = &self.background_saver else {
             return;
         };
@@ -1719,7 +1775,9 @@ impl Server {
             return;
         }
         self.live_status_tick_counter = 0;
-        saver.send(SaveJob::LiveStatus(crate::live_status::build(gs)));
+        saver.send(SaveJob::LiveStatus(crate::live_status::build(
+            characters, globals,
+        )));
     }
 
     /// Clone and enqueue the data for a single save-rotation cycle.
@@ -1731,32 +1789,44 @@ impl Server {
     ///
     /// # Arguments
     ///
+    /// * `map` - World map tiles.
+    /// * `items` - Item table.
+    /// * `characters` - Character table.
+    /// * `effects` - Effect table.
+    /// * `globals` - Global server state.
     /// * `saver` - Handle to the background saver thread.
     /// * `cycle` - Cycle index (`0..SAVE_CYCLE_COUNT`).
-    /// * `gs` - Game state to clone the relevant slice from.
-    fn enqueue_save_cycle(saver: &BackgroundSaver, cycle: u32, gs: &GameState) {
+    fn enqueue_save_cycle(
+        saver: &BackgroundSaver,
+        cycle: u32,
+        map: &[core::types::Map],
+        items: &[core::types::Item],
+        characters: &[core::types::Character],
+        effects: &[core::types::Effect],
+        globals: &core::types::Global,
+    ) {
         match cycle {
             0 => {
                 // Characters
-                let data = gs.characters.clone();
+                let data = characters.to_vec();
                 saver.send(SaveJob::Characters(data));
             }
             1 => {
                 // Items first half
                 let half = core::constants::MAXITEM / 2;
-                let data = gs.items[..half].to_vec();
+                let data = items[..half].to_vec();
                 saver.send(SaveJob::Items(data, 0));
             }
             2 => {
                 // Items second half
                 let half = core::constants::MAXITEM / 2;
-                let data = gs.items[half..].to_vec();
+                let data = items[half..].to_vec();
                 saver.send(SaveJob::Items(data, half));
             }
             3 => {
                 // Small data: effects + globals
-                let effects = gs.effects.clone();
-                let globals = gs.globals.clone();
+                let effects = effects.to_vec();
+                let globals = globals.clone();
                 saver.send(SaveJob::SmallData { effects, globals });
             }
             4 => {
@@ -1764,7 +1834,7 @@ impl Server {
                 let total = (core::constants::SERVER_MAPX as usize)
                     * (core::constants::SERVER_MAPY as usize);
                 let half = total / 2;
-                let data = gs.map[..half].to_vec();
+                let data = map[..half].to_vec();
                 saver.send(SaveJob::MapTiles(data, 0));
             }
             5 => {
@@ -1772,7 +1842,7 @@ impl Server {
                 let total = (core::constants::SERVER_MAPX as usize)
                     * (core::constants::SERVER_MAPY as usize);
                 let half = total / 2;
-                let data = gs.map[half..].to_vec();
+                let data = map[half..].to_vec();
                 saver.send(SaveJob::MapTiles(data, half));
             }
             _ => {}
@@ -1794,14 +1864,25 @@ impl Server {
     ///
     /// # Arguments
     ///
-    /// * `gs` - Game state whose slices are cloned and enqueued.
-    pub fn enqueue_full_save(&self, gs: &GameState) {
+    /// * `map` - World map tiles.
+    /// * `items` - Item table.
+    /// * `characters` - Character table.
+    /// * `effects` - Effect table.
+    /// * `globals` - Global server state.
+    pub fn enqueue_full_save(
+        &self,
+        map: &[core::types::Map],
+        items: &[core::types::Item],
+        characters: &[core::types::Character],
+        effects: &[core::types::Effect],
+        globals: &core::types::Global,
+    ) {
         let saver = match &self.background_saver {
             Some(s) => s,
             None => return,
         };
         for cycle in 0..background_saver::SAVE_CYCLE_COUNT {
-            Self::enqueue_save_cycle(saver, cycle, gs);
+            Self::enqueue_save_cycle(saver, cycle, map, items, characters, effects, globals);
         }
     }
 
@@ -1815,8 +1896,7 @@ impl Server {
     ///
     /// # Arguments
     ///
-    /// * `gs` - Mutable game state whose template slices will be replaced.
-    pub fn drain_template_reloads(&mut self, _gs: &mut GameState) {
+    pub fn drain_template_reloads(&mut self) {
         let Some(watcher) = self.template_reload_watcher.as_ref() else {
             return;
         };
@@ -1844,8 +1924,7 @@ impl Server {
     ///
     /// # Arguments
     ///
-    /// * `gs` - Mutable game state whose text-data fields will be replaced.
-    pub fn drain_text_reloads(&mut self, _gs: &mut GameState) {
+    pub fn drain_text_reloads(&mut self) {
         let Some(watcher) = self.text_reload_watcher.as_ref() else {
             return;
         };
@@ -1878,8 +1957,13 @@ impl Server {
     ///
     /// # Arguments
     ///
-    /// * `gs` - Mutable game state whose `map` slice will be patched.
-    pub fn drain_map_patches(&mut self, gs: &mut GameState) {
+    /// * `map` - World map tiles.
+    /// * `globals` - Global server state.
+    pub fn drain_map_patches(
+        &mut self,
+        map: &mut [core::types::Map],
+        globals: &mut core::types::Global,
+    ) {
         let Some(watcher) = self.map_patch_watcher.as_ref() else {
             return;
         };
@@ -1890,7 +1974,7 @@ impl Server {
         while let Some(event) = watcher.try_recv() {
             match event {
                 server::valkey::map_patch::MapPatchEvent::Apply(patch) => {
-                    if Self::apply_map_patch(gs, &patch) {
+                    if Self::apply_map_patch(map, &patch) {
                         any_applied = true;
                     }
                 }
@@ -1901,7 +1985,7 @@ impl Server {
         }
 
         if any_applied {
-            gs.globals.set_dirty(true);
+            globals.set_dirty(true);
         }
 
         if completed_requests.is_empty() {
@@ -1917,14 +2001,14 @@ impl Server {
     ///
     /// # Arguments
     ///
-    /// * `gs`    - Mutable game state.
+    /// * `map` - World map tiles.
     /// * `patch` - Static-field overrides from the admin API.
     ///
     /// # Returns
     ///
     /// * `true` when the tile was updated.
     /// * `false` when the patch targets out-of-range coordinates.
-    fn apply_map_patch(gs: &mut GameState, patch: &core::map_store::MapPatch) -> bool {
+    fn apply_map_patch(map: &mut [core::types::Map], patch: &core::map_store::MapPatch) -> bool {
         let x = patch.x as usize;
         let y = patch.y as usize;
         let map_x = core::constants::SERVER_MAPX as usize;
@@ -1938,7 +2022,7 @@ impl Server {
             return false;
         }
         let idx = y * map_x + x;
-        let Some(tile) = gs.map.get_mut(idx) else {
+        let Some(tile) = map.get_mut(idx) else {
             return false;
         };
         tile.sprite = patch.sprite;
@@ -1959,8 +2043,13 @@ impl Server {
     ///
     /// # Arguments
     ///
-    /// * `gs` - Mutable game state whose `items` slice will be patched.
-    pub fn drain_item_patches(&mut self, gs: &mut GameState) {
+    /// * `items` - Item table.
+    /// * `globals` - Global server state.
+    pub fn drain_item_patches(
+        &mut self,
+        items: &mut [core::types::Item],
+        globals: &mut core::types::Global,
+    ) {
         let Some(watcher) = self.item_patch_watcher.as_ref() else {
             return;
         };
@@ -1971,7 +2060,7 @@ impl Server {
         while let Some(event) = watcher.try_recv() {
             match event {
                 server::valkey::item_patch::ItemPatchEvent::Apply(patch) => {
-                    if Self::apply_item_patch(gs, &patch) {
+                    if Self::apply_item_patch(items, &patch) {
                         any_applied = true;
                     }
                 }
@@ -1982,7 +2071,7 @@ impl Server {
         }
 
         if any_applied {
-            gs.globals.set_dirty(true);
+            globals.set_dirty(true);
         }
 
         if completed_requests.is_empty() {
@@ -1998,16 +2087,19 @@ impl Server {
     ///
     /// # Arguments
     ///
-    /// * `gs`    - Mutable game state.
+    /// * `items` - Item table.
     /// * `patch` - Static-field overrides from the admin API.
     ///
     /// # Returns
     ///
     /// * `true` when the slot was updated.
     /// * `false` when the patch targets an out-of-range slot.
-    fn apply_item_patch(gs: &mut GameState, patch: &core::item_store::ItemPatch) -> bool {
+    fn apply_item_patch(
+        items: &mut [core::types::Item],
+        patch: &core::item_store::ItemPatch,
+    ) -> bool {
         let idx = patch.id as usize;
-        let Some(slot) = gs.items.get_mut(idx) else {
+        let Some(slot) = items.get_mut(idx) else {
             log::warn!("item patch: dropping out-of-range slot {}", patch.id);
             return false;
         };
@@ -2026,8 +2118,13 @@ impl Server {
     ///
     /// # Arguments
     ///
-    /// * `gs` - Mutable game state whose `characters` slice will be patched.
-    pub fn drain_character_patches(&mut self, gs: &mut GameState) {
+    /// * `characters` - Character table.
+    /// * `globals` - Global server state.
+    pub fn drain_character_patches(
+        &mut self,
+        characters: &mut [core::types::Character],
+        globals: &mut core::types::Global,
+    ) {
         let Some(watcher) = self.character_patch_watcher.as_ref() else {
             return;
         };
@@ -2038,7 +2135,7 @@ impl Server {
         while let Some(event) = watcher.try_recv() {
             match event {
                 server::valkey::character_patch::CharacterPatchEvent::Apply(patch) => {
-                    if Self::apply_character_patch(gs, &patch) {
+                    if Self::apply_character_patch(characters, &patch) {
                         any_applied = true;
                     }
                 }
@@ -2051,7 +2148,7 @@ impl Server {
         }
 
         if any_applied {
-            gs.globals.set_dirty(true);
+            globals.set_dirty(true);
         }
 
         if completed_requests.is_empty() {
@@ -2067,7 +2164,7 @@ impl Server {
     ///
     /// # Arguments
     ///
-    /// * `gs`    - Mutable game state.
+    /// * `characters` - Character table.
     /// * `patch` - Static-field overrides from the admin API.
     ///
     /// # Returns
@@ -2075,11 +2172,11 @@ impl Server {
     /// * `true` when the slot was updated.
     /// * `false` when the patch targets an out-of-range slot.
     fn apply_character_patch(
-        gs: &mut GameState,
+        characters: &mut [core::types::Character],
         patch: &core::character_store::CharacterPatch,
     ) -> bool {
         let idx = patch.id as usize;
-        let Some(slot) = gs.characters.get_mut(idx) else {
+        let Some(slot) = characters.get_mut(idx) else {
             log::warn!("character patch: dropping out-of-range slot {}", patch.id);
             return false;
         };
@@ -2917,7 +3014,7 @@ mod tests {
                 fsprite: 200,
                 flags: 0xDEADBEEF,
             };
-            assert!(Server::apply_map_patch(gs, &patch));
+            assert!(Server::apply_map_patch(&mut gs.map, &patch));
 
             let tile = gs.map[idx];
             assert_eq!(tile.sprite, 100);
@@ -2944,7 +3041,7 @@ mod tests {
                 fsprite: 9,
                 flags: 9,
             };
-            assert!(!Server::apply_map_patch(gs, &patch));
+            assert!(!Server::apply_map_patch(&mut gs.map, &patch));
             assert_eq!(gs.map[0].sprite, 0);
         });
     }
@@ -2972,7 +3069,7 @@ mod tests {
                 ..core::types::Item::default()
             };
             let patch = core::item_store::ItemPatch::from_item(idx, &new_item);
-            assert!(Server::apply_item_patch(gs, &patch));
+            assert!(Server::apply_item_patch(&mut gs.items, &patch));
 
             let slot = gs.items[idx];
             assert_eq!(slot.value, 9_999);
@@ -2999,7 +3096,7 @@ mod tests {
                 ..core::types::Item::default()
             };
             let patch = core::item_store::ItemPatch::from_item(core::constants::MAXITEM, &new_item);
-            assert!(!Server::apply_item_patch(gs, &patch));
+            assert!(!Server::apply_item_patch(&mut gs.items, &patch));
         });
     }
 
@@ -3043,7 +3140,7 @@ mod tests {
                 ..core::types::Character::default()
             };
             let patch = core::character_store::CharacterPatch::from_character(idx, &new_char);
-            assert!(Server::apply_character_patch(gs, &patch));
+            assert!(Server::apply_character_patch(&mut gs.characters, &patch));
 
             let slot = gs.characters[idx];
             assert_eq!(slot.kindred, 9);
@@ -3084,7 +3181,7 @@ mod tests {
                 core::constants::MAXCHARS,
                 &new_char,
             );
-            assert!(!Server::apply_character_patch(gs, &patch));
+            assert!(!Server::apply_character_patch(&mut gs.characters, &patch));
         });
     }
 

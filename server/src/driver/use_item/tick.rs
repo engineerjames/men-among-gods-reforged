@@ -4,6 +4,8 @@ use crate::game_state::GameState;
 use crate::god::God;
 use crate::helpers::{self};
 use crate::populate;
+use crate::state::stats::do_update_char;
+use crate::state::visibility::do_add_light;
 use core::constants::{
     CharacterFlags, DX_RIGHT, ItemFlags, MAXITEM, MF_NOEXPIRE, SERVER_MAPX, SERVER_MAPY, TICKS,
     USE_ACTIVE, USE_EMPTY,
@@ -13,7 +15,8 @@ use core::constants::{
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used by this legacy driver hook.
+/// * `map` - World map tiles.
+/// * `items` - Item table.
 /// * `item_idx` - Value passed through to the legacy `may_deactivate` hook.
 ///
 /// # Returns
@@ -23,9 +26,13 @@ use core::constants::{
 /// # Panics
 ///
 /// * Panics if any legacy id or index parameter used by `may_deactivate` is outside the corresponding game-state collection.
-pub fn may_deactivate(gs: &mut GameState, item_idx: usize) -> bool {
+pub fn may_deactivate(
+    map: &[core::types::Map],
+    items: &[core::types::Item],
+    item_idx: usize,
+) -> bool {
     // Special check for driver 1 (create_item with mines)
-    let driver = gs.items[item_idx].driver;
+    let driver = items[item_idx].driver;
     if driver != 1 {
         return true;
     }
@@ -33,7 +40,7 @@ pub fn may_deactivate(gs: &mut GameState, item_idx: usize) -> bool {
     // Check data[1..9] for mine states; each stores a map tile index.
     let max_tiles = (SERVER_MAPX * SERVER_MAPY) as usize;
     for n in 1..10 {
-        let m = gs.items[item_idx].data[n] as usize;
+        let m = items[item_idx].data[n] as usize;
         if m == 0 {
             // empty slot => can deactivate
             return true;
@@ -46,12 +53,12 @@ pub fn may_deactivate(gs: &mut GameState, item_idx: usize) -> bool {
 
         // Check if there is an item on the stored map tile and that
         // the item has driver 26 (the mine driver). If not, cannot deactivate.
-        let it_idx = gs.map[m].it;
+        let it_idx = map[m].it;
         if it_idx == 0 {
             return false;
         }
 
-        let it_driver = gs.items[it_idx as usize].driver;
+        let it_driver = items[it_idx as usize].driver;
         if it_driver != 26 {
             return false;
         }
@@ -114,7 +121,7 @@ pub fn spiderweb(gs: &mut GameState, item_idx: usize) {
             gs.characters[cn].dir = DX_RIGHT;
 
             if !God::drop_char_fuzzy(gs, cn, x, y) {
-                God::destroy_items(gs, cn);
+                God::destroy_items(&mut gs.items, &mut gs.characters, cn);
                 gs.characters[cn].used = USE_EMPTY;
             } else {
                 gs.items[item_idx].data[n] = cn as u32;
@@ -178,7 +185,7 @@ pub fn greenlingball(gs: &mut GameState, item_idx: usize) {
             gs.characters[cn].dir = DX_RIGHT;
 
             if !God::drop_char_fuzzy(gs, cn, x, y) {
-                God::destroy_items(gs, cn);
+                God::destroy_items(&mut gs.items, &mut gs.characters, cn);
                 gs.characters[cn].used = USE_EMPTY;
             } else {
                 gs.items[item_idx].data[n] = cn as u32;
@@ -192,22 +199,22 @@ pub fn greenlingball(gs: &mut GameState, item_idx: usize) {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used by this legacy driver hook.
+/// * `items` - Item table.
 /// * `item_idx` - Value passed through to the legacy `expire_driver` hook.
 ///
 /// # Panics
 ///
 /// * Panics if any legacy id or index parameter used by `expire_driver` is outside the corresponding game-state collection.
-pub fn expire_driver(gs: &mut GameState, item_idx: usize) {
-    let driver = gs.items[item_idx].driver;
+pub fn expire_driver(items: &mut [core::types::Item], item_idx: usize) {
+    let driver = items[item_idx].driver;
 
     match driver {
-        49 => expire_blood_penta(gs, item_idx),
+        49 => expire_blood_penta(items, item_idx),
         _ => {
             log::error!(
                 "unknown expire driver {} for item {} ({})",
-                gs.items[item_idx].driver,
-                gs.items[item_idx].get_name(),
+                items[item_idx].driver,
+                items[item_idx].get_name(),
                 item_idx
             );
         }
@@ -267,19 +274,39 @@ pub fn item_tick_expire(gs: &mut GameState) {
 
                 active = duration;
                 if light_diff != 0 {
-                    gs.do_add_light(x as i32, y as i32, light_diff);
+                    do_add_light(
+                        &mut gs.map,
+                        &gs.items,
+                        &gs.characters,
+                        &gs.globals,
+                        &mut gs.see_map,
+                        &mut gs.vis,
+                        x as i32,
+                        y as i32,
+                        light_diff,
+                    );
                 }
             }
 
             // Handle active expiration
             if active != 0 && active != 0xffffffff {
                 if active <= EXP_TIME as u32 {
-                    if may_deactivate(gs, in_idx) && !ch_present && !to_ch_present {
+                    if may_deactivate(&gs.map, &gs.items, in_idx) && !ch_present && !to_ch_present {
                         use_driver(gs, 0, in_idx, false);
                         gs.items[in_idx].active = 0;
                         active = 0;
                         if light_diff != 0 {
-                            gs.do_add_light(x as i32, y as i32, -light_diff);
+                            do_add_light(
+                                &mut gs.map,
+                                &gs.items,
+                                &gs.characters,
+                                &gs.globals,
+                                &mut gs.see_map,
+                                &mut gs.vis,
+                                x as i32,
+                                y as i32,
+                                -light_diff,
+                            );
                         }
                     }
                 } else {
@@ -301,7 +328,7 @@ pub fn item_tick_expire(gs: &mut GameState) {
 
             // IF_EXPIREPROC
             if (flags & ItemFlags::IF_EXPIREPROC.bits()) != 0 {
-                expire_driver(gs, in_idx);
+                expire_driver(&mut gs.items, in_idx);
             }
 
             // Refresh flags in case any of the above mutated them.
@@ -321,15 +348,25 @@ pub fn item_tick_expire(gs: &mut GameState) {
                 gs.items[in_idx].current_age[act] += EXP_TIME as u32;
 
                 if (flags & ItemFlags::IF_LIGHTAGE.bits()) != 0 {
-                    lightage(gs, in_idx, EXP_TIME);
+                    lightage(&gs.map, &mut gs.items, &gs.characters, in_idx, EXP_TIME);
                 }
 
-                if item_age(gs, in_idx) {
+                if item_age(&mut gs.items, in_idx) {
                     let damage_state = gs.items[in_idx].damage_state;
                     if damage_state == 5 {
                         let light = gs.items[in_idx].light[act];
                         if light != 0 {
-                            gs.do_add_light(x as i32, y as i32, -i32::from(light));
+                            do_add_light(
+                                &mut gs.map,
+                                &gs.items,
+                                &gs.characters,
+                                &gs.globals,
+                                &mut gs.see_map,
+                                &mut gs.vis,
+                                x as i32,
+                                y as i32,
+                                -i32::from(light),
+                            );
                         }
 
                         gs.map[m].it = 0;
@@ -352,7 +389,7 @@ pub fn item_tick_expire(gs: &mut GameState) {
                                 };
 
                                 // Remove the character and its items
-                                God::destroy_items(gs, co);
+                                God::destroy_items(&mut gs.items, &mut gs.characters, co);
                                 gs.characters[co].used = core::constants::USE_EMPTY;
 
                                 if temp != 0 && respawn_flag {
@@ -371,7 +408,14 @@ pub fn item_tick_expire(gs: &mut GameState) {
                                         )
                                     };
 
-                                    EffectManager::fx_add_effect(gs, 2, dur, tx, ty, temp as i32);
+                                    EffectManager::fx_add_effect(
+                                        &mut gs.effects,
+                                        2,
+                                        dur,
+                                        tx,
+                                        ty,
+                                        temp as i32,
+                                    );
                                     log::info!("respawn {} ({}): YES", co, name);
                                 } else {
                                     log::info!("respawn {} ({}): NO", co, name);
@@ -515,7 +559,7 @@ pub fn item_tick_gc(gs: &mut GameState) {
 
             let cn = gs.items[n].carried;
             if cn != 0 {
-                gs.do_update_char(cn as usize);
+                do_update_char(&mut gs.characters, cn as usize);
                 log::info!("reset sword from character {}", cn);
             }
         }
@@ -657,24 +701,24 @@ mod tests {
             gs.items[item_idx] = core::types::Item::default();
 
             gs.items[item_idx].driver = 0;
-            assert!(may_deactivate(gs, item_idx));
+            assert!(may_deactivate(&gs.map, &gs.items, item_idx));
 
             gs.items[item_idx].driver = 1;
             gs.items[item_idx].data[1] = (SERVER_MAPX * SERVER_MAPY) as u32;
-            assert!(!may_deactivate(gs, item_idx));
+            assert!(!may_deactivate(&gs.map, &gs.items, item_idx));
 
             gs.items[item_idx].data[1] = 0;
-            assert!(may_deactivate(gs, item_idx));
+            assert!(may_deactivate(&gs.map, &gs.items, item_idx));
 
             let mine_idx = 2;
             let mine_tile = 20 + 20 * SERVER_MAPX as usize;
             gs.items[item_idx].data[1] = mine_tile as u32;
             gs.map[mine_tile].it = mine_idx as u32;
             gs.items[mine_idx].driver = 26;
-            assert!(may_deactivate(gs, item_idx));
+            assert!(may_deactivate(&gs.map, &gs.items, item_idx));
 
             gs.items[mine_idx].driver = 25;
-            assert!(!may_deactivate(gs, item_idx));
+            assert!(!may_deactivate(&gs.map, &gs.items, item_idx));
         });
     }
 
@@ -688,7 +732,7 @@ mod tests {
             gs.items[item_idx].data[1] = 100;
             gs.items[item_idx].sprite[0] = 107;
 
-            expire_driver(gs, item_idx);
+            expire_driver(&mut gs.items, item_idx);
 
             assert_eq!(gs.items[item_idx].data[0], 0);
             assert_eq!(gs.items[item_idx].sprite[0], 100);
@@ -697,7 +741,7 @@ mod tests {
             gs.items[item_idx].data[0] = 3;
             gs.items[item_idx].sprite[0] = 55;
 
-            expire_driver(gs, item_idx);
+            expire_driver(&mut gs.items, item_idx);
 
             assert_eq!(gs.items[item_idx].data[0], 3);
             assert_eq!(gs.items[item_idx].sprite[0], 55);

@@ -10,21 +10,21 @@ use core::live_status_store::{CharacterRoles, LiveStatus, OnlinePlayer, WorldTim
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::area;
-use crate::game_state::GameState;
 
 /// Build the live status snapshot for the current tick.
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state (read only).
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
 ///
 /// # Returns
 ///
 /// * A [`LiveStatus`] ready to be published to Valkey.
-pub fn build(gs: &GameState) -> LiveStatus {
+pub fn build(characters: &[core::types::Character], globals: &core::types::Global) -> LiveStatus {
     let hidden = (CharacterFlags::Invisible | CharacterFlags::NoWho).bits();
     let online = (1..MAXCHARS)
-        .map(|cn| &gs.characters[cn])
+        .map(|cn| &characters[cn])
         .filter(|c| {
             c.used == USE_ACTIVE
                 && c.flags & CharacterFlags::Player.bits() != 0
@@ -49,10 +49,10 @@ pub fn build(gs: &GameState) -> LiveStatus {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0),
-        uptime_ticks: gs.globals.uptime,
-        players_online: gs.globals.players_online,
-        max_online: gs.globals.max_online,
-        time: WorldTime::from_global(&gs.globals),
+        uptime_ticks: globals.uptime,
+        players_online: globals.players_online,
+        max_online: globals.max_online,
+        time: WorldTime::from_global(globals),
         online,
     }
 }
@@ -60,6 +60,7 @@ pub fn build(gs: &GameState) -> LiveStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game_state::GameState;
     use core::constants::USE_NONACTIVE;
     use core::traits::KIN_PURPLE;
 
@@ -87,7 +88,7 @@ mod tests {
             gs.characters[7].used = USE_ACTIVE;
             gs.characters[7].set_name("Guard");
 
-            let status = build(gs);
+            let status = build(&gs.characters, &gs.globals);
             let names: Vec<&str> = status.online.iter().map(|p| p.name.as_str()).collect();
             assert_eq!(names, ["Alice", "Dave", "Eve"]);
             assert!(status.online[0].area.is_some());

@@ -1,6 +1,11 @@
 use crate::game_state::GameState;
 use crate::god::God;
 use crate::network_manager;
+use crate::state::commerce::barter;
+use crate::state::inventory::do_item_value;
+use crate::state::logging::{do_area_log, do_character_log, do_imp_log, do_staff_log};
+use crate::state::stats::do_update_char;
+use crate::state::visibility::do_char_can_see;
 use crate::{
     driver, helpers,
     player_logging::{self, PlayerLogCategory as LogCategory, PlayerLogOutcome as LogOutcome},
@@ -38,7 +43,7 @@ impl GameState {
         // Collect first, dispatch second: `driver_msg` is large enough that
         // calling it inside the scan stops the row walk from staying a tight
         // loop, and this area scan is one of the hottest paths on the server.
-        for cc in self.area_occupants(cn, co, xs, ys) {
+        for cc in area_occupants(&self.map, cn, co, xs, ys) {
             // A previous notification may have removed this character.
             if self
                 .characters
@@ -49,50 +54,6 @@ impl GameState {
             }
             self.do_notify_character(cc, notify_type, dat1, dat2, dat3, dat4);
         }
-    }
-
-    /// Collects the characters standing within `AREA_SIZE` tiles of a point.
-    ///
-    /// `cn` and `co` are excluded, as is the empty-tile marker `0`. Tiles
-    /// outside the map are skipped rather than clamped.
-    ///
-    /// # Arguments
-    ///
-    /// * `cn` - Character to exclude from the result.
-    /// * `co` - Second character to exclude from the result.
-    /// * `xs`, `ys` - Center coordinates of the area.
-    ///
-    /// # Returns
-    ///
-    /// * Character ids in row-major order, with duplicates preserved.
-    fn area_occupants(&self, cn: i32, co: i32, xs: i32, ys: i32) -> Vec<u32> {
-        let y_start = std::cmp::max(0, ys - core::constants::AREA_SIZE);
-        let y_end = std::cmp::min(
-            core::constants::SERVER_MAPY,
-            ys + core::constants::AREA_SIZE + 1,
-        );
-        let x_start = std::cmp::max(0, xs - core::constants::AREA_SIZE);
-        let x_end = std::cmp::min(
-            core::constants::SERVER_MAPX,
-            xs + core::constants::AREA_SIZE + 1,
-        );
-
-        let mut occupants = Vec::new();
-        if y_start >= y_end || x_start >= x_end {
-            return occupants;
-        }
-
-        for y in y_start..y_end {
-            let row = y as usize * core::constants::SERVER_MAPX as usize;
-            for tile in &self.map[row + x_start as usize..row + x_end as usize] {
-                let cc = tile.ch;
-                if cc != 0 && cc != cn as u32 && cc != co as u32 {
-                    occupants.push(cc);
-                }
-            }
-        }
-
-        occupants
     }
 
     /// Sends a notification message to a specific character.
@@ -260,7 +221,16 @@ impl GameState {
         let mut visibility = if godflag != 0 || is_body {
             1
         } else {
-            self.do_char_can_see(cn, co)
+            do_char_can_see(
+                &self.map,
+                &self.items,
+                &self.characters,
+                &self.globals,
+                &mut self.see_map,
+                &mut self.vis,
+                cn,
+                co,
+            )
         };
 
         if visibility == 0 {
@@ -285,7 +255,9 @@ impl GameState {
                 let can_proceed = self.characters[cn].data[71] <= core::constants::MAXSAY;
 
                 if !can_proceed {
-                    self.do_character_log(
+                    do_character_log(
+                        &self.characters,
+                        &mut self.outbox,
                         cn,
                         FontColor::Green,
                         "Oops, you're a bit too fast for me!\n",
@@ -300,9 +272,21 @@ impl GameState {
             let reference = c_string_to_str(&self.characters[co].reference).to_owned();
 
             if has_desc {
-                self.do_character_log(cn, FontColor::Yellow, &format!("{}\n", description));
+                do_character_log(
+                    &self.characters,
+                    &mut self.outbox,
+                    cn,
+                    FontColor::Yellow,
+                    &format!("{}\n", description),
+                );
             } else {
-                self.do_character_log(cn, FontColor::Yellow, &format!("You see {}.\n", reference));
+                do_character_log(
+                    &self.characters,
+                    &mut self.outbox,
+                    cn,
+                    FontColor::Yellow,
+                    &format!("You see {}.\n", reference),
+                );
             }
 
             // Check if target is AFK (away from keyboard)
@@ -314,14 +298,24 @@ impl GameState {
                 let co_name = c_string_to_str(&self.characters[co].name).to_owned();
 
                 if !co_text0.is_empty() {
-                    self.do_character_log(
+                    do_character_log(
+                        &self.characters,
+                        &mut self.outbox,
                         cn,
                         FontColor::Yellow,
                         &format!("{} is away from keyboard; Message:\n", co_name),
                     );
-                    self.do_character_log(cn, FontColor::Green, &format!("  \"{}\"\n", co_text0));
+                    do_character_log(
+                        &self.characters,
+                        &mut self.outbox,
+                        cn,
+                        FontColor::Green,
+                        &format!("  \"{}\"\n", co_text0),
+                    );
                 } else {
-                    self.do_character_log(
+                    do_character_log(
+                        &self.characters,
+                        &mut self.outbox,
                         cn,
                         FontColor::Yellow,
                         &format!("{} is away from keyboard.\n", co_name),
@@ -334,7 +328,9 @@ impl GameState {
             let co_reference = c_string_to_str(&self.characters[co].reference).to_owned();
 
             if co_is_player && (co_kindred as u32 & traits::KIN_PURPLE) != 0 {
-                self.do_character_log(
+                do_character_log(
+                    &self.characters,
+                    &mut self.outbox,
                     cn,
                     FontColor::Yellow,
                     &format!("{} is a follower of the Purple One.\n", co_reference),
@@ -349,7 +345,9 @@ impl GameState {
             if godflag == 0 && cn != co && cn_is_player && !cn_is_invisible && !cn_is_shutup {
                 let cn_name = c_string_to_str(&self.characters[cn].name).to_owned();
 
-                self.do_character_log(
+                do_character_log(
+                    &self.characters,
+                    &mut self.outbox,
                     co,
                     FontColor::Yellow,
                     &format!("{} looks at you.\n", cn_name),
@@ -380,7 +378,9 @@ impl GameState {
                     crate::area::get_area_m(map_x, map_y, true)
                 };
 
-                self.do_character_log(
+                do_character_log(
+                    &self.characters,
+                    &mut self.outbox,
                     cn,
                     FontColor::Yellow,
                     &format!(
@@ -398,7 +398,9 @@ impl GameState {
             // Show "saved from death" count
             let co_data44 = self.characters[co].data[44];
             if co_is_player && co_data44 != 0 && !co_is_god {
-                self.do_character_log(
+                do_character_log(
+                    &self.characters,
+                    &mut self.outbox,
                     cn,
                     FontColor::Yellow,
                     &format!(
@@ -415,13 +417,17 @@ impl GameState {
 
             if co_is_player && co_is_poh {
                 if co_is_poh_leader {
-                    self.do_character_log(
+                    do_character_log(
+                        &self.characters,
+                        &mut self.outbox,
                         cn,
                         FontColor::Red,
                         &format!("{} is a Leader among the Purples of Honor.\n", co_reference),
                     );
                 } else {
-                    self.do_character_log(
+                    do_character_log(
+                        &self.characters,
+                        &mut self.outbox,
                         cn,
                         FontColor::Red,
                         &format!("{} is a Purple of Honor.\n", co_reference),
@@ -433,7 +439,13 @@ impl GameState {
             let co_text3 = c_string_to_str(&self.characters[co].text[3]).to_owned();
 
             if !co_text3.is_empty() && co_is_player {
-                self.do_character_log(cn, FontColor::Yellow, &format!("{}\n", co_text3));
+                do_character_log(
+                    &self.characters,
+                    &mut self.outbox,
+                    cn,
+                    FontColor::Yellow,
+                    &format!("{}\n", co_text3),
+                );
             }
         }
 
@@ -643,9 +655,9 @@ impl GameState {
             // Show price for carried item if applicable
             let citem = self.characters[cn].citem as usize;
             let price = if is_merchant && core::types::Item::is_sane_item(citem) {
-                let item_val = self.do_item_value(citem) as i32;
+                let item_val = do_item_value(&self.items, citem) as i32;
                 let count = self.items[citem].stack_count() as i32;
-                self.barter(cn, item_val, 0).saturating_mul(count)
+                barter(&self.characters, cn, item_val, 0).saturating_mul(count)
             } else {
                 0
             };
@@ -683,8 +695,8 @@ impl GameState {
                     let (sprite, price) = if item_idx != 0 {
                         let spr = self.items[item_idx as usize].sprite[0];
                         let pr = if is_merchant {
-                            let item_val = self.do_item_value(item_idx as usize) as i32;
-                            self.barter(cn, item_val, 1)
+                            let item_val = do_item_value(&self.items, item_idx as usize) as i32;
+                            barter(&self.characters, cn, item_val, 1)
                         } else {
                             0
                         };
@@ -802,7 +814,9 @@ impl GameState {
 
         if cn_is_god_imp_usurp && autoflag == 0 && !is_merchant && !is_body && !co_is_god {
             let (co_x, co_y) = (self.characters[co].x, self.characters[co].y);
-            self.do_character_log(
+            do_character_log(
+                &self.characters,
+                &mut self.outbox,
                 cn,
                 FontColor::Green,
                 &format!(
@@ -815,10 +829,22 @@ impl GameState {
             let co_is_black = self.characters[co].flags & CharacterFlags::Black.bits() != 0;
 
             if co_is_golden {
-                self.do_character_log(cn, FontColor::Green, "Golden List.\n");
+                do_character_log(
+                    &self.characters,
+                    &mut self.outbox,
+                    cn,
+                    FontColor::Green,
+                    "Golden List.\n",
+                );
             }
             if co_is_black {
-                self.do_character_log(cn, FontColor::Green, "Black List.\n");
+                do_character_log(
+                    &self.characters,
+                    &mut self.outbox,
+                    cn,
+                    FontColor::Green,
+                    "Black List.\n",
+                );
             }
         }
 
@@ -869,7 +895,18 @@ impl GameState {
                             }
                             found
                         };
-                        if mutual && self.do_char_can_see(cn, co) != 0 {
+                        if mutual
+                            && do_char_can_see(
+                                &self.map,
+                                &self.items,
+                                &self.characters,
+                                &self.globals,
+                                &mut self.see_map,
+                                &mut self.vis,
+                                cn,
+                                co,
+                            ) != 0
+                        {
                             c += 1;
                         }
                     }
@@ -890,7 +927,18 @@ impl GameState {
                             }
                             found
                         };
-                        if mutual && self.do_char_can_see(cn, co) != 0 {
+                        if mutual
+                            && do_char_can_see(
+                                &self.map,
+                                &self.items,
+                                &self.characters,
+                                &self.globals,
+                                &mut self.see_map,
+                                &mut self.vis,
+                                cn,
+                                co,
+                            ) != 0
+                        {
                             let share = p / c;
                             self.do_give_exp(co, share, 0, rank);
                             s += share;
@@ -943,7 +991,9 @@ impl GameState {
 
             self.characters[cn].points += total_exp_gained;
             self.characters[cn].points_tot += total_exp_gained;
-            self.do_character_log(
+            do_character_log(
+                &self.characters,
+                &mut self.outbox,
                 cn,
                 core::types::FontColor::Green,
                 &format!("You get {} experience points.\n", total_exp_gained),
@@ -962,7 +1012,7 @@ impl GameState {
                 total_exp_gained,
                 self.characters[cn].points_tot
             );
-            self.do_update_char(cn);
+            do_update_char(&mut self.characters, cn);
             self.do_check_new_level(cn);
         }
     }
@@ -1008,7 +1058,9 @@ impl GameState {
                     LogOutcome::Rejected,
                     "public speech rate limited",
                 );
-                self.do_character_log(
+                do_character_log(
+                    &self.characters,
+                    &mut self.outbox,
                     cn,
                     FontColor::Green,
                     "Oops, you're a bit too fast for me!\n",
@@ -1027,13 +1079,22 @@ impl GameState {
                 | CharacterFlags::Imp)
                 .bits();
 
-            self.do_character_log(cn, FontColor::Red, "Yes, Sire, I recognise you!\n");
+            do_character_log(
+                &self.characters,
+                &mut self.outbox,
+                cn,
+                FontColor::Red,
+                "Yes, Sire, I recognise you!\n",
+            );
 
             let (x, y) = (
                 i32::from(self.characters[cn].x),
                 i32::from(self.characters[cn].y),
             );
-            self.do_area_log(
+            do_area_log(
+                &self.map,
+                &self.characters,
+                &mut self.outbox,
                 cn,
                 0,
                 x,
@@ -1079,7 +1140,13 @@ impl GameState {
         }
 
         if text == "help" {
-            self.do_character_log(cn, FontColor::Red, "Use #help instead.\n");
+            do_character_log(
+                &self.characters,
+                &mut self.outbox,
+                cn,
+                FontColor::Red,
+                "Use #help instead.\n",
+            );
         }
 
         // direct log write from client
@@ -1113,7 +1180,9 @@ impl GameState {
                 LogOutcome::Rejected,
                 "character is muted",
             );
-            self.do_character_log(
+            do_character_log(
+                &self.characters,
+                &mut self.outbox,
                 cn,
                 FontColor::Red,
                 "You try to say something, but you only produce a croaking sound.\n",
@@ -1180,11 +1249,21 @@ impl GameState {
             self.do_area_say1(cn, cx, cy, ptr);
         } else {
             let msg = format!("{:.30}: \"{}\"\n", name, ptr);
-            self.do_area_log(0, 0, cx as i32, cy as i32, FontColor::Red, &msg);
+            do_area_log(
+                &self.map,
+                &self.characters,
+                &mut self.outbox,
+                0,
+                0,
+                cx as i32,
+                cy as i32,
+                FontColor::Red,
+                &msg,
+            );
         }
 
         if m_val == 4 {
-            God::slap(self, 0, cn);
+            God::slap(&mut self.characters, &mut self.outbox, 0, cn);
             chlog!(cn, "Punished for trying to fake another character");
         }
 
@@ -1201,724 +1280,949 @@ impl GameState {
         // Lab 9 support
         crate::lab9::lab9_guesser_says(self, cn, text);
     }
+}
+/// Collects the characters standing within `AREA_SIZE` tiles of a point.
+///
+/// `cn` and `co` are excluded, as is the empty-tile marker `0`. Tiles
+/// outside the map are skipped rather than clamped.
+///
+/// # Arguments
+///
+/// * `map` - World map tiles.
+/// * `cn` - Character to exclude from the result.
+/// * `co` - Second character to exclude from the result.
+/// * `xs`, `ys` - Center coordinates of the area.
+///
+/// # Returns
+///
+/// * Character ids in row-major order, with duplicates preserved.
+fn area_occupants(map: &[core::types::Map], cn: i32, co: i32, xs: i32, ys: i32) -> Vec<u32> {
+    let y_start = std::cmp::max(0, ys - core::constants::AREA_SIZE);
+    let y_end = std::cmp::min(
+        core::constants::SERVER_MAPY,
+        ys + core::constants::AREA_SIZE + 1,
+    );
+    let x_start = std::cmp::max(0, xs - core::constants::AREA_SIZE);
+    let x_end = std::cmp::min(
+        core::constants::SERVER_MAPX,
+        xs + core::constants::AREA_SIZE + 1,
+    );
 
-    /// Port of `do_tell(int cn, const char *con, const char *text)` from `svr_do.cpp`
-    ///
-    /// Send a private message to another character.
-    pub(crate) fn do_tell(&mut self, cn: usize, con: &str, text: &str) {
-        let audit_text = if text == self.god_password.as_str() {
-            "<redacted>"
-        } else {
-            text
-        };
+    let mut occupants = Vec::new();
+    if y_start >= y_end || x_start >= x_end {
+        return occupants;
+    }
+
+    for y in y_start..y_end {
+        let row = y as usize * core::constants::SERVER_MAPX as usize;
+        for tile in &map[row + x_start as usize..row + x_end as usize] {
+            let cc = tile.ch;
+            if cc != 0 && cc != cn as u32 && cc != co as u32 {
+                occupants.push(cc);
+            }
+        }
+    }
+
+    occupants
+}
+
+/// Port of `do_tell(int cn, const char *con, const char *text)` from `svr_do.cpp`
+///
+/// Send a private message to another character.
+///
+/// # Arguments
+///
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
+/// * `god_password` - God command password.
+pub(crate) fn do_tell(
+    characters: &[core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    god_password: &str,
+    cn: usize,
+    con: &str,
+    text: &str,
+) {
+    let audit_text = if text == god_password {
+        "<redacted>"
+    } else {
+        text
+    };
+    player_logging::log_event(
+        cn,
+        LogCategory::Chat,
+        LogOutcome::Attempt,
+        &format!("tell_target=\"{con}\" text=\"{audit_text}\""),
+    );
+    if (characters[cn].flags & CharacterFlags::ShutUp.bits()) != 0 {
         player_logging::log_event(
             cn,
             LogCategory::Chat,
-            LogOutcome::Attempt,
-            &format!("tell_target=\"{con}\" text=\"{audit_text}\""),
+            LogOutcome::Rejected,
+            "tell blocked because character is muted",
         );
-        if (self.characters[cn].flags & CharacterFlags::ShutUp.bits()) != 0 {
-            player_logging::log_event(
-                cn,
-                LogCategory::Chat,
-                LogOutcome::Rejected,
-                "tell blocked because character is muted",
-            );
-            self.do_character_log(
-                cn,
-                core::types::FontColor::Red,
-                "You try to speak, but you only produce a croaking sound.\n",
-            );
-            return;
-        }
-        let co = self.do_lookup_char(con) as usize;
-        if co == 0 {
-            player_logging::log_event(
-                cn,
-                LogCategory::Chat,
-                LogOutcome::Rejected,
-                "tell target was not found",
-            );
-            self.do_character_log(
-                cn,
-                core::types::FontColor::Red,
-                &format!("Unknown name: {}\n", con),
-            );
-            return;
-        }
-        let co_flags = self.characters[co].flags;
-        let co_used = self.characters[co].used;
-        let co_invis = (self.characters[co].flags & CharacterFlags::Invisible.bits()) != 0;
-        let cn_flags = self.characters[cn].flags;
-        let co_name = self.characters[co].get_name().to_owned();
-        let cn_name = self.characters[cn].get_name().to_owned();
-        let cn_is_god = (cn_flags & CharacterFlags::God.bits()) != 0;
-        let cn_is_player = (cn_flags & CharacterFlags::Player.bits()) != 0;
-        let co_is_player = (co_flags & CharacterFlags::Player.bits()) != 0;
-        let co_notell = (co_flags & CharacterFlags::NoTell.bits()) != 0;
-        let co_active = co_used == core::constants::USE_ACTIVE;
-        let cn_invis = (cn_flags & CharacterFlags::Invisible.bits()) != 0;
-        let cn_invis_level = crate::helpers::invis_level(&self.characters[cn]);
-        let co_invis_level = crate::helpers::invis_level(&self.characters[co]);
-        // do_is_ignore
-        let is_ignored = !cn_is_god && self.do_is_ignore(cn, co, 0);
-        // C++: ! (player) || not active || (invis && invis_level) || (not god && (notell || ignore))
-        if !co_is_player
-            || !co_active
-            || (co_invis && cn_invis_level < co_invis_level)
-            || (!cn_is_god && (co_notell || is_ignored))
-        {
-            player_logging::log_event(
-                cn,
-                LogCategory::Chat,
-                LogOutcome::Rejected,
-                "tell target is not listening",
-            );
-            self.do_character_log(
-                cn,
-                core::types::FontColor::Red,
-                &format!("{} is not listening\n", co_name),
-            );
-            return;
-        }
-        // AFK message
-        let co_afk = self.characters[co].data[0] != 0;
-        if co_afk {
-            let co_afk_msg = self.characters[co].text[0][0] != 0;
-            if co_afk_msg {
-                let msg = c_string_to_str(&self.characters[co].text[0]).to_owned();
-                self.do_character_log(
-                    cn,
-                    core::types::FontColor::Red,
-                    &format!("{} is away from keyboard; Message:\n", co_name),
-                );
-                self.do_character_log(
-                    cn,
-                    core::types::FontColor::Yellow,
-                    &format!("  \"{}\"\n", msg),
-                );
-            } else {
-                self.do_character_log(
-                    cn,
-                    core::types::FontColor::Red,
-                    &format!("{} is away from keyboard.\n", co_name),
-                );
-            }
-        }
-        if text.is_empty() {
-            player_logging::log_event(
-                cn,
-                LogCategory::Chat,
-                LogOutcome::Rejected,
-                "tell text was empty",
-            );
-            self.do_character_log(
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            core::types::FontColor::Red,
+            "You try to speak, but you only produce a croaking sound.\n",
+        );
+        return;
+    }
+    let co = do_lookup_char(characters, con) as usize;
+    if co == 0 {
+        player_logging::log_event(
+            cn,
+            LogCategory::Chat,
+            LogOutcome::Rejected,
+            "tell target was not found",
+        );
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            core::types::FontColor::Red,
+            &format!("Unknown name: {}\n", con),
+        );
+        return;
+    }
+    let co_flags = characters[co].flags;
+    let co_used = characters[co].used;
+    let co_invis = (characters[co].flags & CharacterFlags::Invisible.bits()) != 0;
+    let cn_flags = characters[cn].flags;
+    let co_name = characters[co].get_name().to_owned();
+    let cn_name = characters[cn].get_name().to_owned();
+    let cn_is_god = (cn_flags & CharacterFlags::God.bits()) != 0;
+    let cn_is_player = (cn_flags & CharacterFlags::Player.bits()) != 0;
+    let co_is_player = (co_flags & CharacterFlags::Player.bits()) != 0;
+    let co_notell = (co_flags & CharacterFlags::NoTell.bits()) != 0;
+    let co_active = co_used == core::constants::USE_ACTIVE;
+    let cn_invis = (cn_flags & CharacterFlags::Invisible.bits()) != 0;
+    let cn_invis_level = crate::helpers::invis_level(&characters[cn]);
+    let co_invis_level = crate::helpers::invis_level(&characters[co]);
+    // do_is_ignore
+    let is_ignored = !cn_is_god && do_is_ignore(characters, cn, co, 0);
+    // C++: ! (player) || not active || (invis && invis_level) || (not god && (notell || ignore))
+    if !co_is_player
+        || !co_active
+        || (co_invis && cn_invis_level < co_invis_level)
+        || (!cn_is_god && (co_notell || is_ignored))
+    {
+        player_logging::log_event(
+            cn,
+            LogCategory::Chat,
+            LogOutcome::Rejected,
+            "tell target is not listening",
+        );
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            core::types::FontColor::Red,
+            &format!("{} is not listening\n", co_name),
+        );
+        return;
+    }
+    // AFK message
+    let co_afk = characters[co].data[0] != 0;
+    if co_afk {
+        let co_afk_msg = characters[co].text[0][0] != 0;
+        if co_afk_msg {
+            let msg = c_string_to_str(&characters[co].text[0]).to_owned();
+            do_character_log(
+                characters,
+                outbox,
                 cn,
                 core::types::FontColor::Red,
-                &format!(
-                    "I understand that you want to tell {} something. But what?\n",
-                    co_name
-                ),
+                &format!("{} is away from keyboard; Message:\n", co_name),
             );
-            return;
-        }
-        let buf = if cn_invis && cn_invis_level > co_invis_level {
-            format!("Somebody tells you: \"{:.200}\"\n", text)
+            do_character_log(
+                characters,
+                outbox,
+                cn,
+                core::types::FontColor::Yellow,
+                &format!("  \"{}\"\n", msg),
+            );
         } else {
-            format!("{} tells you: \"{:.200}\"\n", cn_name, text)
-        };
-        self.do_character_log(co, core::types::FontColor::Yellow, &buf);
-        // ccp_tell omitted
-        self.do_character_log(
+            do_character_log(
+                characters,
+                outbox,
+                cn,
+                core::types::FontColor::Red,
+                &format!("{} is away from keyboard.\n", co_name),
+            );
+        }
+    }
+    if text.is_empty() {
+        player_logging::log_event(
+            cn,
+            LogCategory::Chat,
+            LogOutcome::Rejected,
+            "tell text was empty",
+        );
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            core::types::FontColor::Red,
+            &format!(
+                "I understand that you want to tell {} something. But what?\n",
+                co_name
+            ),
+        );
+        return;
+    }
+    let buf = if cn_invis && cn_invis_level > co_invis_level {
+        format!("Somebody tells you: \"{:.200}\"\n", text)
+    } else {
+        format!("{} tells you: \"{:.200}\"\n", cn_name, text)
+    };
+    do_character_log(characters, outbox, co, core::types::FontColor::Yellow, &buf);
+    // ccp_tell omitted
+    do_character_log(
+        characters,
+        outbox,
+        cn,
+        core::types::FontColor::Yellow,
+        &format!("Told {}: \"{:.200}\"\n", co_name, text),
+    );
+    player_logging::log_event(
+        co,
+        LogCategory::Chat,
+        LogOutcome::Success,
+        &format!("received_tell_from=\"{cn_name}\" text=\"{audit_text}\""),
+    );
+    player_logging::log_event(
+        cn,
+        LogCategory::Chat,
+        LogOutcome::Success,
+        &format!("told=\"{co_name}\" text=\"{audit_text}\""),
+    );
+    if cn == co {
+        do_character_log(
+            characters,
+            outbox,
             cn,
             core::types::FontColor::Yellow,
-            &format!("Told {}: \"{:.200}\"\n", co_name, text),
+            "Do you like talking to yourself?\n",
         );
-        player_logging::log_event(
-            co,
-            LogCategory::Chat,
-            LogOutcome::Success,
-            &format!("received_tell_from=\"{cn_name}\" text=\"{audit_text}\""),
-        );
+    }
+    if cn_is_player {
+        log::info!("Told {}: \"{}\"", co_name, audit_text);
+    }
+}
+
+/// Port of `do_gtell(int cn, const char *text)` from `svr_do.cpp`
+///
+/// Send a message to all group members.
+///
+/// # Arguments
+///
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
+/// * `god_password` - God command password.
+pub(crate) fn do_gtell(
+    characters: &mut [core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    god_password: &str,
+    cn: usize,
+    text: &str,
+) {
+    let audit_text = if text == god_password {
+        "<redacted>"
+    } else {
+        text
+    };
+    player_logging::log_event(
+        cn,
+        LogCategory::Chat,
+        LogOutcome::Attempt,
+        &format!("group_text=\"{audit_text}\""),
+    );
+    if text.is_empty() {
         player_logging::log_event(
             cn,
             LogCategory::Chat,
-            LogOutcome::Success,
-            &format!("told=\"{co_name}\" text=\"{audit_text}\""),
+            LogOutcome::Rejected,
+            "group tell text was empty",
         );
-        if cn == co {
-            self.do_character_log(
-                cn,
-                core::types::FontColor::Yellow,
-                "Do you like talking to yourself?\n",
-            );
-        }
-        if cn_is_player {
-            log::info!("Told {}: \"{}\"", co_name, audit_text);
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            core::types::FontColor::Red,
+            "Group-Tell. Yes. group-tell it will be. But what do you want to tell the other group members?\n",
+        );
+        return;
+    }
+    if (characters[cn].flags & CharacterFlags::ShutUp.bits()) != 0 {
+        player_logging::log_event(
+            cn,
+            LogCategory::Chat,
+            LogOutcome::Rejected,
+            "group tell blocked because character is muted",
+        );
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            core::types::FontColor::Red,
+            "You try to group-tell, but you only produce a croaking sound.\n",
+        );
+        return;
+    }
+    let mut found = false;
+    for n in core::constants::CHD_MINGROUP..=core::constants::CHD_MAXGROUP {
+        let co = characters[cn].data[n] as usize;
+        if co != 0 {
+            let mut is_member = false;
+            for m in core::constants::CHD_MINGROUP..=core::constants::CHD_MAXGROUP {
+                if characters[co].data[m] as usize == cn {
+                    is_member = true;
+                    break;
+                }
+            }
+            if !is_member {
+                characters[cn].data[n] = 0;
+            } else {
+                let name = characters[cn].get_name().to_owned();
+                do_character_log(
+                    characters,
+                    outbox,
+                    co,
+                    core::types::FontColor::Green,
+                    &format!("{} group-tells: \"{}\"\n", name, text),
+                );
+                player_logging::log_event(
+                    co,
+                    LogCategory::Chat,
+                    LogOutcome::Success,
+                    &format!("received_group_tell_from=\"{name}\" text=\"{audit_text}\""),
+                );
+                found = true;
+            }
         }
     }
-
-    /// Port of `do_gtell(int cn, const char *text)` from `svr_do.cpp`
-    ///
-    /// Send a message to all group members.
-    pub(crate) fn do_gtell(&mut self, cn: usize, text: &str) {
-        let audit_text = if text == self.god_password.as_str() {
-            "<redacted>"
-        } else {
-            text
-        };
+    if found {
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            core::types::FontColor::Green,
+            &format!("Told the group: \"{}\"\n", text),
+        );
+        if (characters[cn].flags & CharacterFlags::Player.bits()) != 0 {
+            log::info!("group-tells \"{}\"", audit_text);
+        }
         player_logging::log_event(
             cn,
             LogCategory::Chat,
-            LogOutcome::Attempt,
+            LogOutcome::Success,
             &format!("group_text=\"{audit_text}\""),
         );
-        if text.is_empty() {
-            player_logging::log_event(
-                cn,
-                LogCategory::Chat,
-                LogOutcome::Rejected,
-                "group tell text was empty",
-            );
-            self.do_character_log(cn, core::types::FontColor::Red, "Group-Tell. Yes. group-tell it will be. But what do you want to tell the other group members?\n");
-            return;
-        }
-        if (self.characters[cn].flags & CharacterFlags::ShutUp.bits()) != 0 {
-            player_logging::log_event(
-                cn,
-                LogCategory::Chat,
-                LogOutcome::Rejected,
-                "group tell blocked because character is muted",
-            );
-            self.do_character_log(
-                cn,
-                core::types::FontColor::Red,
-                "You try to group-tell, but you only produce a croaking sound.\n",
-            );
-            return;
-        }
-        let mut found = false;
-        for n in core::constants::CHD_MINGROUP..=core::constants::CHD_MAXGROUP {
-            let co = self.characters[cn].data[n] as usize;
-            if co != 0 {
-                let mut is_member = false;
-                for m in core::constants::CHD_MINGROUP..=core::constants::CHD_MAXGROUP {
-                    if self.characters[co].data[m] as usize == cn {
-                        is_member = true;
-                        break;
-                    }
-                }
-                if !is_member {
-                    self.characters[cn].data[n] = 0;
-                } else {
-                    let name = self.characters[cn].get_name().to_owned();
-                    self.do_character_log(
-                        co,
-                        core::types::FontColor::Green,
-                        &format!("{} group-tells: \"{}\"\n", name, text),
-                    );
-                    player_logging::log_event(
-                        co,
-                        LogCategory::Chat,
-                        LogOutcome::Success,
-                        &format!("received_group_tell_from=\"{name}\" text=\"{audit_text}\""),
-                    );
-                    found = true;
-                }
-            }
-        }
-        if found {
-            self.do_character_log(
-                cn,
-                core::types::FontColor::Green,
-                &format!("Told the group: \"{}\"\n", text),
-            );
-            if (self.characters[cn].flags & CharacterFlags::Player.bits()) != 0 {
-                log::info!("group-tells \"{}\"", audit_text);
-            }
-            player_logging::log_event(
-                cn,
-                LogCategory::Chat,
-                LogOutcome::Success,
-                &format!("group_text=\"{audit_text}\""),
-            );
-        } else {
-            player_logging::log_event(
-                cn,
-                LogCategory::Chat,
-                LogOutcome::Rejected,
-                "character has no group",
-            );
-            self.do_character_log(
-                cn,
-                core::types::FontColor::Red,
-                "You don't have a group to talk to!\n",
-            );
-        }
-    }
-
-    /// Port of `do_stell(int cn, const char *text)` from `svr_do.cpp`
-    ///
-    /// Send a message to all staff members.
-    pub(crate) fn do_stell(&mut self, cn: usize, text: &str) {
-        let audit_text = if text == self.god_password.as_str() {
-            "<redacted>"
-        } else {
-            text
-        };
+    } else {
         player_logging::log_event(
             cn,
             LogCategory::Chat,
-            LogOutcome::Attempt,
-            &format!("staff_text=\"{audit_text}\""),
+            LogOutcome::Rejected,
+            "character has no group",
         );
-        if text.is_empty() {
-            player_logging::log_event(
-                cn,
-                LogCategory::Chat,
-                LogOutcome::Rejected,
-                "staff tell text was empty",
-            );
-            self.do_character_log(cn, core::types::FontColor::Red, "Staff-Tell. Yes. staff-tell it will be. But what do you want to tell the other staff members?\n");
-            return;
-        }
-        if (self.characters[cn].flags & CharacterFlags::ShutUp.bits()) != 0 {
-            player_logging::log_event(
-                cn,
-                LogCategory::Chat,
-                LogOutcome::Rejected,
-                "staff tell blocked because character is muted",
-            );
-            self.do_character_log(
-                cn,
-                core::types::FontColor::Red,
-                "You try to staff-tell, but you only produce a croaking sound.\n",
-            );
-            return;
-        }
-        let name = self.characters[cn].get_name().to_owned();
-        self.do_staff_log(
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            core::types::FontColor::Red,
+            "You don't have a group to talk to!\n",
+        );
+    }
+}
+
+/// Port of `do_stell(int cn, const char *text)` from `svr_do.cpp`
+///
+/// Send a message to all staff members.
+///
+/// # Arguments
+///
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
+/// * `god_password` - God command password.
+pub(crate) fn do_stell(
+    characters: &[core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    god_password: &str,
+    cn: usize,
+    text: &str,
+) {
+    let audit_text = if text == god_password {
+        "<redacted>"
+    } else {
+        text
+    };
+    player_logging::log_event(
+        cn,
+        LogCategory::Chat,
+        LogOutcome::Attempt,
+        &format!("staff_text=\"{audit_text}\""),
+    );
+    if text.is_empty() {
+        player_logging::log_event(
+            cn,
+            LogCategory::Chat,
+            LogOutcome::Rejected,
+            "staff tell text was empty",
+        );
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            core::types::FontColor::Red,
+            "Staff-Tell. Yes. staff-tell it will be. But what do you want to tell the other staff members?\n",
+        );
+        return;
+    }
+    if (characters[cn].flags & CharacterFlags::ShutUp.bits()) != 0 {
+        player_logging::log_event(
+            cn,
+            LogCategory::Chat,
+            LogOutcome::Rejected,
+            "staff tell blocked because character is muted",
+        );
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            core::types::FontColor::Red,
+            "You try to staff-tell, but you only produce a croaking sound.\n",
+        );
+        return;
+    }
+    let name = characters[cn].get_name().to_owned();
+    do_staff_log(
+        characters,
+        outbox,
+        core::types::FontColor::Blue,
+        &format!("{:.30} staff-tells: \"{:.200}\"\n", name, text),
+    );
+    if (characters[cn].flags & CharacterFlags::Player.bits()) != 0 {
+        log::info!("staff-tells \"{}\"", audit_text);
+    }
+    player_logging::log_event(
+        cn,
+        LogCategory::Chat,
+        LogOutcome::Success,
+        &format!("staff_text=\"{audit_text}\""),
+    );
+}
+
+/// Port of `do_itell(int cn, const char *text)` from `svr_do.cpp`
+///
+/// Send a message to all imp members.
+///
+/// # Arguments
+///
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
+/// * `god_password` - God command password.
+pub(crate) fn do_itell(
+    characters: &[core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    god_password: &str,
+    cn: usize,
+    text: &str,
+) {
+    let audit_text = if text == god_password {
+        "<redacted>"
+    } else {
+        text
+    };
+    player_logging::log_event(
+        cn,
+        LogCategory::Chat,
+        LogOutcome::Attempt,
+        &format!("imp_text=\"{audit_text}\""),
+    );
+    if text.is_empty() {
+        player_logging::log_event(
+            cn,
+            LogCategory::Chat,
+            LogOutcome::Rejected,
+            "imp tell text was empty",
+        );
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            core::types::FontColor::Red,
+            "Imp-Tell. Yes. imp-tell it will be. But what do you want to tell the other imps?\n",
+        );
+        return;
+    }
+    if (characters[cn].flags & CharacterFlags::ShutUp.bits()) != 0 {
+        player_logging::log_event(
+            cn,
+            LogCategory::Chat,
+            LogOutcome::Rejected,
+            "imp tell blocked because character is muted",
+        );
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            core::types::FontColor::Red,
+            "You try to imp-tell, but you only produce a croaking sound.\n",
+        );
+        return;
+    }
+    if (characters[cn].flags & CharacterFlags::Usurp.bits()) != 0 {
+        // simplified
+        let name = characters[cn].get_name().to_owned();
+        do_imp_log(
+            characters,
+            outbox,
             core::types::FontColor::Blue,
-            &format!("{:.30} staff-tells: \"{:.200}\"\n", name, text),
+            &format!("{:.30} (usurp) imp-tells: \"{:.170}\"\n", name, text),
         );
-        if (self.characters[cn].flags & CharacterFlags::Player.bits()) != 0 {
-            log::info!("staff-tells \"{}\"", audit_text);
-        }
-        player_logging::log_event(
-            cn,
-            LogCategory::Chat,
-            LogOutcome::Success,
-            &format!("staff_text=\"{audit_text}\""),
-        );
-    }
-
-    /// Port of `do_itell(int cn, const char *text)` from `svr_do.cpp`
-    ///
-    /// Send a message to all imp members.
-    pub(crate) fn do_itell(&mut self, cn: usize, text: &str) {
-        let audit_text = if text == self.god_password.as_str() {
-            "<redacted>"
-        } else {
-            text
-        };
-        player_logging::log_event(
-            cn,
-            LogCategory::Chat,
-            LogOutcome::Attempt,
-            &format!("imp_text=\"{audit_text}\""),
-        );
-        if text.is_empty() {
-            player_logging::log_event(
-                cn,
-                LogCategory::Chat,
-                LogOutcome::Rejected,
-                "imp tell text was empty",
-            );
-            self.do_character_log(cn, core::types::FontColor::Red, "Imp-Tell. Yes. imp-tell it will be. But what do you want to tell the other imps?\n");
-            return;
-        }
-        if (self.characters[cn].flags & CharacterFlags::ShutUp.bits()) != 0 {
-            player_logging::log_event(
-                cn,
-                LogCategory::Chat,
-                LogOutcome::Rejected,
-                "imp tell blocked because character is muted",
-            );
-            self.do_character_log(
-                cn,
-                core::types::FontColor::Red,
-                "You try to imp-tell, but you only produce a croaking sound.\n",
-            );
-            return;
-        }
-        if (self.characters[cn].flags & CharacterFlags::Usurp.bits()) != 0 {
-            // simplified
-            let name = self.characters[cn].get_name().to_owned();
-            self.do_imp_log(
-                core::types::FontColor::Blue,
-                &format!("{:.30} (usurp) imp-tells: \"{:.170}\"\n", name, text),
-            );
-        } else {
-            let name = self.characters[cn].get_name().to_owned();
-            self.do_imp_log(
-                core::types::FontColor::Blue,
-                &format!("{:.30} imp-tells: \"{:.200}\"\n", name, text),
-            );
-        }
-        if (self.characters[cn].flags & CharacterFlags::Player.bits()) != 0 {
-            log::info!("imp-tells \"{}\"", audit_text);
-        }
-        player_logging::log_event(
-            cn,
-            LogCategory::Chat,
-            LogOutcome::Success,
-            &format!("imp_text=\"{audit_text}\""),
+    } else {
+        let name = characters[cn].get_name().to_owned();
+        do_imp_log(
+            characters,
+            outbox,
+            core::types::FontColor::Blue,
+            &format!("{:.30} imp-tells: \"{:.200}\"\n", name, text),
         );
     }
+    if (characters[cn].flags & CharacterFlags::Player.bits()) != 0 {
+        log::info!("imp-tells \"{}\"", audit_text);
+    }
+    player_logging::log_event(
+        cn,
+        LogCategory::Chat,
+        LogOutcome::Success,
+        &format!("imp_text=\"{audit_text}\""),
+    );
+}
 
-    /// Port of `do_shout(int cn, const char *text)` from `svr_do.cpp`
-    ///
-    /// Shout a message to all players.
-    pub(crate) fn do_shout(&mut self, cn: usize, text: &str) {
-        let audit_text = if text == self.god_password.as_str() {
-            "<redacted>"
-        } else {
-            text
-        };
+/// Port of `do_shout(int cn, const char *text)` from `svr_do.cpp`
+///
+/// Shout a message to all players.
+///
+/// # Arguments
+///
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
+/// * `god_password` - God command password.
+pub(crate) fn do_shout(
+    characters: &mut [core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    god_password: &str,
+    cn: usize,
+    text: &str,
+) {
+    let audit_text = if text == god_password {
+        "<redacted>"
+    } else {
+        text
+    };
+    player_logging::log_event(
+        cn,
+        LogCategory::Chat,
+        LogOutcome::Attempt,
+        &format!("shout_text=\"{audit_text}\""),
+    );
+    if text.is_empty() {
         player_logging::log_event(
             cn,
             LogCategory::Chat,
-            LogOutcome::Attempt,
-            &format!("shout_text=\"{audit_text}\""),
+            LogOutcome::Rejected,
+            "shout text was empty",
         );
-        if text.is_empty() {
-            player_logging::log_event(
-                cn,
-                LogCategory::Chat,
-                LogOutcome::Rejected,
-                "shout text was empty",
-            );
-            self.do_character_log(
-                cn,
-                core::types::FontColor::Red,
-                "Shout. Yes. Shout it will be. But what do you want to shout?\n",
-            );
-            return;
-        }
-        if self.characters[cn].a_end < 50000 {
-            player_logging::log_event(
-                cn,
-                LogCategory::Chat,
-                LogOutcome::Rejected,
-                "shout lacked endurance",
-            );
-            self.do_character_log(
-                cn,
-                core::types::FontColor::Red,
-                "You're too exhausted to shout!\n",
-            );
-            return;
-        }
-        if (self.characters[cn].flags & CharacterFlags::ShutUp.bits()) != 0 {
-            player_logging::log_event(
-                cn,
-                LogCategory::Chat,
-                LogOutcome::Rejected,
-                "shout blocked because character is muted",
-            );
-            self.do_character_log(
-                cn,
-                core::types::FontColor::Red,
-                "You try to shout, but you only produce a croaking sound.\n",
-            );
-            return;
-        }
-        self.characters[cn].a_end -= 50000;
-        let buf = if (self.characters[cn].flags & CharacterFlags::Invisible.bits()) != 0 {
-            format!("Somebody shouts: \"{}\"\n", text)
-        } else {
-            let name = self.characters[cn].get_name().to_owned();
-            format!("{} shouts: \"{}\"\n", name, text)
-        };
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            core::types::FontColor::Red,
+            "Shout. Yes. Shout it will be. But what do you want to shout?\n",
+        );
+        return;
+    }
+    if characters[cn].a_end < 50000 {
+        player_logging::log_event(
+            cn,
+            LogCategory::Chat,
+            LogOutcome::Rejected,
+            "shout lacked endurance",
+        );
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            core::types::FontColor::Red,
+            "You're too exhausted to shout!\n",
+        );
+        return;
+    }
+    if (characters[cn].flags & CharacterFlags::ShutUp.bits()) != 0 {
+        player_logging::log_event(
+            cn,
+            LogCategory::Chat,
+            LogOutcome::Rejected,
+            "shout blocked because character is muted",
+        );
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            core::types::FontColor::Red,
+            "You try to shout, but you only produce a croaking sound.\n",
+        );
+        return;
+    }
+    characters[cn].a_end -= 50000;
+    let buf = if (characters[cn].flags & CharacterFlags::Invisible.bits()) != 0 {
+        format!("Somebody shouts: \"{}\"\n", text)
+    } else {
+        let name = characters[cn].get_name().to_owned();
+        format!("{} shouts: \"{}\"\n", name, text)
+    };
 
-        for n in 1..core::constants::MAXCHARS {
-            let send = ((self.characters[n].flags
-                & (CharacterFlags::Player.bits() | CharacterFlags::Usurp.bits()))
-                != 0
-                || self.characters[n].temp == CT_LGUARD as u16)
-                && self.characters[n].used == core::constants::USE_ACTIVE;
-            if send {
-                self.do_character_log(n, core::types::FontColor::Blue, &buf);
+    for n in 1..core::constants::MAXCHARS {
+        let send = ((characters[n].flags
+            & (CharacterFlags::Player.bits() | CharacterFlags::Usurp.bits()))
+            != 0
+            || characters[n].temp == CT_LGUARD as u16)
+            && characters[n].used == core::constants::USE_ACTIVE;
+        if send {
+            do_character_log(characters, outbox, n, core::types::FontColor::Blue, &buf);
+        }
+    }
+    if (characters[cn].flags & CharacterFlags::Player.bits()) != 0 {
+        log::info!("Shouts \"{}\"", audit_text);
+    }
+    player_logging::log_event(
+        cn,
+        LogCategory::Chat,
+        LogOutcome::Success,
+        &format!("shout_text=\"{audit_text}\""),
+    );
+}
+
+/// Port of `do_noshout(int cn)` from `svr_do.cpp`
+///
+/// Toggle whether character hears shouts.
+///
+/// # Arguments
+///
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
+pub(crate) fn do_noshout(
+    characters: &mut [core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+) {
+    characters[cn].flags ^= CharacterFlags::NoShout.bits();
+    if (characters[cn].flags & CharacterFlags::NoShout.bits()) != 0 {
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            core::types::FontColor::Yellow,
+            "You will no longer hear people #shout.\n",
+        );
+    } else {
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            core::types::FontColor::Yellow,
+            "You will hear people #shout.\n",
+        );
+    }
+}
+
+/// Port of `do_notell(int cn)` from `svr_do.cpp`
+///
+/// Toggle whether character receives tells.
+///
+/// # Arguments
+///
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
+pub(crate) fn do_notell(
+    characters: &mut [core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+) {
+    characters[cn].flags ^= CharacterFlags::NoTell.bits();
+    if (characters[cn].flags & CharacterFlags::NoTell.bits()) != 0 {
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            core::types::FontColor::Yellow,
+            "You will no longer hear people #tell you something.\n",
+        );
+    } else {
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            core::types::FontColor::Yellow,
+            "You will hear if people #tell you something.\n",
+        );
+    }
+}
+
+/// Port of `do_nostaff(int cn)` from `svr_do.cpp`
+///
+/// Toggle whether character hears staff messages.
+///
+/// # Arguments
+///
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
+/// * `cn` - Character index used by this function.
+pub fn do_nostaff(
+    characters: &mut [core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+) {
+    characters[cn].flags ^= CharacterFlags::NoStaff.bits();
+    if (characters[cn].flags & CharacterFlags::NoStaff.bits()) != 0 {
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            core::types::FontColor::Yellow,
+            "You will no longer hear people using #stell.\n",
+        );
+    } else {
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            core::types::FontColor::Yellow,
+            "You will hear people using #stell.\n",
+        );
+    }
+    if (characters[cn].flags & CharacterFlags::Player.bits()) != 0 {
+        log::info!(
+            "Set nostaff to {}",
+            if (characters[cn].flags & CharacterFlags::NoStaff.bits()) != 0 {
+                "on"
+            } else {
+                "off"
             }
-        }
-        if (self.characters[cn].flags & CharacterFlags::Player.bits()) != 0 {
-            log::info!("Shouts \"{}\"", audit_text);
-        }
-        player_logging::log_event(
-            cn,
-            LogCategory::Chat,
-            LogOutcome::Success,
-            &format!("shout_text=\"{audit_text}\""),
         );
     }
+}
 
-    /// Port of `do_noshout(int cn)` from `svr_do.cpp`
-    ///
-    /// Toggle whether character hears shouts.
-    pub(crate) fn do_noshout(&mut self, cn: usize) {
-        self.characters[cn].flags ^= CharacterFlags::NoShout.bits();
-        if (self.characters[cn].flags & CharacterFlags::NoShout.bits()) != 0 {
-            self.do_character_log(
-                cn,
-                core::types::FontColor::Yellow,
-                "You will no longer hear people #shout.\n",
-            );
-        } else {
-            self.do_character_log(
-                cn,
-                core::types::FontColor::Yellow,
-                "You will hear people #shout.\n",
-            );
-        }
-    }
-
-    /// Port of `do_notell(int cn)` from `svr_do.cpp`
-    ///
-    /// Toggle whether character receives tells.
-    pub(crate) fn do_notell(&mut self, cn: usize) {
-        self.characters[cn].flags ^= CharacterFlags::NoTell.bits();
-        if (self.characters[cn].flags & CharacterFlags::NoTell.bits()) != 0 {
-            self.do_character_log(
-                cn,
-                core::types::FontColor::Yellow,
-                "You will no longer hear people #tell you something.\n",
-            );
-        } else {
-            self.do_character_log(
-                cn,
-                core::types::FontColor::Yellow,
-                "You will hear if people #tell you something.\n",
-            );
-        }
-    }
-
-    /// Port of `do_nostaff(int cn)` from `svr_do.cpp`
-    ///
-    /// Toggle whether character hears staff messages.
-    ///
-    /// # Arguments
-    ///
-    /// * `cn` - Character index used by this function.
-    pub fn do_nostaff(&mut self, cn: usize) {
-        self.characters[cn].flags ^= CharacterFlags::NoStaff.bits();
-        if (self.characters[cn].flags & CharacterFlags::NoStaff.bits()) != 0 {
-            self.do_character_log(
-                cn,
-                core::types::FontColor::Yellow,
-                "You will no longer hear people using #stell.\n",
-            );
-        } else {
-            self.do_character_log(
-                cn,
-                core::types::FontColor::Yellow,
-                "You will hear people using #stell.\n",
-            );
-        }
-        if (self.characters[cn].flags & CharacterFlags::Player.bits()) != 0 {
-            log::info!(
-                "Set nostaff to {}",
-                if (self.characters[cn].flags & CharacterFlags::NoStaff.bits()) != 0 {
-                    "on"
-                } else {
-                    "off"
-                }
-            );
-        }
-    }
-
-    /// Port of `do_is_ignore(int cn, int co, int flag)` from `svr_do.cpp`
-    ///
-    /// Check if cn is ignoring co.
-    pub(crate) fn do_is_ignore(&mut self, cn: usize, co: usize, flag: i32) -> bool {
-        if flag == 0 {
-            for n in 30..39 {
-                if self.characters[co].data[n] as usize == cn {
-                    return true;
-                }
-            }
-        }
-        for n in 50..59 {
-            if self.characters[co].data[n] as usize == cn {
+/// Port of `do_is_ignore(int cn, int co, int flag)` from `svr_do.cpp`
+///
+/// Check if cn is ignoring co.
+///
+/// # Arguments
+///
+/// * `characters` - Character table.
+pub(crate) fn do_is_ignore(
+    characters: &[core::types::Character],
+    cn: usize,
+    co: usize,
+    flag: i32,
+) -> bool {
+    if flag == 0 {
+        for n in 30..39 {
+            if characters[co].data[n] as usize == cn {
                 return true;
             }
         }
-        false
     }
-
-    /// Port of `do_lookup_char_self(const char *name, int cn)` from `svr_do.cpp`
-    ///
-    /// Lookup a character by name, supporting "self" keyword.
-    pub(crate) fn do_lookup_char_self(&mut self, name: &str, cn: usize) -> i32 {
-        if name.eq_ignore_ascii_case("self") {
-            return cn as i32;
+    for n in 50..59 {
+        if characters[co].data[n] as usize == cn {
+            return true;
         }
-        self.do_lookup_char(name)
     }
+    false
+}
 
-    /// Port of `do_lookup_char(const char *name)` from `svr_do.cpp`
-    ///
-    /// Lookup a character by name (partial match supported).
-    pub(crate) fn do_lookup_char(&mut self, name: &str) -> i32 {
-        let len = name.len();
-        if len < 2 {
-            return 0;
-        }
-        let matchname = name.to_lowercase();
-        let mut bestmatch = 0;
-        let mut quality = 0;
-        for n in 1..core::constants::MAXCHARS {
-            let used = self.characters[n].used;
-            if used != core::constants::USE_ACTIVE && used != core::constants::USE_NONACTIVE {
-                continue;
-            }
-            if (self.characters[n].flags & CharacterFlags::Body.bits()) != 0 {
-                continue;
-            }
-            let nm = self.characters[n].get_name().to_lowercase();
-            if !nm.starts_with(&matchname) {
-                continue;
-            }
-            if nm.len() == len {
-                bestmatch = n;
-                break;
-            }
-            let q = if (self.characters[n].flags
-                & (CharacterFlags::Player.bits() | CharacterFlags::Usurp.bits()))
-                != 0
-            {
-                if self.characters[n].x != 0 { 3 } else { 2 }
-            } else {
-                1
-            };
-            if q > quality {
-                bestmatch = n;
-                quality = q;
-            }
-        }
-        bestmatch as i32
+/// Port of `do_lookup_char_self(const char *name, int cn)` from `svr_do.cpp`
+///
+/// Lookup a character by name, supporting "self" keyword.
+///
+/// # Arguments
+///
+/// * `characters` - Character table.
+pub(crate) fn do_lookup_char_self(
+    characters: &[core::types::Character],
+    name: &str,
+    cn: usize,
+) -> i32 {
+    if name.eq_ignore_ascii_case("self") {
+        return cn as i32;
     }
+    do_lookup_char(characters, name)
+}
 
-    /// Resolves a god-command character argument to a character id.
-    ///
-    /// Rust counterpart of the legacy `dbatoi_self` helper so admins never
-    /// have to look up slot numbers:
-    ///
-    /// * An all-digit argument is used verbatim as a character id (legacy
-    ///   behavior, no kind filtering so callers keep their own validation).
-    /// * `self` resolves to the caller.
-    /// * Anything else is a case-insensitive partial name. An exact name beats
-    ///   a prefix match, which beats a substring match; within the same match
-    ///   tier, online players beat offline players, which beat NPCs. Ties go to
-    ///   the lowest slot. Corpses and empty slots are never matched.
-    ///
-    /// On failure a red error line is logged to `cn`.
-    ///
-    /// # Arguments
-    ///
-    /// * `cn` - Caller character id (used for `self`, receives error feedback).
-    /// * `arg` - Raw command argument.
-    /// * `kind` - Which kinds of characters a name may resolve to.
-    ///
-    /// # Returns
-    ///
-    /// * `Some(co)` for the resolved character id, or `None` when the argument
-    ///   is empty, out of range, or matches nobody.
-    pub(crate) fn resolve_char_target(
-        &mut self,
-        cn: usize,
-        arg: &str,
-        kind: CharTargetKind,
-    ) -> Option<usize> {
-        let arg = arg.trim();
-        if arg.is_empty() {
-            self.do_character_log(
-                cn,
-                FontColor::Red,
-                "You must specify a character (name or id).\n",
-            );
-            return None;
+/// Port of `do_lookup_char(const char *name)` from `svr_do.cpp`
+///
+/// Lookup a character by name (partial match supported).
+///
+/// # Arguments
+///
+/// * `characters` - Character table.
+pub(crate) fn do_lookup_char(characters: &[core::types::Character], name: &str) -> i32 {
+    let len = name.len();
+    if len < 2 {
+        return 0;
+    }
+    let matchname = name.to_lowercase();
+    let mut bestmatch = 0;
+    let mut quality = 0;
+    for n in 1..core::constants::MAXCHARS {
+        let used = characters[n].used;
+        if used != core::constants::USE_ACTIVE && used != core::constants::USE_NONACTIVE {
+            continue;
         }
-
-        let found = if arg.bytes().all(|b| b.is_ascii_digit()) {
-            arg.parse::<usize>()
-                .ok()
-                .filter(|&co| core::types::Character::is_sane_character(co))
-        } else if arg.eq_ignore_ascii_case("self") {
-            Some(cn)
+        if (characters[n].flags & CharacterFlags::Body.bits()) != 0 {
+            continue;
+        }
+        let nm = characters[n].get_name().to_lowercase();
+        if !nm.starts_with(&matchname) {
+            continue;
+        }
+        if nm.len() == len {
+            bestmatch = n;
+            break;
+        }
+        let q = if (characters[n].flags
+            & (CharacterFlags::Player.bits() | CharacterFlags::Usurp.bits()))
+            != 0
+        {
+            if characters[n].x != 0 { 3 } else { 2 }
         } else {
-            let needle = arg.to_lowercase();
-            let mut best: Option<(usize, (u8, u8))> = None;
-            for co in 1..core::constants::MAXCHARS {
-                let ch = &self.characters[co];
-                if ch.used != core::constants::USE_ACTIVE
-                    && ch.used != core::constants::USE_NONACTIVE
-                {
-                    continue;
-                }
-                if (ch.flags & CharacterFlags::Body.bits()) != 0 {
-                    continue;
-                }
-                let is_player = (ch.flags
-                    & (CharacterFlags::Player.bits() | CharacterFlags::Usurp.bits()))
-                    != 0;
-                match kind {
-                    CharTargetKind::Player if !is_player => continue,
-                    CharTargetKind::Npc if is_player => continue,
-                    _ => {}
-                }
-
-                let name = ch.get_name().to_lowercase();
-                let tier = if name == needle {
-                    3
-                } else if needle.len() < 2 {
-                    continue;
-                } else if name.starts_with(&needle) {
-                    2
-                } else if name.contains(&needle) {
-                    1
-                } else {
-                    continue;
-                };
-                let presence = match (
-                    is_player,
-                    ch.used == core::constants::USE_ACTIVE && ch.x != 0,
-                ) {
-                    (true, true) => 3,
-                    (true, false) => 2,
-                    (false, _) => 1,
-                };
-                let score = (tier, presence);
-                if best.is_none_or(|(_, s)| score > s) {
-                    best = Some((co, score));
-                }
-            }
-            best.map(|(co, _)| co)
+            1
         };
-
-        if found.is_none() {
-            let noun = match kind {
-                CharTargetKind::Any => "character",
-                CharTargetKind::Player => "player",
-                CharTargetKind::Npc => "NPC",
-            };
-            self.do_character_log(
-                cn,
-                FontColor::Red,
-                &format!("No such {}: '{}'.\n", noun, arg),
-            );
+        if q > quality {
+            bestmatch = n;
+            quality = q;
         }
-        found
     }
+    bestmatch as i32
+}
+
+/// Resolves a god-command character argument to a character id.
+///
+/// Rust counterpart of the legacy `dbatoi_self` helper so admins never
+/// have to look up slot numbers:
+///
+/// * An all-digit argument is used verbatim as a character id (legacy
+///   behavior, no kind filtering so callers keep their own validation).
+/// * Anything else is a case-insensitive partial name. An exact name beats
+///   a prefix match, which beats a substring match; within the same match
+///   tier, online players beat offline players, which beat NPCs. Ties go to
+///   the lowest slot. Corpses and empty slots are never matched.
+///
+/// On failure a red error line is logged to `cn`.
+///
+/// # Arguments
+///
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
+/// * `cn` - Caller character id (used for `self`, receives error feedback).
+/// * `arg` - Raw command argument.
+/// * `kind` - Which kinds of characters a name may resolve to.
+///
+/// # Returns
+///
+/// * `Some(co)` for the resolved character id, or `None` when the argument
+///   is empty, out of range, or matches nobody.
+pub(crate) fn resolve_char_target(
+    characters: &[core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+    arg: &str,
+    kind: CharTargetKind,
+) -> Option<usize> {
+    let arg = arg.trim();
+    if arg.is_empty() {
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            FontColor::Red,
+            "You must specify a character (name or id).\n",
+        );
+        return None;
+    }
+
+    let found = if arg.bytes().all(|b| b.is_ascii_digit()) {
+        arg.parse::<usize>()
+            .ok()
+            .filter(|&co| core::types::Character::is_sane_character(co))
+    } else if arg.eq_ignore_ascii_case("self") {
+        Some(cn)
+    } else {
+        let needle = arg.to_lowercase();
+        let mut best: Option<(usize, (u8, u8))> = None;
+        for co in 1..core::constants::MAXCHARS {
+            let ch = &characters[co];
+            if ch.used != core::constants::USE_ACTIVE && ch.used != core::constants::USE_NONACTIVE {
+                continue;
+            }
+            if (ch.flags & CharacterFlags::Body.bits()) != 0 {
+                continue;
+            }
+            let is_player =
+                (ch.flags & (CharacterFlags::Player.bits() | CharacterFlags::Usurp.bits())) != 0;
+            match kind {
+                CharTargetKind::Player if !is_player => continue,
+                CharTargetKind::Npc if is_player => continue,
+                _ => {}
+            }
+
+            let name = ch.get_name().to_lowercase();
+            let tier = if name == needle {
+                3
+            } else if needle.len() < 2 {
+                continue;
+            } else if name.starts_with(&needle) {
+                2
+            } else if name.contains(&needle) {
+                1
+            } else {
+                continue;
+            };
+            let presence = match (
+                is_player,
+                ch.used == core::constants::USE_ACTIVE && ch.x != 0,
+            ) {
+                (true, true) => 3,
+                (true, false) => 2,
+                (false, _) => 1,
+            };
+            let score = (tier, presence);
+            if best.is_none_or(|(_, s)| score > s) {
+                best = Some((co, score));
+            }
+        }
+        best.map(|(co, _)| co)
+    };
+
+    if found.is_none() {
+        let noun = match kind {
+            CharTargetKind::Any => "character",
+            CharTargetKind::Player => "player",
+            CharTargetKind::Npc => "NPC",
+        };
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            FontColor::Red,
+            &format!("No such {}: '{}'.\n", noun, arg),
+        );
+    }
+    found
 }
 
 /// Which kinds of characters a god-command name lookup may resolve to.
@@ -1964,7 +2268,7 @@ mod tests {
             put(gs, 500 + AREA_SIZE + 1, 500, 14); // just outside
             put(gs, 500, 500 + AREA_SIZE + 1, 15); // just outside
 
-            let mut found = gs.area_occupants(11, 13, 500, 500);
+            let mut found = super::area_occupants(&gs.map, 11, 13, 500, 500);
             found.sort_unstable();
 
             assert_eq!(found, vec![12]);
@@ -1979,7 +2283,7 @@ mod tests {
             put(gs, SERVER_MAPX - 1, 0, 21);
             put(gs, 1, 1, 22);
 
-            let found = gs.area_occupants(0, 0, 0, 1);
+            let found = super::area_occupants(&gs.map, 0, 0, 0, 1);
 
             assert_eq!(found, vec![22]);
         });
@@ -2007,11 +2311,8 @@ mod tests {
         with_test_gs(|gs| {
             put(gs, 5, 5, 31);
 
-            assert!(gs.area_occupants(0, 0, -AREA_SIZE - 1, 5).is_empty());
-            assert!(
-                gs.area_occupants(0, 0, 5, SERVER_MAPY + AREA_SIZE)
-                    .is_empty()
-            );
+            assert!(super::area_occupants(&gs.map, 0, 0, -AREA_SIZE - 1, 5).is_empty());
+            assert!(super::area_occupants(&gs.map, 0, 0, 5, SERVER_MAPY + AREA_SIZE).is_empty());
         });
     }
 
@@ -2036,15 +2337,42 @@ mod tests {
             put_char(gs, 5, "Gandalf", true);
             put_char(gs, 6, "Old Gandalf", false);
 
-            assert_eq!(gs.resolve_char_target(1, "6", Any), Some(6));
-            assert_eq!(gs.resolve_char_target(1, "SELF", Any), Some(1));
-            assert_eq!(gs.resolve_char_target(1, "gand", Any), Some(5));
-            assert_eq!(gs.resolve_char_target(1, "old g", Any), Some(6));
-            assert_eq!(gs.resolve_char_target(1, "dalf", Any), Some(5));
-            assert_eq!(gs.resolve_char_target(1, "", Any), None);
-            assert_eq!(gs.resolve_char_target(1, "g", Any), None);
-            assert_eq!(gs.resolve_char_target(1, "nobody", Any), None);
-            assert_eq!(gs.resolve_char_target(1, "0", Any), None);
+            assert_eq!(
+                super::resolve_char_target(&gs.characters, &mut gs.outbox, 1, "6", Any),
+                Some(6)
+            );
+            assert_eq!(
+                super::resolve_char_target(&gs.characters, &mut gs.outbox, 1, "SELF", Any),
+                Some(1)
+            );
+            assert_eq!(
+                super::resolve_char_target(&gs.characters, &mut gs.outbox, 1, "gand", Any),
+                Some(5)
+            );
+            assert_eq!(
+                super::resolve_char_target(&gs.characters, &mut gs.outbox, 1, "old g", Any),
+                Some(6)
+            );
+            assert_eq!(
+                super::resolve_char_target(&gs.characters, &mut gs.outbox, 1, "dalf", Any),
+                Some(5)
+            );
+            assert_eq!(
+                super::resolve_char_target(&gs.characters, &mut gs.outbox, 1, "", Any),
+                None
+            );
+            assert_eq!(
+                super::resolve_char_target(&gs.characters, &mut gs.outbox, 1, "g", Any),
+                None
+            );
+            assert_eq!(
+                super::resolve_char_target(&gs.characters, &mut gs.outbox, 1, "nobody", Any),
+                None
+            );
+            assert_eq!(
+                super::resolve_char_target(&gs.characters, &mut gs.outbox, 1, "0", Any),
+                None
+            );
         });
     }
 
@@ -2058,13 +2386,34 @@ mod tests {
             put_char(gs, 8, "Golbez", true);
             gs.characters[8].flags |= core::constants::CharacterFlags::Body.bits();
 
-            assert_eq!(gs.resolve_char_target(1, "gol", Any), Some(7));
-            assert_eq!(gs.resolve_char_target(1, "goli", Any), Some(6));
-            assert_eq!(gs.resolve_char_target(1, "gole", Npc), Some(5));
-            assert_eq!(gs.resolve_char_target(1, "go", Any), Some(6));
-            assert_eq!(gs.resolve_char_target(1, "go", Npc), Some(5));
-            assert_eq!(gs.resolve_char_target(1, "golem", Player), None);
-            assert_eq!(gs.resolve_char_target(1, "golb", Any), None);
+            assert_eq!(
+                super::resolve_char_target(&gs.characters, &mut gs.outbox, 1, "gol", Any),
+                Some(7)
+            );
+            assert_eq!(
+                super::resolve_char_target(&gs.characters, &mut gs.outbox, 1, "goli", Any),
+                Some(6)
+            );
+            assert_eq!(
+                super::resolve_char_target(&gs.characters, &mut gs.outbox, 1, "gole", Npc),
+                Some(5)
+            );
+            assert_eq!(
+                super::resolve_char_target(&gs.characters, &mut gs.outbox, 1, "go", Any),
+                Some(6)
+            );
+            assert_eq!(
+                super::resolve_char_target(&gs.characters, &mut gs.outbox, 1, "go", Npc),
+                Some(5)
+            );
+            assert_eq!(
+                super::resolve_char_target(&gs.characters, &mut gs.outbox, 1, "golem", Player),
+                None
+            );
+            assert_eq!(
+                super::resolve_char_target(&gs.characters, &mut gs.outbox, 1, "golb", Any),
+                None
+            );
         });
     }
 }

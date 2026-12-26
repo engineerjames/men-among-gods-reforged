@@ -1,5 +1,6 @@
 //! Private, paced NPC conversations. Only quest facts survive leaving the speaker.
 
+use crate::state::logging::{char_play_sound, do_character_log};
 use crate::{game_state::GameState, helpers, quest_completion};
 use core::constants::{
     CharacterFlags, MAXTCHARS, MF_INDOORS, POTION_TEMPLATE_IDS, SERVER_MAPX, TICKS, USE_ACTIVE,
@@ -123,22 +124,27 @@ impl Line {
 /// Checks continuously observable gates; look and kill events are delivered separately.
 ///
 /// # Arguments
-/// * `gs` - World containing the player and items.
+/// * `items` - Item table.
+/// * `characters` - Character table.
 /// * `player` - Character index.
 /// * `gate` - Condition before the next line.
 ///
 /// # Returns
 /// * Whether the next line may play without an event.
-pub(crate) fn gate_satisfied(gs: &GameState, player: usize, gate: Gate) -> bool {
-    let ch = &gs.characters[player];
+pub(crate) fn gate_satisfied(
+    items: &[core::types::Item],
+    characters: &[core::types::Character],
+    player: usize,
+    gate: Gate,
+) -> bool {
+    let ch = &characters[player];
     match gate {
         Gate::Pause => true,
         Gate::Look | Gate::Slain => false,
         Gate::Equipped => ch.worn[WN_BODY] != 0 && ch.worn[WN_RHAND] != 0,
         Gate::Potion => ch.item.iter().chain([&ch.citem]).any(|&id| {
             id != 0
-                && gs
-                    .items
+                && items
                     .get(id as usize)
                     .is_some_and(|item| POTION_TEMPLATE_IDS.contains(&usize::from(item.temp)))
         }),
@@ -169,22 +175,27 @@ fn split_tell(text: &str) -> (&str, &str) {
 /// Sends private NPC speech directly to the intended character, not via a name lookup.
 ///
 /// # Arguments
-/// * `gs` - Active world.
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
 /// * `npc` - Speaker index.
 /// * `player` - Listener index.
 /// * `message` - Rendered dialogue.
-pub(crate) fn tell(gs: &mut GameState, npc: usize, player: usize, message: &str) {
+pub(crate) fn tell(
+    characters: &[core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    npc: usize,
+    player: usize,
+    message: &str,
+) {
     let mut rest = message.trim();
     while !rest.is_empty() {
         let (part, tail) = split_tell(rest);
-        gs.do_character_log(
+        do_character_log(
+            characters,
+            outbox,
             player,
             core::types::FontColor::Yellow,
-            &format!(
-                "{} tells you: \"{}\"\n",
-                gs.characters[npc].get_name(),
-                part
-            ),
+            &format!("{} tells you: \"{}\"\n", characters[npc].get_name(), part),
         );
         rest = tail.trim_start();
     }
@@ -193,22 +204,30 @@ pub(crate) fn tell(gs: &mut GameState, npc: usize, player: usize, message: &str)
 /// Tell an authored line and play its sound to the listener alone, as heard from the speaker.
 ///
 /// # Arguments
-/// * `gs` - Active world.
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
 /// * `npc` - Speaker index.
 /// * `player` - Listener index.
 /// * `line` - Line being delivered; supplies the optional sound.
 /// * `message` - The line's rendered text.
-pub(crate) fn tell_line(gs: &mut GameState, npc: usize, player: usize, line: &Line, message: &str) {
-    tell(gs, npc, player, message);
+pub(crate) fn tell_line(
+    characters: &[core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    npc: usize,
+    player: usize,
+    line: &Line,
+    message: &str,
+) {
+    tell(characters, outbox, npc, player, message);
     if let Some(sound) = line.sound {
-        let (speaker, listener) = (&gs.characters[npc], &gs.characters[player]);
+        let (speaker, listener) = (&characters[npc], &characters[player]);
         let (volume, pan) = GameState::sound_mix(
             i32::from(speaker.x),
             i32::from(speaker.y),
             i32::from(listener.x),
             i32::from(listener.y),
         );
-        GameState::char_play_sound(gs, player, i32::from(sound), volume, pan);
+        char_play_sound(outbox, player, i32::from(sound), volume, pan);
     }
 }
 
@@ -546,7 +565,9 @@ pub(crate) struct Reward {
 pub(crate) fn grant(gs: &mut GameState, player: usize, reward: Reward) {
     if reward.skill != 0 {
         gs.characters[player].skill[reward.skill][0] = 1;
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             player,
             core::types::FontColor::Green,
             &format!("You learned {}!\n", skills::get_skill_name(reward.skill)),
@@ -633,19 +654,23 @@ impl Conversation {
     /// end on the next tick and the NPC would greet again on every sight.
     ///
     /// # Arguments
-    /// * `gs` - World with the map's indoor flags.
+    /// * `map` - World map tiles.
     /// * `speaker` - NPC delivering the conversation.
     /// * `listener` - Player receiving it.
     ///
     /// # Returns
     /// * Whether to keep the conversation.
-    fn in_range(&self, gs: &GameState, speaker: &Character, listener: &Character) -> bool {
+    fn in_range(
+        &self,
+        map: &[core::types::Map],
+        speaker: &Character,
+        listener: &Character,
+    ) -> bool {
         if !self.ambient {
             return within_hearing(speaker, listener);
         }
         let indoors = |ch: &Character| {
-            gs.map
-                .get(ch.x as usize + ch.y as usize * SERVER_MAPX as usize)
+            map.get(ch.x as usize + ch.y as usize * SERVER_MAPX as usize)
                 .is_some_and(|tile| tile.flags & u64::from(MF_INDOORS) != 0)
         };
         (speaker.x - listener.x).abs() <= SIGHT_RADIUS
@@ -666,7 +691,8 @@ impl Conversation {
         let gate = line.wait_for.unwrap_or(Gate::Pause);
         let now = gs.globals.ticker;
         let due = now.wrapping_sub(self.due) >= 0;
-        let ready = gate_satisfied(gs, player, gate) || (looked && gate == Gate::Look);
+        let ready = gate_satisfied(&gs.items, &gs.characters, player, gate)
+            || (looked && gate == Gate::Look);
         let text = if ready {
             if gate == Gate::Pause && !due {
                 return;
@@ -694,9 +720,9 @@ impl Conversation {
             .replace("{npc}", gs.characters[npc].get_name())
             .replace("{player}", gs.characters[player].get_name());
         if ready {
-            tell_line(gs, npc, player, line, &rendered);
+            tell_line(&gs.characters, &mut gs.outbox, npc, player, line, &rendered);
         } else {
-            tell(gs, npc, player, &rendered);
+            tell(&gs.characters, &mut gs.outbox, npc, player, &rendered);
         }
         if self.next == self.lines.len()
             && let Some(reward) = self.reward.take()
@@ -718,8 +744,17 @@ pub(crate) enum Event {
     WrongItem,
 }
 
-fn holding(gs: &GameState, player: usize, wanted: i32) -> bool {
-    let ch = &gs.characters[player];
+/// # Arguments
+///
+/// * `items` - Item table.
+/// * `characters` - Character table.
+fn holding(
+    items: &[core::types::Item],
+    characters: &[core::types::Character],
+    player: usize,
+    wanted: i32,
+) -> bool {
+    let ch = &characters[player];
     wanted > 0
         && ch
             .item
@@ -728,8 +763,7 @@ fn holding(gs: &GameState, player: usize, wanted: i32) -> bool {
             .chain([&ch.citem])
             .any(|&id| {
                 id != 0
-                    && gs
-                        .items
+                    && items
                         .get(id as usize)
                         .is_some_and(|item| i32::from(item.temp) == wanted)
             })
@@ -749,7 +783,7 @@ fn greeting(
     }
     if quest
         .turn_in
-        .is_some_and(|turn| holding(gs, player, i32::from(turn.item)))
+        .is_some_and(|turn| holding(&gs.items, &gs.characters, player, i32::from(turn.item)))
     {
         return &script.ready_to_complete;
     }
@@ -814,7 +848,12 @@ pub(crate) fn interact(gs: &mut GameState, npc: usize, player: usize, event: Eve
             {
                 &script.completed
             } else if !script.ready_to_complete.is_empty()
-                && holding(gs, player, gs.characters[npc].data[49])
+                && holding(
+                    &gs.items,
+                    &gs.characters,
+                    player,
+                    gs.characters[npc].data[49],
+                )
             {
                 &script.ready_to_complete
             } else if gs.conversations.contains_key(&key) && !script.reminder.is_empty() {
@@ -873,7 +912,8 @@ pub(crate) fn look(gs: &mut GameState, npc: usize, player: usize) {
     let key = (player, npc);
     if let Some(mut conversation) = gs.conversations.remove(&key) {
         if conversation.speaker == gs.characters[npc].temp
-            && (conversation.ambient || helpers::get_distance(gs, npc, player) < TALK_RANGE)
+            && (conversation.ambient
+                || helpers::get_distance(&gs.characters, npc, player) < TALK_RANGE)
         {
             conversation.advance(gs, npc, player, true);
             gs.conversations.insert(key, conversation);
@@ -900,7 +940,7 @@ pub(crate) fn tick(gs: &mut GameState) {
             || listener.used != USE_ACTIVE
             || !listener.is_player()
             || (speaker.flags | listener.flags) & CharacterFlags::Body.bits() != 0
-            || !conversation.in_range(gs, speaker, listener)
+            || !conversation.in_range(&gs.map, speaker, listener)
         {
             if let Some(reward) = conversation.reward.take() {
                 grant(gs, player, reward);

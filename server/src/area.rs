@@ -1,25 +1,21 @@
-use crate::game_state::GameState;
 use core::area::AREAS;
 
 /// Returns whether a character is currently inside a pentagram quest area.
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state containing character coordinates.
+/// * `characters` - Character table.
 /// * `cn` - Character index to test.
 ///
 /// # Returns
 ///
 /// * `true` when the character is in one of the pentagram quest areas.
-pub fn is_in_pentagram_quest(gs: &mut GameState, cn: usize) -> bool {
+pub fn is_in_pentagram_quest(characters: &[core::types::Character], cn: usize) -> bool {
     if !(1..core::constants::MAXCHARS).contains(&cn) {
         return false;
     }
 
-    let coords = (
-        i32::from(gs.characters[cn].x),
-        i32::from(gs.characters[cn].y),
-    );
+    let coords = (i32::from(characters[cn].x), i32::from(characters[cn].y));
     let x = coords.0;
     let y = coords.1;
 

@@ -1,3 +1,6 @@
+use crate::state::commerce::do_depot_cost;
+use crate::state::communication::resolve_char_target;
+use crate::state::logging::do_character_log;
 use core::{
     constants::CharacterFlags, server_commands::ServerCommandType,
     string_operations::c_string_to_str, types::FontColor,
@@ -48,7 +51,9 @@ impl GameState {
             let in_bank = self.map[map_idx].flags & u64::from(core::constants::MF_BANK) != 0;
 
             if !in_bank {
-                self.do_character_log(
+                do_character_log(
+                    &self.characters,
+                    &mut self.outbox,
                     cn,
                     FontColor::Red,
                     "You cannot access your depot outside a bank.\n",
@@ -153,7 +158,7 @@ impl GameState {
         // Show cost for depositing carried item (if valid)
         let citem = self.characters[cn].citem;
         let deposit_cost = if citem > 0 && citem < core::constants::MAXITEM as u32 {
-            let item_cost = self.do_depot_cost(citem as usize);
+            let item_cost = do_depot_cost(&mut self.items, citem as usize);
             (core::constants::TICKS * item_cost) as u32
         } else {
             0
@@ -199,7 +204,7 @@ impl GameState {
                 let item_idx = self.characters[co].depot[m];
                 let (sprite, cost) = if item_idx != 0 {
                     let spr = self.items[item_idx as usize].sprite[0];
-                    let item_cost = self.do_depot_cost(item_idx as usize);
+                    let item_cost = do_depot_cost(&mut self.items, item_idx as usize);
                     let total_cost = (core::constants::TICKS * item_cost) as u32;
                     (spr, total_cost)
                 } else {
@@ -218,165 +223,6 @@ impl GameState {
         }
     }
 
-    /// Port of `do_look_player_depot(int cn, char* cv)` from `svr_do.cpp`
-    ///
-    /// Debug/admin command to view another player's depot contents.
-    /// Lists all items in the target character's depot with item IDs and names.
-    ///
-    /// # Arguments
-    /// * `cn` - Character issuing the command (admin/god)
-    /// * `co` - Character index to look up
-    pub(crate) fn do_look_player_depot(&mut self, cn: usize, co: usize) {
-        // Validate character ID
-        if co == 0 || co >= core::constants::MAXCHARS {
-            self.do_character_log(cn, FontColor::Red, &format!("Bad character: {}!\n", co));
-            return;
-        }
-
-        let co_name = self.characters[co].get_name().to_owned();
-        let mut depot_items = Vec::new();
-
-        for m in 0..62 {
-            let item_idx = self.characters[co].depot[m];
-            if item_idx != 0 {
-                let item_name = self.items[item_idx as usize].get_name().to_owned();
-                depot_items.push((item_idx, item_name));
-            }
-        }
-
-        self.do_character_log(
-            cn,
-            FontColor::Yellow,
-            &format!("Depot contents for : {}\n", co_name),
-        );
-        self.do_character_log(
-            cn,
-            FontColor::Yellow,
-            "-----------------------------------\n",
-        );
-
-        for (item_idx, item_name) in &depot_items {
-            self.do_character_log(
-                cn,
-                FontColor::Yellow,
-                &format!("{:6}: {}\n", item_idx, item_name),
-            );
-        }
-
-        self.do_character_log(cn, FontColor::Yellow, " \n");
-        self.do_character_log(
-            cn,
-            FontColor::Yellow,
-            &format!("Total : {} items.\n", depot_items.len()),
-        );
-    }
-
-    /// Port of `do_look_player_inventory(int cn, char* cv)` from `svr_do.cpp`
-    ///
-    /// Debug/admin command to view another player's inventory contents.
-    /// Lists all items in the target character's inventory (40 slots) with item IDs and names.
-    ///
-    /// # Arguments
-    /// * `cn` - Character issuing the command (admin/god)
-    /// * `co` - Character index to look up
-    pub fn do_look_player_inventory(&mut self, cn: usize, co: usize) {
-        // Validate character ID
-        if co == 0 || co >= core::constants::MAXCHARS {
-            self.do_character_log(cn, FontColor::Red, &format!("Bad character: {}!\n", co));
-            return;
-        }
-
-        let co_name = self.characters[co].get_name().to_owned();
-        let mut inventory_items = Vec::new();
-
-        for n in 0..40 {
-            let item_idx = self.characters[co].item[n];
-            if item_idx != 0 {
-                let item_name = self.items[item_idx as usize].get_name().to_owned();
-                inventory_items.push((item_idx, item_name));
-            }
-        }
-
-        self.do_character_log(
-            cn,
-            FontColor::Yellow,
-            &format!("Inventory contents for : {}\n", co_name),
-        );
-        self.do_character_log(
-            cn,
-            FontColor::Yellow,
-            "-----------------------------------\n",
-        );
-
-        for (item_idx, item_name) in &inventory_items {
-            self.do_character_log(
-                cn,
-                FontColor::Yellow,
-                &format!("{:6}: {}\n", item_idx, item_name),
-            );
-        }
-
-        self.do_character_log(cn, FontColor::Yellow, " \n");
-        self.do_character_log(
-            cn,
-            FontColor::Yellow,
-            &format!("Total : {} items.\n", inventory_items.len()),
-        );
-    }
-
-    /// Port of `do_look_player_equipment(int cn, char* cv)` from `svr_do.cpp`
-    ///
-    /// Debug/admin command to view another player's equipment.
-    /// Lists all items in the target character's worn equipment (20 slots) with item IDs and names.
-    ///
-    /// # Arguments
-    /// * `cn` - Character issuing the command (admin/god)
-    /// * `co` - Character index to look up
-    pub(crate) fn do_look_player_equipment(&mut self, cn: usize, co: usize) {
-        // Validate character ID
-        if co == 0 || co >= core::constants::MAXCHARS {
-            self.do_character_log(cn, FontColor::Red, &format!("Bad character: {}!\n", co));
-            return;
-        }
-
-        let co_name = self.characters[co].get_name().to_owned();
-        let mut equipment_items = Vec::new();
-
-        for n in 0..20 {
-            let item_idx = self.characters[co].worn[n];
-            if item_idx != 0 {
-                let item_name = self.items[item_idx as usize].get_name().to_owned();
-                equipment_items.push((item_idx, item_name));
-            }
-        }
-
-        self.do_character_log(
-            cn,
-            FontColor::Yellow,
-            &format!("Equipment for : {}\n", co_name),
-        );
-        self.do_character_log(
-            cn,
-            FontColor::Yellow,
-            "-----------------------------------\n",
-        );
-
-        for (item_idx, item_name) in &equipment_items {
-            self.do_character_log(
-                cn,
-                FontColor::Yellow,
-                &format!("{:6}: {}\n", item_idx, item_name),
-            );
-        }
-
-        self.do_character_log(cn, FontColor::Yellow, " \n");
-        self.do_character_log(
-            cn,
-            FontColor::Yellow,
-            &format!("Total : {} items.\n", equipment_items.len()),
-        );
-    }
-
     /// Port of `do_steal_player(int cn, char* cv, char* ci)` from `svr_do.cpp`
     ///
     /// Debug/admin command to steal an item from a player.
@@ -392,7 +238,13 @@ impl GameState {
     /// * `true` - Item was successfully stolen
     /// * `false` - Item not found or transfer failed
     pub fn do_steal_player(&mut self, cn: usize, cv: &str, ci: &str) -> bool {
-        let Some(co) = self.resolve_char_target(cn, cv, CharTargetKind::Player) else {
+        let Some(co) = resolve_char_target(
+            &self.characters,
+            &mut self.outbox,
+            cn,
+            cv,
+            CharTargetKind::Player,
+        ) else {
             return false;
         };
 
@@ -404,7 +256,13 @@ impl GameState {
 
         // Validate character ID
         if co == 0 || co >= core::constants::MAXCHARS {
-            self.do_character_log(cn, FontColor::Red, &format!("Bad character: {}!\n", cv));
+            do_character_log(
+                &self.characters,
+                &mut self.outbox,
+                cn,
+                FontColor::Red,
+                &format!("Bad character: {}!\n", cv),
+            );
             return false;
         }
 
@@ -458,7 +316,9 @@ impl GameState {
                     c_string_to_str(&self.items[item_id as usize].reference).to_owned();
                 let co_name = self.characters[co].get_name().to_owned();
 
-                self.do_character_log(
+                do_character_log(
+                    &self.characters,
+                    &mut self.outbox,
                     cn,
                     FontColor::Yellow,
                     &format!("You stole {} from {}.\n", item_reference, co_name),
@@ -469,7 +329,9 @@ impl GameState {
                 let item_reference =
                     c_string_to_str(&self.items[item_id as usize].reference).to_owned();
 
-                self.do_character_log(
+                do_character_log(
+                    &self.characters,
+                    &mut self.outbox,
                     cn,
                     FontColor::Red,
                     &format!(
@@ -481,8 +343,241 @@ impl GameState {
             }
         } else {
             // Item not found
-            self.do_character_log(cn, FontColor::Red, "Item not found.\n");
+            do_character_log(
+                &self.characters,
+                &mut self.outbox,
+                cn,
+                FontColor::Red,
+                "Item not found.\n",
+            );
             false
         }
     }
+}
+/// Port of `do_look_player_depot(int cn, char* cv)` from `svr_do.cpp`
+///
+/// Debug/admin command to view another player's depot contents.
+/// Lists all items in the target character's depot with item IDs and names.
+///
+/// # Arguments
+/// * `items` - Item table.
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
+/// * `cn` - Character issuing the command (admin/god)
+/// * `co` - Character index to look up
+pub(crate) fn do_look_player_depot(
+    items: &[core::types::Item],
+    characters: &[core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+    co: usize,
+) {
+    // Validate character ID
+    if co == 0 || co >= core::constants::MAXCHARS {
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            FontColor::Red,
+            &format!("Bad character: {}!\n", co),
+        );
+        return;
+    }
+
+    let co_name = characters[co].get_name().to_owned();
+    let mut depot_items = Vec::new();
+
+    for m in 0..62 {
+        let item_idx = characters[co].depot[m];
+        if item_idx != 0 {
+            let item_name = items[item_idx as usize].get_name().to_owned();
+            depot_items.push((item_idx, item_name));
+        }
+    }
+
+    do_character_log(
+        characters,
+        outbox,
+        cn,
+        FontColor::Yellow,
+        &format!("Depot contents for : {}\n", co_name),
+    );
+    do_character_log(
+        characters,
+        outbox,
+        cn,
+        FontColor::Yellow,
+        "-----------------------------------\n",
+    );
+
+    for (item_idx, item_name) in &depot_items {
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            FontColor::Yellow,
+            &format!("{:6}: {}\n", item_idx, item_name),
+        );
+    }
+
+    do_character_log(characters, outbox, cn, FontColor::Yellow, " \n");
+    do_character_log(
+        characters,
+        outbox,
+        cn,
+        FontColor::Yellow,
+        &format!("Total : {} items.\n", depot_items.len()),
+    );
+}
+
+/// Port of `do_look_player_inventory(int cn, char* cv)` from `svr_do.cpp`
+///
+/// Debug/admin command to view another player's inventory contents.
+/// Lists all items in the target character's inventory (40 slots) with item IDs and names.
+///
+/// # Arguments
+/// * `items` - Item table.
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
+/// * `cn` - Character issuing the command (admin/god)
+/// * `co` - Character index to look up
+pub fn do_look_player_inventory(
+    items: &[core::types::Item],
+    characters: &[core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+    co: usize,
+) {
+    // Validate character ID
+    if co == 0 || co >= core::constants::MAXCHARS {
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            FontColor::Red,
+            &format!("Bad character: {}!\n", co),
+        );
+        return;
+    }
+
+    let co_name = characters[co].get_name().to_owned();
+    let mut inventory_items = Vec::new();
+
+    for n in 0..40 {
+        let item_idx = characters[co].item[n];
+        if item_idx != 0 {
+            let item_name = items[item_idx as usize].get_name().to_owned();
+            inventory_items.push((item_idx, item_name));
+        }
+    }
+
+    do_character_log(
+        characters,
+        outbox,
+        cn,
+        FontColor::Yellow,
+        &format!("Inventory contents for : {}\n", co_name),
+    );
+    do_character_log(
+        characters,
+        outbox,
+        cn,
+        FontColor::Yellow,
+        "-----------------------------------\n",
+    );
+
+    for (item_idx, item_name) in &inventory_items {
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            FontColor::Yellow,
+            &format!("{:6}: {}\n", item_idx, item_name),
+        );
+    }
+
+    do_character_log(characters, outbox, cn, FontColor::Yellow, " \n");
+    do_character_log(
+        characters,
+        outbox,
+        cn,
+        FontColor::Yellow,
+        &format!("Total : {} items.\n", inventory_items.len()),
+    );
+}
+
+/// Port of `do_look_player_equipment(int cn, char* cv)` from `svr_do.cpp`
+///
+/// Debug/admin command to view another player's equipment.
+/// Lists all items in the target character's worn equipment (20 slots) with item IDs and names.
+///
+/// # Arguments
+/// * `items` - Item table.
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
+/// * `cn` - Character issuing the command (admin/god)
+/// * `co` - Character index to look up
+pub(crate) fn do_look_player_equipment(
+    items: &[core::types::Item],
+    characters: &[core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+    co: usize,
+) {
+    // Validate character ID
+    if co == 0 || co >= core::constants::MAXCHARS {
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            FontColor::Red,
+            &format!("Bad character: {}!\n", co),
+        );
+        return;
+    }
+
+    let co_name = characters[co].get_name().to_owned();
+    let mut equipment_items = Vec::new();
+
+    for n in 0..20 {
+        let item_idx = characters[co].worn[n];
+        if item_idx != 0 {
+            let item_name = items[item_idx as usize].get_name().to_owned();
+            equipment_items.push((item_idx, item_name));
+        }
+    }
+
+    do_character_log(
+        characters,
+        outbox,
+        cn,
+        FontColor::Yellow,
+        &format!("Equipment for : {}\n", co_name),
+    );
+    do_character_log(
+        characters,
+        outbox,
+        cn,
+        FontColor::Yellow,
+        "-----------------------------------\n",
+    );
+
+    for (item_idx, item_name) in &equipment_items {
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            FontColor::Yellow,
+            &format!("{:6}: {}\n", item_idx, item_name),
+        );
+    }
+
+    do_character_log(characters, outbox, cn, FontColor::Yellow, " \n");
+    do_character_log(
+        characters,
+        outbox,
+        cn,
+        FontColor::Yellow,
+        &format!("Total : {} items.\n", equipment_items.len()),
+    );
 }

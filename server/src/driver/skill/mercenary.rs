@@ -9,6 +9,8 @@ use crate::effect::EffectManager;
 use crate::game_state::GameState;
 use crate::god::God;
 use crate::helpers;
+use crate::state::combat::{may_aoe_attack, remember_pvp};
+use crate::state::logging::{do_area_sound, do_character_log};
 use core::constants::{CharacterFlags, ItemFlags, NT_DIDHIT, NT_GOTHIT, TICKS, USE_EMPTY};
 use core::skills::{
     SK_BLADE_DANCE, SK_CONTAGION, SK_DELIVER_DEATH, SK_DISARM, SK_GUNPOWDER_FLASH,
@@ -22,7 +24,11 @@ use core::types::FontColor;
 ///
 /// # Arguments
 ///
-/// * `gs` - Game state.
+/// * `map` - World map tiles.
+/// * `items` - Item table.
+/// * `item_templates` - Item template table.
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
 /// * `caster` - Caster character index (recorded in `item.data[0]` for lifesteal).
 /// * `co` - Target character index.
 /// * `power` - Caster skill power; drives damage and resistance roll.
@@ -34,7 +40,11 @@ use core::types::FontColor;
 ///
 /// * `true` if the DoT was successfully attached.
 pub(crate) fn apply_parasitic_dot(
-    gs: &mut GameState,
+    map: &[core::types::Map],
+    items: &mut [core::types::Item],
+    item_templates: &[core::types::Item],
+    characters: &mut [core::types::Character],
+    globals: &core::types::Global,
     caster: usize,
     co: usize,
     power: i32,
@@ -42,24 +52,24 @@ pub(crate) fn apply_parasitic_dot(
     duration_ticks: i32,
     name: &[u8],
 ) -> bool {
-    if (gs.characters[co].flags & CharacterFlags::Immortal.bits()) != 0 {
+    if (characters[co].flags & CharacterFlags::Immortal.bits()) != 0 {
         return false;
     }
-    let in_opt = God::create_item(gs, 1);
+    let in_opt = God::create_item(items, item_templates, characters, 1);
     if in_opt.is_none() {
         log::error!("god_create_item failed in apply_parasitic_dot");
         return false;
     }
     let in_idx = in_opt.unwrap();
 
-    let mut power = spell_immunity(gs, power, i32::from(gs.characters[co].skill[SK_IMMUN][5]));
-    power = spell_race_mod(gs, power, gs.characters[caster].kindred);
+    let mut power = spell_immunity(power, i32::from(characters[co].skill[SK_IMMUN][5]));
+    power = spell_race_mod(globals, power, characters[caster].kindred);
     if power < 1 {
-        gs.items[in_idx].used = USE_EMPTY;
+        items[in_idx].used = USE_EMPTY;
         return false;
     }
 
-    let item = &mut gs.items[in_idx];
+    let item = &mut items[in_idx];
     let mut name_bytes = [0u8; 40];
     let nlen = name.len().min(40);
     name_bytes[..nlen].copy_from_slice(&name[..nlen]);
@@ -75,7 +85,7 @@ pub(crate) fn apply_parasitic_dot(
     // spread, preventing repeat spreads within the same combat round.
     item.data[1] = 0;
 
-    add_spell(gs, co, in_idx) != 0
+    add_spell(map, items, characters, co, in_idx) != 0
 }
 
 /// Active spell: infest the target with parasites that drain HP over time and
@@ -87,17 +97,29 @@ pub(crate) fn apply_parasitic_dot(
 /// * `gs` - Game state.
 /// * `cn` - Caster character index.
 pub fn skill_parasite(gs: &mut GameState, cn: usize) {
-    let co = resolve_offensive_target(gs, cn);
+    let co = resolve_offensive_target(
+        &gs.map,
+        &gs.items,
+        &gs.characters,
+        &gs.globals,
+        &mut gs.see_map,
+        &mut gs.vis,
+        cn,
+    );
     if !hostile_cast_preflight(gs, cn, co, "You cannot infect yourself.\n") {
         return;
     }
-    if spellcost(gs, cn, 10) != 0 {
+    if spellcost(&mut gs.characters, &mut gs.outbox, cn, 10) != 0 {
         return;
     }
 
     let power = i32::from(gs.characters[cn].skill[SK_PARASITE][5]);
     if !apply_parasitic_dot(
-        gs,
+        &gs.map,
+        &mut gs.items,
+        &gs.item_templates,
+        &mut gs.characters,
+        &gs.globals,
         cn,
         co,
         power,
@@ -105,7 +127,9 @@ pub fn skill_parasite(gs: &mut GameState, cn: usize) {
         TICKS * 24,
         b"Parasite",
     ) {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             FontColor::Green,
             "Magical interference neutralised your parasite.\n",
@@ -114,17 +138,25 @@ pub fn skill_parasite(gs: &mut GameState, cn: usize) {
     }
 
     let name = gs.characters[co].get_name().to_owned();
-    gs.do_character_log(
+    do_character_log(
+        &gs.characters,
+        &mut gs.outbox,
         cn,
         FontColor::Green,
         &format!("{} was infested with parasites.\n", name),
     );
-    gs.do_character_log(co, FontColor::Green, "Parasites burrow into your flesh!\n");
+    do_character_log(
+        &gs.characters,
+        &mut gs.outbox,
+        co,
+        FontColor::Green,
+        "Parasites burrow into your flesh!\n",
+    );
     gs.do_notify_character(co as u32, i32::from(NT_GOTHIT), cn as i32, 0, 0, 0);
     gs.do_notify_character(cn as u32, i32::from(NT_DIDHIT), co as i32, 0, 0, 0);
     chlog!(cn, "Cast Parasite on {}", name);
     EffectManager::fx_add_effect(
-        gs,
+        &mut gs.effects,
         5,
         0,
         i32::from(gs.characters[co].x),
@@ -136,15 +168,30 @@ pub fn skill_parasite(gs: &mut GameState, cn: usize) {
     // never grows past the legacy cross, so the AoE base is pinned to zero.
     let caster_x = i32::from(gs.characters[cn].x);
     let caster_y = i32::from(gs.characters[cn].y);
-    for maybe_co in helpers::skill_aoe_targets(gs, Some(cn), caster_x, caster_y, 0) {
+    for maybe_co in helpers::skill_aoe_targets(
+        &gs.map,
+        &gs.items,
+        &gs.characters,
+        &gs.globals,
+        &mut gs.see_map,
+        &mut gs.vis,
+        Some(cn),
+        caster_x,
+        caster_y,
+        0,
+    ) {
         if maybe_co == cn || maybe_co == co {
             continue;
         }
-        if !gs.may_aoe_attack(cn, maybe_co) {
+        if !may_aoe_attack(&gs.map, &gs.characters, &mut gs.outbox, cn, maybe_co) {
             continue;
         }
         if !apply_parasitic_dot(
-            gs,
+            &gs.map,
+            &mut gs.items,
+            &gs.item_templates,
+            &mut gs.characters,
+            &gs.globals,
             cn,
             maybe_co,
             power,
@@ -155,14 +202,18 @@ pub fn skill_parasite(gs: &mut GameState, cn: usize) {
             continue;
         }
 
-        gs.remember_pvp(cn, maybe_co);
+        remember_pvp(&gs.map, &mut gs.characters, &gs.globals, cn, maybe_co);
         let other_name = gs.characters[maybe_co].get_name().to_owned();
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             FontColor::Green,
             &format!("{} was infested with parasites.\n", other_name),
         );
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             maybe_co,
             FontColor::Green,
             "Parasites burrow into your flesh!\n",
@@ -170,7 +221,7 @@ pub fn skill_parasite(gs: &mut GameState, cn: usize) {
         gs.do_notify_character(maybe_co as u32, i32::from(NT_GOTHIT), cn as i32, 0, 0, 0);
         gs.do_notify_character(cn as u32, i32::from(NT_DIDHIT), maybe_co as i32, 0, 0, 0);
         EffectManager::fx_add_effect(
-            gs,
+            &mut gs.effects,
             5,
             0,
             i32::from(gs.characters[maybe_co].x),
@@ -266,7 +317,11 @@ pub(crate) fn gunpowder_flash_aoe_base(base: i32) -> i32 {
 ///
 /// # Arguments
 ///
-/// * `gs` - Game state.
+/// * `map` - World map tiles.
+/// * `items` - Item table.
+/// * `item_templates` - Item template table.
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
 /// * `cn` - Caster character index.
 /// * `co` - Target character index.
 /// * `power` - Caster's raw Gunpowder Flash skill value.
@@ -274,24 +329,33 @@ pub(crate) fn gunpowder_flash_aoe_base(base: i32) -> i32 {
 /// # Returns
 ///
 /// * `true` if the target is now slowed.
-fn apply_gunpowder_flash(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool {
-    let power = spell_immunity(gs, power, i32::from(gs.characters[co].skill[SK_IMMUN][5]));
-    let power = spell_race_mod(gs, power, gs.characters[cn].kindred);
+fn apply_gunpowder_flash(
+    map: &[core::types::Map],
+    items: &mut [core::types::Item],
+    item_templates: &[core::types::Item],
+    characters: &mut [core::types::Character],
+    globals: &core::types::Global,
+    cn: usize,
+    co: usize,
+    power: i32,
+) -> bool {
+    let power = spell_immunity(power, i32::from(characters[co].skill[SK_IMMUN][5]));
+    let power = spell_race_mod(globals, power, characters[cn].kindred);
     if power < 1 {
         return false;
     }
-    if (gs.characters[co].flags & CharacterFlags::Immortal.bits()) != 0 {
+    if (characters[co].flags & CharacterFlags::Immortal.bits()) != 0 {
         return false;
     }
 
-    let in_opt = God::create_item(gs, 1);
+    let in_opt = God::create_item(items, item_templates, characters, 1);
     if in_opt.is_none() {
         log::error!("god_create_item failed in skill_gunpowder_flash");
         return false;
     }
     let in_idx = in_opt.unwrap();
 
-    let item = &mut gs.items[in_idx];
+    let item = &mut items[in_idx];
     let mut name_bytes = [0u8; 40];
     let name = b"Gunpowder Flash";
     let nlen = name.len().min(40);
@@ -308,23 +372,33 @@ fn apply_gunpowder_flash(gs: &mut GameState, cn: usize, co: usize, power: i32) -
         attrib[1] = -curse;
     }
 
-    add_spell(gs, co, in_idx) != 0
+    add_spell(map, items, characters, co, in_idx) != 0
 }
 
 /// Attaches the Gunpowder Flash speed buff to the caster.
 ///
 /// # Arguments
 ///
-/// * `gs` - Game state.
+/// * `map` - World map tiles.
+/// * `items` - Item table.
+/// * `item_templates` - Item template table.
+/// * `characters` - Character table.
 /// * `cn` - Caster character index.
 /// * `power` - Caster's raw Gunpowder Flash skill value.
-fn apply_gunpowder_flash_haste(gs: &mut GameState, cn: usize, power: i32) {
-    let Some(in_idx) = God::create_item(gs, 1) else {
+fn apply_gunpowder_flash_haste(
+    map: &[core::types::Map],
+    items: &mut [core::types::Item],
+    item_templates: &[core::types::Item],
+    characters: &mut [core::types::Character],
+    cn: usize,
+    power: i32,
+) {
+    let Some(in_idx) = God::create_item(items, item_templates, characters, 1) else {
         log::error!("god_create_item failed in apply_gunpowder_flash_haste");
         return;
     };
 
-    let item = &mut gs.items[in_idx];
+    let item = &mut items[in_idx];
     let mut name_bytes = [0u8; 40];
     let name = b"Gunpowder Flash";
     name_bytes[..name.len()].copy_from_slice(name);
@@ -336,7 +410,7 @@ fn apply_gunpowder_flash_haste(gs: &mut GameState, cn: usize, power: i32) {
     item.temp = SK_GUNPOWDER_FLASH2 as u16;
     item.power = power.max(1) as u32;
 
-    add_spell(gs, cn, in_idx);
+    add_spell(map, items, characters, cn, in_idx);
 }
 
 /// Active spell: slow and mildly curse the target and quicken the caster.
@@ -350,41 +424,81 @@ fn apply_gunpowder_flash_haste(gs: &mut GameState, cn: usize, power: i32) {
 /// * `gs` - Game state.
 /// * `cn` - Caster character index.
 pub fn skill_gunpowder_flash(gs: &mut GameState, cn: usize) {
-    let co = resolve_offensive_target(gs, cn);
+    let co = resolve_offensive_target(
+        &gs.map,
+        &gs.items,
+        &gs.characters,
+        &gs.globals,
+        &mut gs.see_map,
+        &mut gs.vis,
+        cn,
+    );
     if !hostile_cast_preflight(gs, cn, co, "You cannot flash yourself.\n") {
         return;
     }
-    if spellcost(gs, cn, 7) != 0 {
+    if spellcost(&mut gs.characters, &mut gs.outbox, cn, 7) != 0 {
         return;
     }
 
     let power = i32::from(gs.characters[cn].skill[SK_GUNPOWDER_FLASH][5]);
     if (gs.characters[co].flags & CharacterFlags::Immortal.bits()) != 0 {
-        gs.do_character_log(cn, FontColor::Red, "You lost your focus.\n");
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
+            cn,
+            FontColor::Red,
+            "You lost your focus.\n",
+        );
         return;
     }
-    if !apply_gunpowder_flash(gs, cn, co, power) {
-        gs.do_character_log(
+    if !apply_gunpowder_flash(
+        &gs.map,
+        &mut gs.items,
+        &gs.item_templates,
+        &mut gs.characters,
+        &gs.globals,
+        cn,
+        co,
+        power,
+    ) {
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             FontColor::Green,
             "Magical interference neutralised your flash.\n",
         );
         return;
     }
-    apply_gunpowder_flash_haste(gs, cn, power);
+    apply_gunpowder_flash_haste(
+        &gs.map,
+        &mut gs.items,
+        &gs.item_templates,
+        &mut gs.characters,
+        cn,
+        power,
+    );
 
     let name = gs.characters[co].get_name().to_owned();
-    gs.do_character_log(
+    do_character_log(
+        &gs.characters,
+        &mut gs.outbox,
         cn,
         FontColor::Green,
         &format!("{} is blinded by the flash.\n", name),
     );
-    gs.do_character_log(co, FontColor::Green, "A flash of powder blinds you!\n");
+    do_character_log(
+        &gs.characters,
+        &mut gs.outbox,
+        co,
+        FontColor::Green,
+        "A flash of powder blinds you!\n",
+    );
     gs.do_notify_character(co as u32, i32::from(NT_GOTHIT), cn as i32, 0, 0, 0);
     gs.do_notify_character(cn as u32, i32::from(NT_DIDHIT), co as i32, 0, 0, 0);
     chlog!(cn, "Cast Gunpowder Flash on {}", name);
     EffectManager::fx_add_effect(
-        gs,
+        &mut gs.effects,
         5,
         0,
         i32::from(gs.characters[co].x),
@@ -402,28 +516,52 @@ pub fn skill_gunpowder_flash(gs: &mut GameState, cn: usize) {
     let use_legacy_cross = helpers::skill_aoe_uses_legacy_cross(aoe_base);
     let caster_x = i32::from(gs.characters[cn].x);
     let caster_y = i32::from(gs.characters[cn].y);
-    for maybe_co in helpers::skill_aoe_targets(gs, Some(cn), caster_x, caster_y, aoe_base) {
+    for maybe_co in helpers::skill_aoe_targets(
+        &gs.map,
+        &gs.items,
+        &gs.characters,
+        &gs.globals,
+        &mut gs.see_map,
+        &mut gs.vis,
+        Some(cn),
+        caster_x,
+        caster_y,
+        aoe_base,
+    ) {
         if maybe_co == cn || maybe_co == co {
             continue;
         }
         if use_legacy_cross && gs.characters[maybe_co].attack_cn != cn as u16 {
             continue;
         }
-        if !gs.may_aoe_attack(cn, maybe_co) {
+        if !may_aoe_attack(&gs.map, &gs.characters, &mut gs.outbox, cn, maybe_co) {
             continue;
         }
-        if !apply_gunpowder_flash(gs, cn, maybe_co, power) {
+        if !apply_gunpowder_flash(
+            &gs.map,
+            &mut gs.items,
+            &gs.item_templates,
+            &mut gs.characters,
+            &gs.globals,
+            cn,
+            maybe_co,
+            power,
+        ) {
             continue;
         }
 
-        gs.remember_pvp(cn, maybe_co);
+        remember_pvp(&gs.map, &mut gs.characters, &gs.globals, cn, maybe_co);
         let other_name = gs.characters[maybe_co].get_name().to_owned();
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             FontColor::Green,
             &format!("{} is blinded by the flash.\n", other_name),
         );
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             maybe_co,
             FontColor::Green,
             "A flash of powder blinds you!\n",
@@ -431,7 +569,7 @@ pub fn skill_gunpowder_flash(gs: &mut GameState, cn: usize) {
         gs.do_notify_character(maybe_co as u32, i32::from(NT_GOTHIT), cn as i32, 0, 0, 0);
         gs.do_notify_character(cn as u32, i32::from(NT_DIDHIT), maybe_co as i32, 0, 0, 0);
         EffectManager::fx_add_effect(
-            gs,
+            &mut gs.effects,
             5,
             0,
             i32::from(gs.characters[maybe_co].x),
@@ -467,22 +605,48 @@ fn weapon_skill_scale_pct(power: i32) -> i32 {
 /// * `gs` - Game state.
 /// * `cn` - Caster character index.
 pub fn skill_deliver_death(gs: &mut GameState, cn: usize) {
-    let co = resolve_offensive_target(gs, cn);
+    let co = resolve_offensive_target(
+        &gs.map,
+        &gs.items,
+        &gs.characters,
+        &gs.globals,
+        &mut gs.see_map,
+        &mut gs.vis,
+        cn,
+    );
     if !hostile_cast_preflight(gs, cn, co, "You cannot strike yourself down.\n") {
         return;
     }
-    if skill_on_cooldown(gs, cn, SK_DELIVER_DEATH as u16) {
+    if skill_on_cooldown(
+        &gs.items,
+        &gs.characters,
+        &mut gs.outbox,
+        cn,
+        SK_DELIVER_DEATH as u16,
+    ) {
         return;
     }
     // Adjacency check
     let dx = (i32::from(gs.characters[cn].x) - i32::from(gs.characters[co].x)).abs();
     let dy = (i32::from(gs.characters[cn].y) - i32::from(gs.characters[co].y)).abs();
     if dx > 1 || dy > 1 {
-        gs.do_character_log(cn, FontColor::Red, "Your target is too far away.\n");
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
+            cn,
+            FontColor::Red,
+            "Your target is too far away.\n",
+        );
         return;
     }
     if gs.characters[cn].a_end < 75 * 1000 {
-        gs.do_character_log(cn, FontColor::Red, "You're too exhausted!\n");
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
+            cn,
+            FontColor::Red,
+            "You're too exhausted!\n",
+        );
         return;
     }
     gs.characters[cn].a_end -= 75 * 1000;
@@ -500,10 +664,18 @@ pub fn skill_deliver_death(gs: &mut GameState, cn: usize) {
 
     let applied = gs.do_hurt(cn, co, dam, 0);
     if applied < 1 {
-        gs.do_character_log(cn, FontColor::Green, "Your blow glances off harmlessly.\n");
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
+            cn,
+            FontColor::Green,
+            "Your blow glances off harmlessly.\n",
+        );
     } else {
         let name = gs.characters[co].get_name().to_owned();
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             FontColor::Green,
             &format!("You deliver death to {} for {} HP.\n", name, applied),
@@ -513,11 +685,23 @@ pub fn skill_deliver_death(gs: &mut GameState, cn: usize) {
 
     let tx = i32::from(gs.characters[co].x);
     let ty = i32::from(gs.characters[co].y);
-    gs.do_area_sound(co, 0, tx, ty, i32::from(gs.characters[cn].sound) + 4);
-    EffectManager::fx_add_effect(gs, 5, 0, tx, ty, 0);
+    do_area_sound(
+        &gs.map,
+        &gs.characters,
+        &mut gs.outbox,
+        co,
+        0,
+        tx,
+        ty,
+        i32::from(gs.characters[cn].sound) + 4,
+    );
+    EffectManager::fx_add_effect(&mut gs.effects, 5, 0, tx, ty, 0);
 
     add_skill_cooldown(
-        gs,
+        &gs.map,
+        &mut gs.items,
+        &gs.item_templates,
+        &mut gs.characters,
         cn,
         TICKS * 45,
         SK_DELIVER_DEATH as u16,
@@ -544,13 +728,14 @@ const DISARM_AOE_MIN_POWER: i32 = 100;
 ///
 /// * `true` if the target is now disarmed.
 fn apply_disarm(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool {
-    let power = spell_immunity(gs, power, i32::from(gs.characters[co].skill[SK_IMMUN][5]));
-    let power = spell_race_mod(gs, power, gs.characters[cn].kindred);
+    let power = spell_immunity(power, i32::from(gs.characters[co].skill[SK_IMMUN][5]));
+    let power = spell_race_mod(&gs.globals, power, gs.characters[cn].kindred);
     if power < 1 || (gs.characters[co].flags & CharacterFlags::Immortal.bits()) != 0 {
         return false;
     }
 
-    let Some(in_idx) = God::create_item(gs, 1) else {
+    let Some(in_idx) = God::create_item(&mut gs.items, &gs.item_templates, &mut gs.characters, 1)
+    else {
         log::error!("god_create_item failed in apply_disarm");
         return false;
     };
@@ -570,13 +755,21 @@ fn apply_disarm(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool {
     item.power = power as u32;
     item.skill[SK_WEAPON][1] = weapon_penalty;
 
-    if add_spell(gs, co, in_idx) == 0 {
+    if add_spell(&gs.map, &mut gs.items, &mut gs.characters, co, in_idx) == 0 {
         return false;
     }
 
     let name = gs.characters[co].get_name().to_owned();
-    gs.do_character_log(cn, FontColor::Green, &format!("{} was disarmed.\n", name));
-    gs.do_character_log(
+    do_character_log(
+        &gs.characters,
+        &mut gs.outbox,
+        cn,
+        FontColor::Green,
+        &format!("{} was disarmed.\n", name),
+    );
+    do_character_log(
+        &gs.characters,
+        &mut gs.outbox,
         co,
         FontColor::Green,
         "Your weapon feels heavy and unfamiliar!\n",
@@ -585,7 +778,7 @@ fn apply_disarm(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool {
     gs.do_notify_character(cn as u32, i32::from(NT_DIDHIT), co as i32, 0, 0, 0);
     chlog!(cn, "Disarmed {}", name);
     EffectManager::fx_add_effect(
-        gs,
+        &mut gs.effects,
         5,
         0,
         i32::from(gs.characters[co].x),
@@ -621,15 +814,26 @@ pub fn disarm_on_hit(gs: &mut GameState, cn: usize, co: usize) {
     // Secondary targets mirror Stun: adjacent attackers, each with a resist roll.
     let caster_x = i32::from(gs.characters[cn].x);
     let caster_y = i32::from(gs.characters[cn].y);
-    for maybe_co in helpers::skill_aoe_targets(gs, Some(cn), caster_x, caster_y, 0) {
+    for maybe_co in helpers::skill_aoe_targets(
+        &gs.map,
+        &gs.items,
+        &gs.characters,
+        &gs.globals,
+        &mut gs.see_map,
+        &mut gs.vis,
+        Some(cn),
+        caster_x,
+        caster_y,
+        0,
+    ) {
         if maybe_co == cn || maybe_co == co || gs.characters[maybe_co].attack_cn != cn as u16 {
             continue;
         }
-        if !gs.may_aoe_attack(cn, maybe_co) {
+        if !may_aoe_attack(&gs.map, &gs.characters, &mut gs.outbox, cn, maybe_co) {
             continue;
         }
         let resist = effective_resist(
-            gs,
+            &gs.talent_runtime,
             cn,
             i32::from(gs.characters[maybe_co].skill[SK_RESIST][5]),
         );
@@ -647,20 +851,32 @@ pub fn disarm_on_hit(gs: &mut GameState, cn: usize, co: usize) {
 /// * `gs` - Game state.
 /// * `cn` - Caster character index.
 pub fn skill_contagion(gs: &mut GameState, cn: usize) {
-    let co = resolve_offensive_target(gs, cn);
+    let co = resolve_offensive_target(
+        &gs.map,
+        &gs.items,
+        &gs.characters,
+        &gs.globals,
+        &mut gs.see_map,
+        &mut gs.vis,
+        cn,
+    );
     if !hostile_cast_preflight(gs, cn, co, "You cannot infect yourself.\n") {
         return;
     }
-    if is_exhausted(gs, cn) {
+    if is_exhausted(&gs.items, &gs.characters, &mut gs.outbox, cn) {
         return;
     }
-    if spellcost(gs, cn, 20) != 0 {
+    if spellcost(&mut gs.characters, &mut gs.outbox, cn, 20) != 0 {
         return;
     }
 
     let power = i32::from(gs.characters[cn].skill[SK_CONTAGION][5]);
     if !apply_parasitic_dot(
-        gs,
+        &gs.map,
+        &mut gs.items,
+        &gs.item_templates,
+        &mut gs.characters,
+        &gs.globals,
         cn,
         co,
         power,
@@ -668,7 +884,9 @@ pub fn skill_contagion(gs: &mut GameState, cn: usize) {
         TICKS * 60,
         b"Contagion",
     ) {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             FontColor::Green,
             "Magical interference neutralised your contagion.\n",
@@ -679,24 +897,39 @@ pub fn skill_contagion(gs: &mut GameState, cn: usize) {
     cast_curse_effect(gs, cn, co, SK_CONTAGION, true);
 
     let name = gs.characters[co].get_name().to_owned();
-    gs.do_character_log(
+    do_character_log(
+        &gs.characters,
+        &mut gs.outbox,
         cn,
         FontColor::Green,
         &format!("{} was struck by a virulent contagion.\n", name),
     );
-    gs.do_character_log(co, FontColor::Green, "A virulent contagion takes hold!\n");
+    do_character_log(
+        &gs.characters,
+        &mut gs.outbox,
+        co,
+        FontColor::Green,
+        "A virulent contagion takes hold!\n",
+    );
     gs.do_notify_character(co as u32, i32::from(NT_GOTHIT), cn as i32, 0, 0, 0);
     gs.do_notify_character(cn as u32, i32::from(NT_DIDHIT), co as i32, 0, 0, 0);
     chlog!(cn, "Cast Contagion on {}", name);
     EffectManager::fx_add_effect(
-        gs,
+        &mut gs.effects,
         5,
         0,
         i32::from(gs.characters[co].x),
         i32::from(gs.characters[co].y),
         0,
     );
-    add_exhaust(gs, cn, TICKS * 4);
+    add_exhaust(
+        &gs.map,
+        &mut gs.items,
+        &gs.item_templates,
+        &mut gs.characters,
+        cn,
+        TICKS * 4,
+    );
 }
 
 /// Active melee skill: a sweeping flurry of strikes that hits every adjacent
@@ -709,11 +942,23 @@ pub fn skill_contagion(gs: &mut GameState, cn: usize) {
 /// * `gs` - Game state.
 /// * `cn` - Caster character index.
 pub fn skill_blade_dance(gs: &mut GameState, cn: usize) {
-    if skill_on_cooldown(gs, cn, SK_BLADE_DANCE as u16) {
+    if skill_on_cooldown(
+        &gs.items,
+        &gs.characters,
+        &mut gs.outbox,
+        cn,
+        SK_BLADE_DANCE as u16,
+    ) {
         return;
     }
     if gs.characters[cn].a_end < 50 * 1000 {
-        gs.do_character_log(cn, FontColor::Red, "You're too exhausted!\n");
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
+            cn,
+            FontColor::Red,
+            "You're too exhausted!\n",
+        );
         return;
     }
     gs.characters[cn].a_end -= 50 * 1000;
@@ -726,22 +971,35 @@ pub fn skill_blade_dance(gs: &mut GameState, cn: usize) {
     let scale_pct = weapon_skill_scale_pct(i32::from(gs.characters[cn].skill[SK_BLADE_DANCE][5]));
 
     let mut hits = 0;
-    for co in helpers::skill_aoe_targets(gs, Some(cn), caster_x, caster_y, aoe_base) {
+    for co in helpers::skill_aoe_targets(
+        &gs.map,
+        &gs.items,
+        &gs.characters,
+        &gs.globals,
+        &mut gs.see_map,
+        &mut gs.vis,
+        Some(cn),
+        caster_x,
+        caster_y,
+        aoe_base,
+    ) {
         if co == cn {
             continue;
         }
-        if !gs.may_aoe_attack(cn, co) {
+        if !may_aoe_attack(&gs.map, &gs.characters, &mut gs.outbox, cn, co) {
             continue;
         }
         let base_dam = weapon + helpers::random_mod_i32(weapon.max(1));
         // Apply the 4.5x multiplier before rounding to whole damage points.
         let sdam = (i64::from(base_dam - base_dam / 4) * 9 * i64::from(scale_pct) / 200) as i32;
-        gs.remember_pvp(cn, co);
+        remember_pvp(&gs.map, &mut gs.characters, &gs.globals, cn, co);
         let applied = gs.do_hurt(cn, co, sdam, 0);
         if applied > 0 {
             hits += 1;
             let name = gs.characters[co].get_name().to_owned();
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 FontColor::Green,
                 &format!("Your blade strikes {} for {} HP.\n", name, applied),
@@ -749,10 +1007,12 @@ pub fn skill_blade_dance(gs: &mut GameState, cn: usize) {
         }
         let tx = i32::from(gs.characters[co].x);
         let ty = i32::from(gs.characters[co].y);
-        EffectManager::fx_add_effect(gs, 5, 0, tx, ty, 0);
+        EffectManager::fx_add_effect(&mut gs.effects, 5, 0, tx, ty, 0);
     }
 
-    gs.do_character_log(
+    do_character_log(
+        &gs.characters,
+        &mut gs.outbox,
         cn,
         FontColor::Green,
         &format!("Your blade dance lands {} strike(s).\n", hits),
@@ -760,7 +1020,10 @@ pub fn skill_blade_dance(gs: &mut GameState, cn: usize) {
     chlog!(cn, "Performed Blade Dance ({} hits)", hits);
 
     add_skill_cooldown(
-        gs,
+        &gs.map,
+        &mut gs.items,
+        &gs.item_templates,
+        &mut gs.characters,
         cn,
         TICKS * 30,
         SK_BLADE_DANCE as u16,
@@ -802,13 +1065,17 @@ mod tests {
             gs.characters[cn].skill[SK_CONTAGION][5] = 60;
 
             assert!(apply_parasitic_dot(
-                gs,
+                &gs.map,
+                &mut gs.items,
+                &gs.item_templates,
+                &mut gs.characters,
+                &gs.globals,
                 cn,
                 co,
                 60,
                 SK_CONTAGION as u16,
                 TICKS * 60,
-                b"Contagion",
+                b"Contagion"
             ));
             apply_curse_effect_after_focus(gs, cn, co, SK_CONTAGION);
 
@@ -833,13 +1100,17 @@ mod tests {
             gs.characters[co].skill[SK_RESIST][5] = 100;
 
             assert!(apply_parasitic_dot(
-                gs,
+                &gs.map,
+                &mut gs.items,
+                &gs.item_templates,
+                &mut gs.characters,
+                &gs.globals,
                 cn,
                 co,
                 1,
                 SK_CONTAGION as u16,
                 TICKS * 60,
-                b"Contagion",
+                b"Contagion"
             ));
             cast_curse_effect(gs, cn, co, SK_CONTAGION, true);
 
@@ -863,13 +1134,17 @@ mod tests {
             gs.characters[cn].skill[SK_CONTAGION][5] = 60;
 
             assert!(apply_parasitic_dot(
-                gs,
+                &gs.map,
+                &mut gs.items,
+                &gs.item_templates,
+                &mut gs.characters,
+                &gs.globals,
                 cn,
                 primary,
                 60,
                 SK_CONTAGION as u16,
                 TICKS * 60,
-                b"Contagion",
+                b"Contagion"
             ));
             apply_curse_effect_after_focus(gs, cn, primary, SK_CONTAGION);
 
@@ -1054,13 +1329,17 @@ mod tests {
             gs.characters[co].skill[SK_IMMUN][5] = 20;
 
             assert!(apply_parasitic_dot(
-                gs,
+                &gs.map,
+                &mut gs.items,
+                &gs.item_templates,
+                &mut gs.characters,
+                &gs.globals,
                 cn,
                 co,
                 50,
                 SK_PARASITE as u16,
                 TICKS * 24,
-                b"Parasite",
+                b"Parasite"
             ));
 
             let item = active_spell_item(gs, co, SK_PARASITE).expect("parasite attached");
@@ -1078,13 +1357,17 @@ mod tests {
             gs.characters[co].flags |= CharacterFlags::Immortal.bits();
 
             assert!(!apply_parasitic_dot(
-                gs,
+                &gs.map,
+                &mut gs.items,
+                &gs.item_templates,
+                &mut gs.characters,
+                &gs.globals,
                 cn,
                 co,
                 50,
                 SK_PARASITE as u16,
                 TICKS * 24,
-                b"Parasite",
+                b"Parasite"
             ));
             assert!(active_spell_item(gs, co, SK_PARASITE).is_none());
         });
@@ -1135,7 +1418,7 @@ mod tests {
             assert_eq!(gs.characters[cn].a_mana, 30_000);
             let item = active_spell_item(gs, co, SK_CONTAGION).expect("contagion attached");
             assert_eq!(gs.items[item].active, (TICKS * 60) as u32);
-            assert!(is_exhausted(gs, cn));
+            assert!(is_exhausted(&gs.items, &gs.characters, &mut gs.outbox, cn));
 
             // While exhausted, a recast is refused without spending mana.
             skill_contagion(gs, cn);
@@ -1209,7 +1492,16 @@ mod tests {
         with_test_gs(|gs| {
             let (cn, _co) = caster_and_target(gs);
             gs.characters[cn].a_end = 100_000;
-            add_skill_cooldown(gs, cn, TICKS, SK_DELIVER_DEATH as u16, b"Cooldown");
+            add_skill_cooldown(
+                &gs.map,
+                &mut gs.items,
+                &gs.item_templates,
+                &mut gs.characters,
+                cn,
+                TICKS,
+                SK_DELIVER_DEATH as u16,
+                b"Cooldown",
+            );
 
             skill_deliver_death(gs, cn);
 

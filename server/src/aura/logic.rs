@@ -8,7 +8,7 @@
 use super::templates::aura_template;
 use super::{AuraId, AuraState, AuraTemplate};
 use crate::driver;
-use crate::game_state::GameState;
+use crate::state::logging::do_character_log;
 use core::constants::USE_ACTIVE;
 use core::types::FontColor;
 
@@ -16,20 +16,23 @@ use core::types::FontColor;
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state.
+/// * `globals` - Global server state.
+/// * `aura_states` - Active aura state per character.
 /// * `cn` - Character index that will emit the aura.
 /// * `id` - Aura template to activate.
-pub fn add_aura(gs: &mut GameState, cn: usize, id: AuraId) {
+pub fn add_aura(
+    globals: &core::types::Global,
+    aura_states: &mut std::collections::HashMap<usize, crate::aura::AuraState>,
+    cn: usize,
+    id: AuraId,
+) {
     if cn == 0 || cn >= core::constants::MAXCHARS {
         log::error!("add_aura: invalid cn {}", cn);
         return;
     }
     let template = aura_template(id);
-    let next_pulse_tick = gs
-        .globals
-        .ticker
-        .wrapping_add(template.pulse_interval_ticks);
-    gs.aura_states.insert(
+    let next_pulse_tick = globals.ticker.wrapping_add(template.pulse_interval_ticks);
+    aura_states.insert(
         cn,
         AuraState {
             id,
@@ -42,51 +45,70 @@ pub fn add_aura(gs: &mut GameState, cn: usize, id: AuraId) {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state.
+/// * `aura_states` - Active aura state per character.
 /// * `cn` - Character index to stop emitting.
-pub fn remove_aura(gs: &mut GameState, cn: usize) {
+pub fn remove_aura(
+    aura_states: &mut std::collections::HashMap<usize, crate::aura::AuraState>,
+    cn: usize,
+) {
     if cn == 0 || cn >= core::constants::MAXCHARS {
         log::error!("remove_aura: invalid cn {}", cn);
         return;
     }
-    gs.aura_states.remove(&cn);
+    aura_states.remove(&cn);
 }
 
 /// Returns true if the character currently has the specified aura active.
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state.
+/// * `aura_states` - Active aura state per character.
 /// * `cn` - Character index to inspect.
 /// * `id` - Aura type to look for.
-pub fn has_aura(gs: &GameState, cn: usize, id: AuraId) -> bool {
+pub fn has_aura(
+    aura_states: &std::collections::HashMap<usize, crate::aura::AuraState>,
+    cn: usize,
+    id: AuraId,
+) -> bool {
     if cn == 0 || cn >= core::constants::MAXCHARS {
         log::error!("has_aura: invalid cn {}", cn);
         return false;
     }
-    gs.aura_states.get(&cn).is_some_and(|state| state.id == id)
+    aura_states.get(&cn).is_some_and(|state| state.id == id)
 }
 
 /// Toggles an aura on or off for a character.
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state.
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
+/// * `outbox` - Queue for outgoing player chat and sounds.
+/// * `aura_states` - Active aura state per character.
 /// * `cn` - Character index toggling the aura.
 /// * `id` - Aura type to toggle.
 /// * `on_msg` - Message logged when the aura is activated.
 /// * `off_msg` - Message logged when the aura is dismissed.
-pub fn toggle_aura(gs: &mut GameState, cn: usize, id: AuraId, on_msg: &str, off_msg: &str) {
+pub fn toggle_aura(
+    characters: &[core::types::Character],
+    globals: &core::types::Global,
+    outbox: &mut crate::outbox::Outbox,
+    aura_states: &mut std::collections::HashMap<usize, crate::aura::AuraState>,
+    cn: usize,
+    id: AuraId,
+    on_msg: &str,
+    off_msg: &str,
+) {
     if cn == 0 || cn >= core::constants::MAXCHARS {
         log::error!("toggle_aura: invalid cn {}", cn);
         return;
     }
-    if has_aura(gs, cn, id) {
-        remove_aura(gs, cn);
-        gs.do_character_log(cn, FontColor::Green, off_msg);
+    if has_aura(aura_states, cn, id) {
+        remove_aura(aura_states, cn);
+        do_character_log(characters, outbox, cn, FontColor::Green, off_msg);
     } else {
-        add_aura(gs, cn, id);
-        gs.do_character_log(cn, FontColor::Green, on_msg);
+        add_aura(globals, aura_states, cn, id);
+        do_character_log(characters, outbox, cn, FontColor::Green, on_msg);
     }
 }
 
@@ -94,16 +116,27 @@ pub fn toggle_aura(gs: &mut GameState, cn: usize, id: AuraId, on_msg: &str, off_
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state.
+/// * `map` - World map tiles.
+/// * `items` - Item table.
+/// * `item_templates` - Item template table.
+/// * `characters` - Character table.
+/// * `aura_states` - Active aura state per character.
 /// * `current_tick` - Current server tick.
-pub fn tick_auras(gs: &mut GameState, current_tick: i32) {
+pub fn tick_auras(
+    map: &[core::types::Map],
+    items: &mut [core::types::Item],
+    item_templates: &[core::types::Item],
+    characters: &mut [core::types::Character],
+    aura_states: &mut std::collections::HashMap<usize, crate::aura::AuraState>,
+    current_tick: i32,
+) {
     core::measure!("aura.tick", {
         let mut pending: Vec<(usize, AuraId)> = Vec::new();
-        for (&cn, state) in &gs.aura_states {
+        for (&cn, state) in aura_states.iter() {
             if cn == 0 || cn >= core::constants::MAXCHARS {
                 continue;
             }
-            if gs.characters[cn].used != USE_ACTIVE {
+            if characters[cn].used != USE_ACTIVE {
                 continue;
             }
             if current_tick >= state.next_pulse_tick {
@@ -113,8 +146,8 @@ pub fn tick_auras(gs: &mut GameState, current_tick: i32) {
 
         for (cn, id) in pending {
             let template = aura_template(id);
-            pulse_aura(gs, cn, &template);
-            if let Some(state) = gs.aura_states.get_mut(&cn) {
+            pulse_aura(map, items, item_templates, characters, cn, &template);
+            if let Some(state) = aura_states.get_mut(&cn) {
                 state.next_pulse_tick = state
                     .next_pulse_tick
                     .wrapping_add(template.pulse_interval_ticks);
@@ -127,12 +160,22 @@ pub fn tick_auras(gs: &mut GameState, current_tick: i32) {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state.
+/// * `map` - World map tiles.
+/// * `items` - Item table.
+/// * `item_templates` - Item template table.
+/// * `characters` - Character table.
 /// * `source_cn` - Character index emitting the pulse.
 /// * `template` - Aura template being pulsed.
-fn pulse_aura(gs: &mut GameState, source_cn: usize, template: &AuraTemplate) {
+fn pulse_aura(
+    map: &[core::types::Map],
+    items: &mut [core::types::Item],
+    item_templates: &[core::types::Item],
+    characters: &mut [core::types::Character],
+    source_cn: usize,
+    template: &AuraTemplate,
+) {
     let (sx, sy) = {
-        let ch = &gs.characters[source_cn];
+        let ch = &characters[source_cn];
         (i32::from(ch.x), i32::from(ch.y))
     };
 
@@ -146,12 +189,20 @@ fn pulse_aura(gs: &mut GameState, source_cn: usize, template: &AuraTemplate) {
         for y in yf..=yt {
             let row_base = y * core::constants::SERVER_MAPX;
             for x in xf..=xt {
-                let target_cn = gs.map[(x + row_base) as usize].ch as usize;
+                let target_cn = map[(x + row_base) as usize].ch as usize;
                 if target_cn == 0 || target_cn == source_cn {
                     continue;
                 }
-                if template.is_valid_target(gs, source_cn, target_cn) {
-                    apply_or_refresh_aura(gs, source_cn, target_cn, template);
+                if template.is_valid_target(characters, source_cn, target_cn) {
+                    apply_or_refresh_aura(
+                        map,
+                        items,
+                        item_templates,
+                        characters,
+                        source_cn,
+                        target_cn,
+                        template,
+                    );
                 }
             }
         }
@@ -160,7 +211,15 @@ fn pulse_aura(gs: &mut GameState, source_cn: usize, template: &AuraTemplate) {
     // Beneficial auras also affect their caster, who is not found by scanning
     // the surrounding map tiles.
     if matches!(template.kind, super::AuraKind::Buff) {
-        apply_or_refresh_aura(gs, source_cn, source_cn, template);
+        apply_or_refresh_aura(
+            map,
+            items,
+            item_templates,
+            characters,
+            source_cn,
+            source_cn,
+            template,
+        );
     }
 }
 
@@ -173,40 +232,50 @@ fn pulse_aura(gs: &mut GameState, source_cn: usize, template: &AuraTemplate) {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state.
+/// * `map` - World map tiles.
+/// * `items` - Item table.
+/// * `item_templates` - Item template table.
+/// * `characters` - Character table.
 /// * `source_cn` - Character index emitting the aura.
 /// * `target_cn` - Character index receiving the aura.
 /// * `template` - Aura template being applied.
 fn apply_or_refresh_aura(
-    gs: &mut GameState,
+    map: &[core::types::Map],
+    items: &mut [core::types::Item],
+    item_templates: &[core::types::Item],
+    characters: &mut [core::types::Character],
     source_cn: usize,
     target_cn: usize,
     template: &AuraTemplate,
 ) {
-    let new_power = template.aura_power(gs, source_cn);
-    match find_aura_spell(gs, target_cn, template.temp) {
+    let new_power = template.aura_power(characters, source_cn);
+    match find_aura_spell(items, characters, target_cn, template.temp) {
         Some((slot, spell_idx)) => {
-            let existing_source = gs.items[spell_idx].data[0] as usize;
-            let existing_power = gs.items[spell_idx].power;
+            let existing_source = items[spell_idx].data[0] as usize;
+            let existing_power = items[spell_idx].power;
 
             if existing_source == source_cn {
                 // Same source: refresh duration so the buff never flickers.
-                gs.items[spell_idx].active = template.spell_duration_ticks as u32;
-                gs.items[spell_idx].duration = template.spell_duration_ticks as u32;
-                gs.characters[target_cn].set_do_update_flags();
+                items[spell_idx].active = template.spell_duration_ticks as u32;
+                items[spell_idx].duration = template.spell_duration_ticks as u32;
+                characters[target_cn].set_do_update_flags();
             } else if new_power > existing_power {
                 // Strictly stronger source: remove old and apply new.
-                gs.items[spell_idx].used = core::constants::USE_EMPTY;
-                gs.characters[target_cn].spell[slot] = 0;
-                if let Some(new_idx) = template.create_spell_item(gs, source_cn) {
-                    driver::skill::add_spell(gs, target_cn, new_idx);
+                items[spell_idx].used = core::constants::USE_EMPTY;
+                characters[target_cn].spell[slot] = 0;
+                if let Some(new_idx) =
+                    template.create_spell_item(items, item_templates, characters, source_cn)
+                {
+                    driver::skill::add_spell(map, items, characters, target_cn, new_idx);
                 }
             }
             // Weaker or equal: do nothing to prevent flip-flopping.
         }
         None => {
-            if let Some(new_idx) = template.create_spell_item(gs, source_cn) {
-                driver::skill::add_spell(gs, target_cn, new_idx);
+            if let Some(new_idx) =
+                template.create_spell_item(items, item_templates, characters, source_cn)
+            {
+                driver::skill::add_spell(map, items, characters, target_cn, new_idx);
             }
         }
     }
@@ -216,17 +285,23 @@ fn apply_or_refresh_aura(
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state.
+/// * `items` - Item table.
+/// * `characters` - Character table.
 /// * `target_cn` - Character index to inspect.
 /// * `temp` - Spell item temp marker to search for.
 ///
 /// # Returns
 ///
 /// * `Some((slot, item_idx))` if found, otherwise `None`.
-fn find_aura_spell(gs: &GameState, target_cn: usize, temp: u16) -> Option<(usize, usize)> {
+fn find_aura_spell(
+    items: &[core::types::Item],
+    characters: &[core::types::Character],
+    target_cn: usize,
+    temp: u16,
+) -> Option<(usize, usize)> {
     for slot in 0..20 {
-        let spell_idx = gs.characters[target_cn].spell[slot] as usize;
-        if spell_idx != 0 && gs.items[spell_idx].temp == temp {
+        let spell_idx = characters[target_cn].spell[slot] as usize;
+        if spell_idx != 0 && items[spell_idx].temp == temp {
             return Some((slot, spell_idx));
         }
     }
@@ -241,10 +316,10 @@ mod tests {
     fn add_and_remove_aura() {
         crate::test_helpers::with_test_gs(|gs| {
             gs.globals.ticker = 100;
-            add_aura(gs, 1, AuraId::CurseAura);
-            assert!(has_aura(gs, 1, AuraId::CurseAura));
-            remove_aura(gs, 1);
-            assert!(!has_aura(gs, 1, AuraId::CurseAura));
+            add_aura(&gs.globals, &mut gs.aura_states, 1, AuraId::CurseAura);
+            assert!(has_aura(&gs.aura_states, 1, AuraId::CurseAura));
+            remove_aura(&mut gs.aura_states, 1);
+            assert!(!has_aura(&gs.aura_states, 1, AuraId::CurseAura));
         });
     }
 
@@ -253,9 +328,16 @@ mod tests {
         crate::test_helpers::with_test_gs(|gs| {
             gs.globals.ticker = 100;
             gs.characters[1].used = core::constants::USE_ACTIVE;
-            add_aura(gs, 1, AuraId::CurseAura);
+            add_aura(&gs.globals, &mut gs.aura_states, 1, AuraId::CurseAura);
             let before = gs.aura_states[&1].next_pulse_tick;
-            tick_auras(gs, before);
+            tick_auras(
+                &gs.map,
+                &mut gs.items,
+                &gs.item_templates,
+                &mut gs.characters,
+                &mut gs.aura_states,
+                before,
+            );
             let after = gs.aura_states[&1].next_pulse_tick;
             assert!(after > before);
         });
@@ -265,11 +347,18 @@ mod tests {
     fn inactive_source_is_skipped() {
         crate::test_helpers::with_test_gs(|gs| {
             gs.globals.ticker = 100;
-            add_aura(gs, 1, AuraId::CurseAura);
+            add_aura(&gs.globals, &mut gs.aura_states, 1, AuraId::CurseAura);
             gs.characters[1].used = core::constants::USE_EMPTY;
             // Should not panic and should not advance the pulse.
             let before = gs.aura_states[&1].next_pulse_tick;
-            tick_auras(gs, before);
+            tick_auras(
+                &gs.map,
+                &mut gs.items,
+                &gs.item_templates,
+                &mut gs.characters,
+                &mut gs.aura_states,
+                before,
+            );
             assert_eq!(gs.aura_states[&1].next_pulse_tick, before);
         });
     }
@@ -298,24 +387,39 @@ mod tests {
             let target_idx = 101 + 100 * core::constants::SERVER_MAPX as usize;
             gs.map[target_idx].ch = 2;
 
-            add_aura(gs, 1, AuraId::CurseAura);
+            add_aura(&gs.globals, &mut gs.aura_states, 1, AuraId::CurseAura);
             let first_pulse = gs.aura_states[&1].next_pulse_tick;
-            tick_auras(gs, first_pulse);
+            tick_auras(
+                &gs.map,
+                &mut gs.items,
+                &gs.item_templates,
+                &mut gs.characters,
+                &mut gs.aura_states,
+                first_pulse,
+            );
 
             // Target should have the curse aura spell.
             let template = aura_template(AuraId::CurseAura);
-            let (slot, spell_idx) =
-                find_aura_spell(gs, 2, template.temp).expect("target should have curse spell");
+            let (slot, spell_idx) = find_aura_spell(&gs.items, &gs.characters, 2, template.temp)
+                .expect("target should have curse spell");
             assert_eq!(gs.items[spell_idx].data[0], 1);
 
             // Simulate the spell ticking down, then pulse again from the same source.
             gs.items[spell_idx].active = 10;
             let second_pulse = gs.aura_states[&1].next_pulse_tick;
-            tick_auras(gs, second_pulse);
+            tick_auras(
+                &gs.map,
+                &mut gs.items,
+                &gs.item_templates,
+                &mut gs.characters,
+                &mut gs.aura_states,
+                second_pulse,
+            );
 
             // Same slot should still hold the spell, now refreshed.
             let (refreshed_slot, refreshed_idx) =
-                find_aura_spell(gs, 2, template.temp).expect("spell should still exist");
+                find_aura_spell(&gs.items, &gs.characters, 2, template.temp)
+                    .expect("spell should still exist");
             assert_eq!(slot, refreshed_slot);
             assert_eq!(refreshed_idx, spell_idx);
             assert_eq!(
@@ -336,14 +440,18 @@ mod tests {
 
             // Baseline at low skill total.
             gs.characters[1].skill[skill_idx][core::skills::SkillIndex::TotalValue as usize] = 1;
-            let baseline_power = template.aura_power(gs, 1);
-            let baseline_idx = template.create_spell_item(gs, 1).unwrap();
+            let baseline_power = template.aura_power(&gs.characters, 1);
+            let baseline_idx = template
+                .create_spell_item(&mut gs.items, &gs.item_templates, &mut gs.characters, 1)
+                .unwrap();
             let baseline_penalty = gs.items[baseline_idx].attrib[0][1];
 
             // Higher skill total should produce a stronger aura.
             gs.characters[1].skill[skill_idx][core::skills::SkillIndex::TotalValue as usize] = 100;
-            let scaled_power = template.aura_power(gs, 1);
-            let scaled_idx = template.create_spell_item(gs, 1).unwrap();
+            let scaled_power = template.aura_power(&gs.characters, 1);
+            let scaled_idx = template
+                .create_spell_item(&mut gs.items, &gs.item_templates, &mut gs.characters, 1)
+                .unwrap();
             let scaled_penalty = gs.items[scaled_idx].attrib[0][1];
 
             assert!(scaled_power > baseline_power);
@@ -361,11 +469,15 @@ mod tests {
             let skill_idx = core::skills::SK_AURA_WAR_BANNER;
 
             gs.characters[1].skill[skill_idx][core::skills::SkillIndex::TotalValue as usize] = 1;
-            let baseline_idx = template.create_spell_item(gs, 1).unwrap();
+            let baseline_idx = template
+                .create_spell_item(&mut gs.items, &gs.item_templates, &mut gs.characters, 1)
+                .unwrap();
             let baseline_armor = gs.items[baseline_idx].armor[1];
 
             gs.characters[1].skill[skill_idx][core::skills::SkillIndex::TotalValue as usize] = 100;
-            let scaled_idx = template.create_spell_item(gs, 1).unwrap();
+            let scaled_idx = template
+                .create_spell_item(&mut gs.items, &gs.item_templates, &mut gs.characters, 1)
+                .unwrap();
             let scaled_armor = gs.items[scaled_idx].armor[1];
 
             assert!(scaled_armor > baseline_armor);
@@ -385,7 +497,9 @@ mod tests {
             gs.characters[1].used = core::constants::USE_ACTIVE;
 
             let template = aura_template(AuraId::WarBannerAura);
-            let idx = template.create_spell_item(gs, 1).unwrap();
+            let idx = template
+                .create_spell_item(&mut gs.items, &gs.item_templates, &mut gs.characters, 1)
+                .unwrap();
 
             assert_eq!(gs.items[idx].get_name(), "War Banner");
         });
@@ -405,22 +519,37 @@ mod tests {
             let source_idx = 100 + 100 * core::constants::SERVER_MAPX as usize;
             gs.map[source_idx].ch = 1;
 
-            add_aura(gs, 1, AuraId::WarBannerAura);
+            add_aura(&gs.globals, &mut gs.aura_states, 1, AuraId::WarBannerAura);
             let first_pulse = gs.aura_states[&1].next_pulse_tick;
-            tick_auras(gs, first_pulse);
+            tick_auras(
+                &gs.map,
+                &mut gs.items,
+                &gs.item_templates,
+                &mut gs.characters,
+                &mut gs.aura_states,
+                first_pulse,
+            );
 
             let template = aura_template(AuraId::WarBannerAura);
-            let (slot, spell_idx) =
-                find_aura_spell(gs, 1, template.temp).expect("caster should have war banner spell");
+            let (slot, spell_idx) = find_aura_spell(&gs.items, &gs.characters, 1, template.temp)
+                .expect("caster should have war banner spell");
             assert_eq!(gs.items[spell_idx].data[0], 1);
 
             // Simulate the spell ticking down, then pulse again from the same source.
             gs.items[spell_idx].active = 10;
             let second_pulse = gs.aura_states[&1].next_pulse_tick;
-            tick_auras(gs, second_pulse);
+            tick_auras(
+                &gs.map,
+                &mut gs.items,
+                &gs.item_templates,
+                &mut gs.characters,
+                &mut gs.aura_states,
+                second_pulse,
+            );
 
             let (refreshed_slot, refreshed_idx) =
-                find_aura_spell(gs, 1, template.temp).expect("spell should still exist");
+                find_aura_spell(&gs.items, &gs.characters, 1, template.temp)
+                    .expect("spell should still exist");
             assert_eq!(slot, refreshed_slot);
             assert_eq!(refreshed_idx, spell_idx);
             assert_eq!(
@@ -443,13 +572,20 @@ mod tests {
             let source_idx = 100 + 100 * core::constants::SERVER_MAPX as usize;
             gs.map[source_idx].ch = 1;
 
-            add_aura(gs, 1, AuraId::CurseAura);
+            add_aura(&gs.globals, &mut gs.aura_states, 1, AuraId::CurseAura);
             let first_pulse = gs.aura_states[&1].next_pulse_tick;
-            tick_auras(gs, first_pulse);
+            tick_auras(
+                &gs.map,
+                &mut gs.items,
+                &gs.item_templates,
+                &mut gs.characters,
+                &mut gs.aura_states,
+                first_pulse,
+            );
 
             let template = aura_template(AuraId::CurseAura);
             assert!(
-                find_aura_spell(gs, 1, template.temp).is_none(),
+                find_aura_spell(&gs.items, &gs.characters, 1, template.temp).is_none(),
                 "caster should not be cursed by their own debuff aura"
             );
         });

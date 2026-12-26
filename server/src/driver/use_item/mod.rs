@@ -1,6 +1,10 @@
 use crate::driver;
 use crate::game_state::GameState;
 use crate::god::God;
+use crate::state::logging::{do_area_log, do_character_log};
+use crate::state::stacking::{merge_item_stack, split_item_stack};
+use crate::state::stats::do_update_char;
+use crate::state::visibility::do_add_light;
 use core::constants::{
     CharacterFlags, IT_FLASK, IT_HEALING_POTION, IT_MANA_POTION, IT_PURPLE_FLOWER, IT_RED_FLOWER,
     ItemFlags, POTION_TEMPLATE_IDS, USE_EMPTY,
@@ -34,9 +38,18 @@ pub use teleport::*;
 pub use tick::*;
 
 // Helper function to take an item from a character
-pub(super) fn take_item_from_char(gs: &mut GameState, item_idx: usize, cn: usize) {
+/// # Arguments
+///
+/// * `items` - Item table.
+/// * `characters` - Character table.
+pub(super) fn take_item_from_char(
+    items: &mut [core::types::Item],
+    characters: &mut [core::types::Character],
+    item_idx: usize,
+    cn: usize,
+) {
     {
-        let ch = &mut gs.characters[cn];
+        let ch = &mut characters[cn];
 
         if ch.citem as usize == item_idx {
             ch.citem = 0;
@@ -57,35 +70,41 @@ pub(super) fn take_item_from_char(gs: &mut GameState, item_idx: usize, cn: usize
         }
     }
 
-    gs.items[item_idx].x = 0;
-    gs.items[item_idx].y = 0;
-    gs.items[item_idx].carried = 0;
-    gs.do_update_char(cn);
+    items[item_idx].x = 0;
+    items[item_idx].y = 0;
+    items[item_idx].carried = 0;
+    do_update_char(characters, cn);
 }
 
 /// Replaces a consumed potion with an empty flask while preserving its slot.
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state containing the consumed potion.
+/// * `items` - Item table.
+/// * `item_templates` - Item template table.
 /// * `cn` - Character carrying the consumed potion.
 /// * `item_idx` - Item index of the consumed potion.
 ///
 /// # Returns
 ///
 /// * `true` when the item was a known potion and was replaced, otherwise `false`.
-fn replace_consumed_potion_with_flask(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
-    if !POTION_TEMPLATE_IDS.contains(&(gs.items[item_idx].temp as usize)) {
+fn replace_consumed_potion_with_flask(
+    items: &mut [core::types::Item],
+    item_templates: &[core::types::Item],
+    cn: usize,
+    item_idx: usize,
+) -> bool {
+    if !POTION_TEMPLATE_IDS.contains(&(items[item_idx].temp as usize)) {
         return false;
     }
 
-    let mut flask = gs.item_templates[IT_FLASK];
+    let mut flask = item_templates[IT_FLASK];
     flask.temp = IT_FLASK as u16;
     flask.carried = cn as u16;
     flask.x = 0;
     flask.y = 0;
     flask.flags |= ItemFlags::IF_UPDATE.bits();
-    gs.items[item_idx] = flask;
+    items[item_idx] = flask;
     true
 }
 
@@ -103,19 +122,19 @@ impl StackSlot {
     ///
     /// # Arguments
     ///
-    /// * `gs` - Active game state.
+    /// * `characters` - Character table.
     /// * `cn` - Carrying character.
     /// * `item_idx` - Item to locate.
     ///
     /// # Returns
     ///
     /// * The cursor or backpack slot holding the item, or `None`.
-    fn find(gs: &GameState, cn: usize, item_idx: usize) -> Option<Self> {
-        if gs.characters[cn].citem as usize == item_idx {
+    fn find(characters: &[core::types::Character], cn: usize, item_idx: usize) -> Option<Self> {
+        if characters[cn].citem as usize == item_idx {
             return Some(Self::Cursor);
         }
         (0..40)
-            .find(|&n| gs.characters[cn].item[n] as usize == item_idx)
+            .find(|&n| characters[cn].item[n] as usize == item_idx)
             .map(Self::Backpack)
     }
 
@@ -177,7 +196,7 @@ fn isolate_one_from_stack(
     if stack == 0 || gs.items[stack].stack_count() < 2 {
         return None;
     }
-    let single = gs.split_item_stack(stack, 1)?;
+    let single = split_item_stack(&mut gs.items, &mut gs.characters, stack, 1)?;
     gs.items[single].carried = cn as u16;
     slot.set(gs, cn, single);
     Some((stack, single))
@@ -200,7 +219,10 @@ fn restore_stack(gs: &mut GameState, cn: usize, slot: StackSlot, (rest, single):
     let now = slot.get(gs, cn);
     slot.set(gs, cn, rest);
     gs.characters[cn].set_do_update_flags();
-    if now != 0 && !(now == single && gs.merge_item_stack(single, rest, 0) > 0) {
+    if now != 0
+        && !(now == single
+            && merge_item_stack(&mut gs.items, &gs.item_templates, single, rest, 0) > 0)
+    {
         gs.stash_loose_item(cn, now);
     }
 }
@@ -226,7 +248,9 @@ pub fn use_driver(gs: &mut GameState, cn: usize, item_idx: usize, carried: bool)
         use_unstacked(gs, cn, item_idx, carried);
         return;
     }
-    let used_slot = carried.then(|| StackSlot::find(gs, cn, item_idx)).flatten();
+    let used_slot = carried
+        .then(|| StackSlot::find(&gs.characters, cn, item_idx))
+        .flatten();
     let used_split = used_slot.and_then(|slot| isolate_one_from_stack(gs, cn, slot));
     let cursor_split = if matches!(used_slot, Some(StackSlot::Cursor)) {
         None
@@ -301,7 +325,7 @@ fn use_unstacked(gs: &mut GameState, cn: usize, item_idx: usize, carried: bool) 
                 gs.characters[cn].item[slot] = citem_idx as u32;
                 gs.characters[cn].citem = item_idx as u32;
                 if use_soulstone(gs, cn, citem_idx) {
-                    gs.do_update_char(cn);
+                    do_update_char(&mut gs.characters, cn);
                     return;
                 }
                 gs.characters[cn].item[slot] = item_idx as u32;
@@ -364,7 +388,9 @@ fn use_unstacked(gs: &mut GameState, cn: usize, item_idx: usize, carried: bool) 
             3 => {
                 // Lock-pick - special message
                 if cn != 0 {
-                    gs.do_character_log(
+                    do_character_log(
+                        &gs.characters,
+                        &mut gs.outbox,
                         cn,
                         core::types::FontColor::Red,
                         "You use cannot the lock-pick directly. Hold it under your mouse cursor and click on the door...\n",
@@ -386,10 +412,25 @@ fn use_unstacked(gs: &mut GameState, cn: usize, item_idx: usize, carried: bool) 
             15 => use_labyrinth(gs, cn, item_idx),
             16 => use_ladder(gs, cn, item_idx),
             17 => rat_eye(gs, cn, item_idx),
-            18 => skua_protect(gs, cn, item_idx),
+            18 => skua_protect(
+                &gs.map,
+                &mut gs.items,
+                &gs.item_templates,
+                &mut gs.characters,
+                &mut gs.outbox,
+                cn,
+                item_idx,
+            ),
             19 => use_lever(gs, cn, item_idx),
             20 => use_door(gs, cn, item_idx),
-            21 => use_spawn(gs, cn, item_idx),
+            21 => use_spawn(
+                &mut gs.items,
+                &mut gs.characters,
+                &gs.character_templates,
+                &mut gs.effects,
+                cn,
+                item_idx,
+            ),
             22 => use_pile(gs, cn, item_idx),
             23 => teleport2(gs, cn, item_idx),
             24 => build_ring(gs, cn, item_idx),
@@ -407,9 +448,24 @@ fn use_unstacked(gs: &mut GameState, cn: usize, item_idx: usize, carried: bool) 
             36 => false, // magic portal 1 in lab13
             37 => false, // traps
             38 => false, // magic portal 2 in lab13
-            39 => purple_protect(gs, cn, item_idx),
+            39 => purple_protect(
+                &gs.map,
+                &mut gs.items,
+                &gs.item_templates,
+                &mut gs.characters,
+                &mut gs.outbox,
+                cn,
+                item_idx,
+            ),
             40 => false, // seyan'du sword
-            41 => use_shrine(gs, cn, item_idx),
+            41 => use_shrine(
+                &mut gs.items,
+                &mut gs.characters,
+                &mut gs.effects,
+                &mut gs.outbox,
+                cn,
+                item_idx,
+            ),
             42 => use_create_item3(gs, cn, item_idx),
             43 => false, // spiderweb
             44 => use_kill_undead(gs, cn, item_idx),
@@ -417,9 +473,9 @@ fn use_unstacked(gs: &mut GameState, cn: usize, item_idx: usize, carried: bool) 
             46 => teleport3(gs, cn, item_idx),
             47 => false, // arena portal
             48 => spell_scroll(gs, cn, item_idx),
-            49 => use_blook_pentagram(gs, cn, item_idx),
+            49 => use_blook_pentagram(&mut gs.items, &gs.characters, &mut gs.outbox, cn, item_idx),
             50 => use_create_npc(gs, cn, item_idx),
-            51 => use_rotate(gs, cn, item_idx),
+            51 => use_rotate(&mut gs.items, cn, item_idx),
             52 => false, // personal item
             53 => use_create_item(gs, cn, item_idx),
             54 => use_create_item(gs, cn, item_idx),
@@ -427,13 +483,19 @@ fn use_unstacked(gs: &mut GameState, cn: usize, item_idx: usize, carried: bool) 
             56 => false, // greenling green ball
             57 => explorer_point(gs, cn, item_idx),
             58 => use_grolm(gs, cn, item_idx),
-            59 => use_create_gold(gs, cn, item_idx),
+            59 => use_create_gold(&gs.items, &mut gs.characters, &mut gs.outbox, cn, item_idx),
             61 => use_lab8_key(gs, cn, item_idx),
             63 => use_lab8_shrine(gs, cn, item_idx),
             64 => use_lab8_moneyshrine(gs, cn, item_idx),
             65 => crate::lab9::lab9_use_switch(gs, cn, item_idx as i32),
             66 => crate::lab9::lab9_use_door(gs, cn, item_idx as i32),
-            67 => use_garbage(gs, cn, item_idx),
+            67 => use_garbage(
+                &mut gs.items,
+                &mut gs.characters,
+                &mut gs.outbox,
+                cn,
+                item_idx,
+            ),
             68 => use_soulstone(gs, cn, item_idx),
             69 => false,
             _ => {
@@ -459,7 +521,7 @@ fn use_unstacked(gs: &mut GameState, cn: usize, item_idx: usize, carried: bool) 
             }
 
             // Ensure client update for the acting character
-            gs.do_update_char(cn);
+            do_update_char(&mut gs.characters, cn);
         }
     }
 
@@ -490,7 +552,13 @@ fn use_unstacked(gs: &mut GameState, cn: usize, item_idx: usize, carried: bool) 
         gs.items[item_idx].active = 0;
 
         if light0 != light1 && it_x > 0 {
-            gs.do_add_light(
+            do_add_light(
+                &mut gs.map,
+                &gs.items,
+                &gs.characters,
+                &gs.globals,
+                &mut gs.see_map,
+                &mut gs.vis,
                 i32::from(it_x),
                 i32::from(it_y),
                 i32::from(light0) - i32::from(light1),
@@ -499,7 +567,7 @@ fn use_unstacked(gs: &mut GameState, cn: usize, item_idx: usize, carried: bool) 
 
         if carried {
             gs.items[item_idx].flags |= core::constants::ItemFlags::IF_UPDATE.bits();
-            gs.do_update_char(cn);
+            do_update_char(&mut gs.characters, cn);
         }
 
         if cn != 0 && !carried {
@@ -520,7 +588,13 @@ fn use_unstacked(gs: &mut GameState, cn: usize, item_idx: usize, carried: bool) 
         gs.items[item_idx].active = duration;
 
         if light0 != light1 && it_x > 0 {
-            gs.do_add_light(
+            do_add_light(
+                &mut gs.map,
+                &gs.items,
+                &gs.characters,
+                &gs.globals,
+                &mut gs.see_map,
+                &mut gs.vis,
                 i32::from(it_x),
                 i32::from(it_y),
                 i32::from(light1) - i32::from(light0),
@@ -529,7 +603,7 @@ fn use_unstacked(gs: &mut GameState, cn: usize, item_idx: usize, carried: bool) 
 
         if carried {
             gs.items[item_idx].flags |= core::constants::ItemFlags::IF_UPDATE.bits();
-            gs.do_update_char(cn);
+            do_update_char(&mut gs.characters, cn);
         }
 
         if cn != 0 && !carried {
@@ -551,7 +625,9 @@ fn use_unstacked(gs: &mut GameState, cn: usize, item_idx: usize, carried: bool) 
     let min_rank = gs.items[item_idx].min_rank;
     let curr_rank = { core::ranks::points2rank(gs.characters[cn].points_tot as u32) };
     if i32::from(min_rank) > curr_rank as i32 {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Red,
             "You're not experienced enough to use this.\n",
@@ -585,13 +661,21 @@ fn use_unstacked(gs: &mut GameState, cn: usize, item_idx: usize, carried: bool) 
     // If item grants a spell-like effect, apply it
     let duration = gs.items[item_idx].duration;
     if duration != 0 {
-        driver::spell_from_item(gs, cn, item_idx);
+        driver::spell_from_item(
+            &gs.map,
+            &mut gs.items,
+            &gs.item_templates,
+            &mut gs.characters,
+            &mut gs.outbox,
+            cn,
+            item_idx,
+        );
     }
 
     // Potions leave their reusable container in the same cursor or inventory
     // slot. Other use-destroy items are removed normally.
-    if !replace_consumed_potion_with_flask(gs, cn, item_idx) {
-        God::take_from_char(gs, item_idx, cn);
+    if !replace_consumed_potion_with_flask(&mut gs.items, &gs.item_templates, cn, item_idx) {
+        God::take_from_char(&mut gs.items, &mut gs.characters, item_idx, cn);
         gs.items[item_idx].used = USE_EMPTY;
     }
 
@@ -604,7 +688,10 @@ fn use_unstacked(gs: &mut GameState, cn: usize, item_idx: usize, carried: bool) 
                 i32::from(gs.characters[cn].y),
             )
         };
-        gs.do_area_log(
+        do_area_log(
+            &gs.map,
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             0,
             x,
@@ -616,7 +703,9 @@ fn use_unstacked(gs: &mut GameState, cn: usize, item_idx: usize, carried: bool) 
                 item_reference
             ),
         );
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Red,
             &format!("You were killed by {}.\n", item_reference),
@@ -624,7 +713,7 @@ fn use_unstacked(gs: &mut GameState, cn: usize, item_idx: usize, carried: bool) 
         gs.do_character_killed(cn, 0, true);
     }
 
-    gs.do_update_char(cn);
+    do_update_char(&mut gs.characters, cn);
 }
 
 #[cfg(test)]

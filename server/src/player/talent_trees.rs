@@ -10,6 +10,7 @@
 //!   player's class, looks up the requested node, validates
 //!   prerequisites and cost, and debits a point.
 
+use crate::state::logging::do_character_log;
 use core::{
     skills::{MAX_SKILLS, Skill, SkillIndex},
     string_operations::c_string_to_str,
@@ -21,7 +22,6 @@ use core::{
     types::{Character, Class},
 };
 
-use crate::game_state::GameState;
 use crate::points;
 
 /// Top-level "spend a point on a talent" entry point.
@@ -32,7 +32,7 @@ use crate::points;
 ///
 /// # Arguments
 ///
-/// * `gs` - Mutable game state.
+/// * `characters` - Character table.
 /// * `cn` - Character slot index of the player learning the talent.
 /// * `slot` - Packed slot of the node being learned.
 ///
@@ -40,8 +40,12 @@ use crate::points;
 ///
 /// * `Ok(())` on a successful learn.
 /// * `Err(reason)` on any validation failure.
-pub fn learn_talent(gs: &mut GameState, cn: usize, slot: TalentRef) -> Result<(), String> {
-    let class = Class::from(gs.characters[cn].kindred);
+pub fn learn_talent(
+    characters: &mut [core::types::Character],
+    cn: usize,
+    slot: TalentRef,
+) -> Result<(), String> {
+    let class = Class::from(characters[cn].kindred);
     let tree = tree_for(class).ok_or_else(|| format!("No talent tree for class {:?}", class))?;
     let node: &TalentNode =
         find_node(tree, slot).ok_or_else(|| format!("Unknown talent slot {:?}", slot))?;
@@ -54,7 +58,7 @@ pub fn learn_talent(gs: &mut GameState, cn: usize, slot: TalentRef) -> Result<()
         ));
     }
 
-    let mut updated_talents = gs.characters[cn].future1;
+    let mut updated_talents = characters[cn].future1;
     {
         let talents = &mut updated_talents;
 
@@ -77,10 +81,10 @@ pub fn learn_talent(gs: &mut GameState, cn: usize, slot: TalentRef) -> Result<()
         apply_talent_point(talents, node.slot)?;
     }
 
-    dispatch_immediate_effect(cn, gs, node.effect)?;
-    gs.characters[cn].future1 = updated_talents;
+    dispatch_immediate_effect(cn, characters, node.effect)?;
+    characters[cn].future1 = updated_talents;
 
-    gs.do_update_char(cn);
+    crate::state::stats::do_update_char(characters, cn);
 
     Ok(())
 }
@@ -95,8 +99,8 @@ pub fn learn_talent(gs: &mut GameState, cn: usize, slot: TalentRef) -> Result<()
 ///
 /// # Arguments
 ///
+/// * `characters` - Character table.
 /// * `cn` - Character slot index.
-/// * `gs` - Mutable game state.
 /// * `effect` - The effect to dispatch.
 ///
 /// # Returns
@@ -105,17 +109,17 @@ pub fn learn_talent(gs: &mut GameState, cn: usize, slot: TalentRef) -> Result<()
 /// * `Err` if the underlying mutation rejects the request.
 fn dispatch_immediate_effect(
     cn: usize,
-    gs: &mut GameState,
+    characters: &mut [core::types::Character],
     effect: TalentEffect,
 ) -> Result<(), String> {
     match effect {
-        TalentEffect::GrantSkill { skill, profile } => grant_skill(cn, gs, skill, profile),
+        TalentEffect::GrantSkill { skill, profile } => grant_skill(cn, characters, skill, profile),
         TalentEffect::ReplaceSkill { from, to, profile } => {
-            replace_skill(cn, gs, from, to, profile)
+            replace_skill(cn, characters, from, to, profile)
         }
         TalentEffect::Composite { effects } => {
             for effect in effects {
-                dispatch_immediate_effect(cn, gs, *effect)?;
+                dispatch_immediate_effect(cn, characters, *effect)?;
             }
             Ok(())
         }
@@ -148,8 +152,8 @@ fn dispatch_immediate_effect(
 ///
 /// # Arguments
 ///
+/// * `characters` - Character table.
 /// * `cn` - Character slot index.
-/// * `game_state` - Mutable game state.
 /// * `skill` - Skill to grant or raise.
 /// * `profile` - Base floor, max value and raise difficulty declared by the
 ///   granting talent node.
@@ -159,12 +163,12 @@ fn dispatch_immediate_effect(
 /// * `Ok(())` — granting is always accepted.
 fn grant_skill(
     cn: usize,
-    game_state: &mut GameState,
+    characters: &mut [core::types::Character],
     skill: Skill,
     profile: TalentSkillProfile,
 ) -> Result<(), String> {
     let idx = skill as usize;
-    let ch = &mut game_state.characters[cn];
+    let ch = &mut characters[cn];
 
     let base_idx = SkillIndex::BaseValue as usize;
     if ch.skill[idx][base_idx] > 0 {
@@ -327,39 +331,52 @@ pub fn apply_template_skills(
 ///
 /// # Arguments
 ///
-/// * `gs` - Mutable game state.
+/// * `items` - Item table.
+/// * `characters` - Character table.
+/// * `character_templates` - Character template table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
+/// * `talent_primary_hit_counts` - Per-character primary-hit counters for talents.
 /// * `cn` - Character slot index whose talents are being reset.
-pub fn reset_talents(gs: &mut GameState, cn: usize) {
-    let class = Class::from(gs.characters[cn].kindred);
+pub fn reset_talents(
+    items: &mut [core::types::Item],
+    characters: &mut [core::types::Character],
+    character_templates: &[core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    talent_primary_hit_counts: &mut [u8],
+    cn: usize,
+) {
+    let class = Class::from(characters[cn].kindred);
 
     if let Some(tree) = tree_for(class) {
         for node in tree.nodes {
             if is_talent_spent(
-                &gs.characters[cn].future1,
+                &characters[cn].future1,
                 node.slot.mask,
                 node.slot.layer as usize,
             ) {
-                dispatch_undo_effect(cn, gs, node.effect);
+                dispatch_undo_effect(cn, characters, character_templates, node.effect);
             }
         }
     }
 
-    reset_talent_points(&mut gs.characters[cn].future1);
+    reset_talent_points(&mut characters[cn].future1);
 
     // A weapon held off-hand only via a talent must come off with the talent.
-    let off_hand = gs.characters[cn].worn[core::constants::WN_LHAND] as usize;
+    let off_hand = characters[cn].worn[core::constants::WN_LHAND] as usize;
     if off_hand != 0
-        && !crate::state::player_actions::off_hand_accepts(&gs.characters[cn], &gs.items[off_hand])
+        && !crate::state::player_actions::off_hand_accepts(&characters[cn], &items[off_hand])
     {
-        let ch = &mut gs.characters[cn];
+        let ch = &mut characters[cn];
         ch.worn[core::constants::WN_LHAND] = 0;
         if let Some(slot) = ch.item.iter().position(|&it| it == 0) {
             ch.item[slot] = off_hand as u32;
         } else if ch.citem == 0 {
             ch.citem = off_hand as u32;
         } else {
-            gs.items[off_hand].used = core::constants::USE_EMPTY;
-            gs.do_character_log(
+            items[off_hand].used = core::constants::USE_EMPTY;
+            do_character_log(
+                characters,
+                outbox,
                 cn,
                 core::types::FontColor::Red,
                 "Your off-hand weapon was destroyed: you had no room to hold it.\n",
@@ -367,17 +384,17 @@ pub fn reset_talents(gs: &mut GameState, cn: usize) {
             log::info!(
                 "Destroyed off-hand item {} of character {} on talent reset (no room)",
                 off_hand,
-                gs.characters[cn].get_name()
+                characters[cn].get_name()
             );
         }
     }
 
-    if let Some(count) = gs.talent_primary_hit_counts.get_mut(cn) {
+    if let Some(count) = talent_primary_hit_counts.get_mut(cn) {
         *count = 0;
     }
 
     // Also sets the character's update flags.
-    gs.remove_spells(cn);
+    crate::state::stats::remove_spells(items, characters, cn);
 }
 
 /// Erase every trace of talent progression from a character.
@@ -402,25 +419,30 @@ pub fn reset_talents(gs: &mut GameState, cn: usize) {
 ///
 /// # Arguments
 ///
-/// * `gs` - Mutable game state.
+/// * `characters` - Character table.
+/// * `talent_primary_hit_counts` - Per-character primary-hit counters for talents.
 /// * `cn` - Character slot index whose talent progression is being erased.
-pub fn wipe_talents(gs: &mut GameState, cn: usize) {
-    let class = Class::from(gs.characters[cn].kindred);
-    let ownership = talent_skill_ownership(class, &gs.characters[cn].future1);
+pub fn wipe_talents(
+    characters: &mut [core::types::Character],
+    talent_primary_hit_counts: &mut [u8],
+    cn: usize,
+) {
+    let class = Class::from(characters[cn].kindred);
+    let ownership = talent_skill_ownership(class, &characters[cn].future1);
 
     for idx in 0..MAX_SKILLS {
         if ownership.is_granted(idx) || ownership.is_replaced(idx) {
-            gs.characters[cn].skill[idx] = [0; SkillIndex::MaxIndex as usize];
+            characters[cn].skill[idx] = [0; SkillIndex::MaxIndex as usize];
         }
     }
 
-    gs.characters[cn].future1 = [0; 25];
+    characters[cn].future1 = [0; 25];
 
-    if let Some(count) = gs.talent_primary_hit_counts.get_mut(cn) {
+    if let Some(count) = talent_primary_hit_counts.get_mut(cn) {
         *count = 0;
     }
 
-    gs.characters[cn].set_do_update_flags();
+    characters[cn].set_do_update_flags();
 }
 
 /// Reverse the learning-time portion of a [`TalentEffect`].
@@ -433,18 +455,26 @@ pub fn wipe_talents(gs: &mut GameState, cn: usize) {
 ///
 /// # Arguments
 ///
+/// * `characters` - Character table.
+/// * `character_templates` - Character template table.
 /// * `cn` - Character slot index.
-/// * `gs` - Mutable game state.
 /// * `effect` - The effect to reverse.
-fn dispatch_undo_effect(cn: usize, gs: &mut GameState, effect: TalentEffect) {
+fn dispatch_undo_effect(
+    cn: usize,
+    characters: &mut [core::types::Character],
+    character_templates: &[core::types::Character],
+    effect: TalentEffect,
+) {
     match effect {
-        TalentEffect::GrantSkill { skill, profile } => ungrant_skill(cn, gs, skill, profile),
+        TalentEffect::GrantSkill { skill, profile } => {
+            ungrant_skill(cn, characters, character_templates, skill, profile);
+        }
         TalentEffect::ReplaceSkill { from, to, .. } => {
-            restore_replaced_skill(cn, gs, to, from);
+            restore_replaced_skill(cn, characters, character_templates, to, from);
         }
         TalentEffect::Composite { effects } => {
             for effect in effects {
-                dispatch_undo_effect(cn, gs, *effect);
+                dispatch_undo_effect(cn, characters, character_templates, *effect);
             }
         }
         TalentEffect::Passive
@@ -480,8 +510,8 @@ fn dispatch_undo_effect(cn: usize, gs: &mut GameState, effect: TalentEffect) {
 ///
 /// # Arguments
 ///
+/// * `characters` - Character table.
 /// * `cn` - Character slot index.
-/// * `game_state` - Mutable game state.
 /// * `from` - Skill row to remove while the talent state is active.
 /// * `to` - Skill row to populate from `from`.
 /// * `profile` - Base floor, max value and raise difficulty for `to`.
@@ -492,7 +522,7 @@ fn dispatch_undo_effect(cn: usize, gs: &mut GameState, effect: TalentEffect) {
 /// * `Err` when `to` already has a base value and would be overwritten.
 fn replace_skill(
     cn: usize,
-    game_state: &mut GameState,
+    characters: &mut [core::types::Character],
     from: Skill,
     to: Skill,
     profile: TalentSkillProfile,
@@ -510,7 +540,7 @@ fn replace_skill(
     let dynamic_idx = SkillIndex::DynamicModifier as usize;
     let total_idx = SkillIndex::TotalValue as usize;
 
-    let ch = &mut game_state.characters[cn];
+    let ch = &mut characters[cn];
     if ch.skill[to_idx][base_idx] > 0 {
         return Err(format!(
             "Character {} already has replacement skill {:?}",
@@ -562,11 +592,18 @@ fn replace_skill(
 ///
 /// # Arguments
 ///
+/// * `characters` - Character table.
+/// * `character_templates` - Character template table.
 /// * `cn` - Character slot index.
-/// * `game_state` - Mutable game state.
 /// * `to` - Replacement skill row being removed.
 /// * `from` - Superseded skill row being restored.
-fn restore_replaced_skill(cn: usize, game_state: &mut GameState, to: Skill, from: Skill) {
+fn restore_replaced_skill(
+    cn: usize,
+    characters: &mut [core::types::Character],
+    character_templates: &[core::types::Character],
+    to: Skill,
+    from: Skill,
+) {
     let to_idx = to as usize;
     let from_idx = from as usize;
     if to_idx == from_idx {
@@ -578,12 +615,11 @@ fn restore_replaced_skill(cn: usize, game_state: &mut GameState, to: Skill, from
     let max_idx = SkillIndex::MaxValue as usize;
     let diff_idx = SkillIndex::RaiseDifficulty as usize;
 
-    let template_row = game_state
-        .character_templates
-        .get(game_state.characters[cn].temp as usize)
+    let template_row = character_templates
+        .get(characters[cn].temp as usize)
         .map(|template| template.skill[from_idx]);
 
-    let ch = &mut game_state.characters[cn];
+    let ch = &mut characters[cn];
     let to_row = ch.skill[to_idx];
 
     let restored_max = match template_row {
@@ -638,31 +674,37 @@ fn restore_replaced_skill(cn: usize, game_state: &mut GameState, to: Skill, from
 ///
 /// # Arguments
 ///
+/// * `characters` - Character table.
+/// * `character_templates` - Character template table.
 /// * `cn` - Character slot index.
-/// * `game_state` - Mutable game state.
 /// * `skill` - Talent-granted skill to remove.
 /// * `profile` - Profile the granting node declared, whose `base` marks the
 ///   floor below which no experience was ever spent.
-fn ungrant_skill(cn: usize, game_state: &mut GameState, skill: Skill, profile: TalentSkillProfile) {
+fn ungrant_skill(
+    cn: usize,
+    characters: &mut [core::types::Character],
+    character_templates: &[core::types::Character],
+    skill: Skill,
+    profile: TalentSkillProfile,
+) {
     let idx = skill as usize;
     let base_idx = SkillIndex::BaseValue as usize;
     let max_idx = SkillIndex::MaxValue as usize;
     let diff_idx = SkillIndex::RaiseDifficulty as usize;
 
-    let base = i32::from(game_state.characters[cn].skill[idx][base_idx]);
+    let base = i32::from(characters[cn].skill[idx][base_idx]);
     if base == 0 {
         return;
     }
 
-    let diff = i32::from(game_state.characters[cn].skill[idx][diff_idx]);
+    let diff = i32::from(characters[cn].skill[idx][diff_idx]);
 
-    let native_row = game_state
-        .character_templates
-        .get(game_state.characters[cn].temp as usize)
+    let native_row = character_templates
+        .get(characters[cn].temp as usize)
         .map(|template| template.skill[idx])
         .filter(|row| row[base_idx] != 0);
     if let Some(row) = native_row {
-        let ch = &mut game_state.characters[cn];
+        let ch = &mut characters[cn];
         let max = i32::from(row[max_idx]);
         if base > max {
             // Refund the levels above the native cap, like a template re-stamp.
@@ -691,7 +733,7 @@ fn ungrant_skill(cn: usize, game_state: &mut GameState, skill: Skill, profile: T
         refund = refund.saturating_add(points::skill_needed(value, diff));
     }
 
-    let ch = &mut game_state.characters[cn];
+    let ch = &mut characters[cn];
     ch.points = ch.points.saturating_add(refund);
     ch.skill[idx][base_idx] = 0;
     ch.skill[idx][SkillIndex::MaxValue as usize] = 0;
@@ -709,7 +751,9 @@ fn ungrant_skill(cn: usize, game_state: &mut GameState, skill: Skill, profile: T
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game_state::GameState;
     use crate::god::God;
+    use crate::state::player_actions::do_swap_item;
     use crate::test_helpers::{add_test_player, with_test_gs};
     use core::constants::{CharacterFlags, USE_ACTIVE};
     use core::skills::{
@@ -961,7 +1005,13 @@ mod tests {
     fn grant_skill_sets_base_to_profile_base_when_unset() {
         with_test_gs(|gs| {
             let cn = 1;
-            grant_skill(cn, gs, Skill::Stealth, TalentSkillProfile::DEFAULT_NON_MERC).unwrap();
+            grant_skill(
+                cn,
+                &mut gs.characters,
+                Skill::Stealth,
+                TalentSkillProfile::DEFAULT_NON_MERC,
+            )
+            .unwrap();
             assert_eq!(
                 gs.characters[cn].skill[Skill::Stealth as usize][SkillIndex::BaseValue as usize],
                 1
@@ -977,7 +1027,7 @@ mod tests {
                 .with_max(60)
                 .with_difficulty(9);
 
-            grant_skill(cn, gs, Skill::Stealth, profile).unwrap();
+            grant_skill(cn, &mut gs.characters, Skill::Stealth, profile).unwrap();
 
             let skill = &gs.characters[cn].skill[Skill::Stealth as usize];
             assert_eq!(skill[SkillIndex::MaxValue as usize], 60);
@@ -995,7 +1045,7 @@ mod tests {
 
             grant_skill(
                 cn,
-                gs,
+                &mut gs.characters,
                 Skill::Stealth,
                 TalentSkillProfile::DEFAULT_NON_MERC
                     .with_max(60)
@@ -1021,7 +1071,7 @@ mod tests {
 
             grant_skill(
                 cn,
-                gs,
+                &mut gs.characters,
                 Skill::Meditate,
                 TalentSkillProfile::DEFAULT_NON_MERC.with_base(5),
             )
@@ -1048,7 +1098,7 @@ mod tests {
 
             grant_skill(
                 cn,
-                gs,
+                &mut gs.characters,
                 Skill::Meditate,
                 TalentSkillProfile::DEFAULT_NON_MERC.with_base(5),
             )
@@ -1073,7 +1123,8 @@ mod tests {
         with_test_gs(|gs| {
             let cn = 1;
             give_class_and_points(gs, cn, KIN_MERCENARY, 1);
-            learn_talent(gs, cn, mercenary_slot("Gunpowder Flash")).expect("root learn");
+            learn_talent(&mut gs.characters, cn, mercenary_slot("Gunpowder Flash"))
+                .expect("root learn");
             let t = &gs.characters[cn].future1;
             assert_eq!(t[TALENT_POINTS_INDEX], 0);
             assert!(is_talent_spent(t, 0b0000_0010, 1));
@@ -1085,7 +1136,8 @@ mod tests {
         with_test_gs(|gs| {
             let cn = 1;
             give_class_and_points(gs, cn, KIN_MERCENARY, 1);
-            let err = learn_talent(gs, cn, mercenary_slot("Dodge Boost I")).unwrap_err();
+            let err =
+                learn_talent(&mut gs.characters, cn, mercenary_slot("Dodge Boost I")).unwrap_err();
             assert!(err.to_lowercase().contains("prereq"), "got: {err}");
             let t = &gs.characters[cn].future1;
             assert_eq!(t[TALENT_POINTS_INDEX], 1, "point must not be consumed");
@@ -1097,8 +1149,8 @@ mod tests {
         with_test_gs(|gs| {
             let cn = 1;
             give_class_and_points(gs, cn, KIN_MERCENARY, 2);
-            learn_talent(gs, cn, mercenary_slot("Gunpowder Flash")).unwrap();
-            learn_talent(gs, cn, mercenary_slot("Dodge Boost I")).unwrap();
+            learn_talent(&mut gs.characters, cn, mercenary_slot("Gunpowder Flash")).unwrap();
+            learn_talent(&mut gs.characters, cn, mercenary_slot("Dodge Boost I")).unwrap();
             let t = &gs.characters[cn].future1;
             assert_eq!(t[TALENT_POINTS_INDEX], 0);
             assert!(is_talent_spent(t, 0b0000_0010, 2));
@@ -1110,8 +1162,8 @@ mod tests {
         with_test_gs(|gs| {
             let cn = 1;
             give_class_and_points(gs, cn, KIN_MERCENARY, 2);
-            learn_talent(gs, cn, mercenary_slot("Gunpowder Flash")).unwrap();
-            let err = learn_talent(gs, cn, mercenary_slot("Parasite")).unwrap_err();
+            learn_talent(&mut gs.characters, cn, mercenary_slot("Gunpowder Flash")).unwrap();
+            let err = learn_talent(&mut gs.characters, cn, mercenary_slot("Parasite")).unwrap_err();
             assert!(err.contains("already learned in this layer"), "got: {err}");
             let t = &gs.characters[cn].future1;
             assert_eq!(t[TALENT_POINTS_INDEX], 1);
@@ -1123,7 +1175,8 @@ mod tests {
         with_test_gs(|gs| {
             let cn = 1;
             give_class_and_points(gs, cn, KIN_MERCENARY, 0);
-            let err = learn_talent(gs, cn, mercenary_slot("Gunpowder Flash")).unwrap_err();
+            let err = learn_talent(&mut gs.characters, cn, mercenary_slot("Gunpowder Flash"))
+                .unwrap_err();
             assert!(err.to_lowercase().contains("not enough"), "got: {err}");
         });
     }
@@ -1133,8 +1186,9 @@ mod tests {
         with_test_gs(|gs| {
             let cn = 1;
             give_class_and_points(gs, cn, KIN_MERCENARY, 2);
-            learn_talent(gs, cn, mercenary_slot("Gunpowder Flash")).unwrap();
-            let err = learn_talent(gs, cn, mercenary_slot("Gunpowder Flash")).unwrap_err();
+            learn_talent(&mut gs.characters, cn, mercenary_slot("Gunpowder Flash")).unwrap();
+            let err = learn_talent(&mut gs.characters, cn, mercenary_slot("Gunpowder Flash"))
+                .unwrap_err();
             assert!(err.to_lowercase().contains("already learned"), "got: {err}");
             let t = &gs.characters[cn].future1;
             assert_eq!(t[TALENT_POINTS_INDEX], 1);
@@ -1146,7 +1200,7 @@ mod tests {
         with_test_gs(|gs| {
             let cn = 1;
             give_class_and_points(gs, cn, KIN_MERCENARY, 1);
-            let err = learn_talent(gs, cn, slot(23, 0b1000_0000)).unwrap_err();
+            let err = learn_talent(&mut gs.characters, cn, slot(23, 0b1000_0000)).unwrap_err();
             assert!(err.to_lowercase().contains("unknown talent"), "got: {err}");
         });
     }
@@ -1163,7 +1217,7 @@ mod tests {
             }
             gs.characters[cn].attrib[Attribute::Strength as usize]
                 [SkillIndex::BaseValue as usize] = 50;
-            learn_talent(gs, cn, mercenary_slot("Strength Boost I")).unwrap();
+            learn_talent(&mut gs.characters, cn, mercenary_slot("Strength Boost I")).unwrap();
             assert_eq!(
                 gs.characters[cn].attrib[Attribute::Strength as usize]
                     [SkillIndex::BaseValue as usize],
@@ -1190,7 +1244,12 @@ mod tests {
                 gs.characters[cn].future1[layer] |= 0b0000_0001;
             }
 
-            learn_talent(gs, cn, templar_slot("Meditative Discipline")).unwrap();
+            learn_talent(
+                &mut gs.characters,
+                cn,
+                templar_slot("Meditative Discipline"),
+            )
+            .unwrap();
 
             assert_eq!(
                 gs.characters[cn].skill[Skill::Meditate as usize][SkillIndex::BaseValue as usize],
@@ -1217,7 +1276,7 @@ mod tests {
             gs.characters[cn].skill[Skill::Warcry as usize][SkillIndex::RaiseDifficulty as usize] =
                 5;
 
-            learn_talent(gs, cn, templar_slot("Inner Strength")).unwrap();
+            learn_talent(&mut gs.characters, cn, templar_slot("Inner Strength")).unwrap();
 
             assert_eq!(
                 gs.characters[cn].skill[Skill::Warcry as usize][SkillIndex::BaseValue as usize],
@@ -1245,7 +1304,7 @@ mod tests {
             }
             gs.characters[cn].skill[Skill::Warcry as usize][SkillIndex::BaseValue as usize] = 12;
 
-            learn_talent(gs, cn, templar_slot("Holy Fury")).unwrap();
+            learn_talent(&mut gs.characters, cn, templar_slot("Holy Fury")).unwrap();
 
             assert_eq!(
                 gs.characters[cn].skill[Skill::Warcry as usize][SkillIndex::BaseValue as usize],
@@ -1271,10 +1330,17 @@ mod tests {
             gs.characters[cn].skill[Skill::Warcry as usize][SkillIndex::MaxValue as usize] = 100;
             gs.characters[cn].skill[Skill::Warcry as usize][SkillIndex::RaiseDifficulty as usize] =
                 5;
-            learn_talent(gs, cn, templar_slot("Inner Strength")).unwrap();
+            learn_talent(&mut gs.characters, cn, templar_slot("Inner Strength")).unwrap();
             gs.characters[cn].skill[SK_INNER_STRENGTH][SkillIndex::BaseValue as usize] = 20;
 
-            reset_talents(gs, cn);
+            reset_talents(
+                &mut gs.items,
+                &mut gs.characters,
+                &gs.character_templates,
+                &mut gs.outbox,
+                &mut gs.talent_primary_hit_counts,
+                cn,
+            );
 
             assert_eq!(
                 gs.characters[cn].skill[Skill::Warcry as usize][SkillIndex::BaseValue as usize],
@@ -1299,7 +1365,7 @@ mod tests {
             gs.characters[cn].skill[SK_CURSE][SkillIndex::MaxValue as usize] = 100;
             gs.characters[cn].skill[SK_CURSE][SkillIndex::RaiseDifficulty as usize] = 7;
 
-            learn_talent(gs, cn, mercenary_slot("Contagion")).unwrap();
+            learn_talent(&mut gs.characters, cn, mercenary_slot("Contagion")).unwrap();
 
             assert_eq!(
                 gs.characters[cn].skill[SK_CURSE][SkillIndex::BaseValue as usize],
@@ -1331,7 +1397,8 @@ mod tests {
             gs.characters[cn].skill[SK_CURSE][SkillIndex::BaseValue as usize] = 14;
             gs.characters[cn].skill[SK_CONTAGION][SkillIndex::BaseValue as usize] = 2;
 
-            let err = learn_talent(gs, cn, mercenary_slot("Contagion")).unwrap_err();
+            let err =
+                learn_talent(&mut gs.characters, cn, mercenary_slot("Contagion")).unwrap_err();
 
             assert!(err.contains("already has replacement skill"), "got: {err}");
             assert_eq!(gs.characters[cn].future1[TALENT_POINTS_INDEX], 1);
@@ -1364,10 +1431,17 @@ mod tests {
             gs.characters[cn].skill[SK_CURSE][SkillIndex::MaxValue as usize] = 80;
             gs.characters[cn].skill[SK_CURSE][SkillIndex::RaiseDifficulty as usize] = 7;
 
-            learn_talent(gs, cn, mercenary_slot("Contagion")).unwrap();
+            learn_talent(&mut gs.characters, cn, mercenary_slot("Contagion")).unwrap();
             gs.characters[cn].skill[SK_CONTAGION][SkillIndex::BaseValue as usize] = 90;
 
-            reset_talents(gs, cn);
+            reset_talents(
+                &mut gs.items,
+                &mut gs.characters,
+                &gs.character_templates,
+                &mut gs.outbox,
+                &mut gs.talent_primary_hit_counts,
+                cn,
+            );
 
             assert_eq!(
                 gs.characters[cn].skill[SK_CONTAGION][SkillIndex::BaseValue as usize],
@@ -1397,7 +1471,7 @@ mod tests {
             gs.characters[cn].skill[SK_BLAST][SkillIndex::MaxValue as usize] = 100;
             gs.characters[cn].skill[SK_BLAST][SkillIndex::RaiseDifficulty as usize] = 5;
 
-            learn_talent(gs, cn, harakim_slot("Lava Blast")).unwrap();
+            learn_talent(&mut gs.characters, cn, harakim_slot("Lava Blast")).unwrap();
 
             assert_eq!(
                 gs.characters[cn].skill[SK_BLAST][SkillIndex::BaseValue as usize],
@@ -1424,7 +1498,7 @@ mod tests {
             let cn = 1;
             give_class_and_points(gs, cn, KIN_HARAKIM, 1);
 
-            learn_talent(gs, cn, harakim_slot("Lava Blast")).unwrap();
+            learn_talent(&mut gs.characters, cn, harakim_slot("Lava Blast")).unwrap();
 
             assert_eq!(
                 gs.characters[cn].skill[SK_LAVA_BLAST][SkillIndex::BaseValue as usize],
@@ -1451,7 +1525,7 @@ mod tests {
             gs.characters[cn].skill[SK_BLAST][SkillIndex::MaxValue as usize] = 250;
             gs.characters[cn].skill[SK_BLAST][SkillIndex::RaiseDifficulty as usize] = 3;
 
-            learn_talent(gs, cn, harakim_slot("Lava Blast")).unwrap();
+            learn_talent(&mut gs.characters, cn, harakim_slot("Lava Blast")).unwrap();
 
             // Investment carries over, but tuning comes from the talent node.
             assert_eq!(
@@ -1488,11 +1562,18 @@ mod tests {
             gs.characters[cn].skill[SK_BLAST][SkillIndex::MaxValue as usize] = 80;
             gs.characters[cn].skill[SK_BLAST][SkillIndex::RaiseDifficulty as usize] = 7;
 
-            learn_talent(gs, cn, harakim_slot("Lava Blast")).unwrap();
+            learn_talent(&mut gs.characters, cn, harakim_slot("Lava Blast")).unwrap();
             // Train the replacement past the template's cap.
             gs.characters[cn].skill[SK_LAVA_BLAST][SkillIndex::BaseValue as usize] = 90;
 
-            reset_talents(gs, cn);
+            reset_talents(
+                &mut gs.items,
+                &mut gs.characters,
+                &gs.character_templates,
+                &mut gs.outbox,
+                &mut gs.talent_primary_hit_counts,
+                cn,
+            );
 
             assert_eq!(
                 gs.characters[cn].skill[SK_LAVA_BLAST][SkillIndex::BaseValue as usize],
@@ -1525,7 +1606,7 @@ mod tests {
             gs.characters[cn].skill[SK_BLAST][SkillIndex::BaseValue as usize] = 4;
             gs.characters[cn].skill[SK_LAVA_BLAST][SkillIndex::BaseValue as usize] = 2;
 
-            let err = learn_talent(gs, cn, harakim_slot("Lava Blast")).unwrap_err();
+            let err = learn_talent(&mut gs.characters, cn, harakim_slot("Lava Blast")).unwrap_err();
 
             assert!(err.contains("already has replacement skill"), "got: {err}");
             assert_eq!(gs.characters[cn].future1[TALENT_POINTS_INDEX], 1);
@@ -1549,10 +1630,17 @@ mod tests {
             gs.characters[cn].skill[SK_BLAST][SkillIndex::BaseValue as usize] = 4;
             gs.characters[cn].skill[SK_BLAST][SkillIndex::MaxValue as usize] = 100;
             gs.characters[cn].skill[SK_BLAST][SkillIndex::RaiseDifficulty as usize] = 5;
-            learn_talent(gs, cn, harakim_slot("Lava Blast")).unwrap();
+            learn_talent(&mut gs.characters, cn, harakim_slot("Lava Blast")).unwrap();
             gs.characters[cn].skill[SK_LAVA_BLAST][SkillIndex::BaseValue as usize] = 6;
 
-            reset_talents(gs, cn);
+            reset_talents(
+                &mut gs.items,
+                &mut gs.characters,
+                &gs.character_templates,
+                &mut gs.outbox,
+                &mut gs.talent_primary_hit_counts,
+                cn,
+            );
 
             assert_eq!(
                 gs.characters[cn].skill[SK_BLAST][SkillIndex::BaseValue as usize],
@@ -1586,7 +1674,7 @@ mod tests {
             gs.characters[cn].skill[Skill::Stun as usize][SkillIndex::MaxValue as usize] = 100;
             gs.characters[cn].skill[Skill::Stun as usize][SkillIndex::RaiseDifficulty as usize] = 3;
 
-            learn_talent(gs, cn, harakim_slot("Ice Stun")).unwrap();
+            learn_talent(&mut gs.characters, cn, harakim_slot("Ice Stun")).unwrap();
 
             assert_eq!(
                 gs.characters[cn].skill[Skill::Stun as usize][SkillIndex::BaseValue as usize],
@@ -1620,7 +1708,7 @@ mod tests {
                 gs.characters[cn].future1[layer] |= 0b0000_0001;
             }
 
-            learn_talent(gs, cn, harakim_slot("Element Switching")).unwrap();
+            learn_talent(&mut gs.characters, cn, harakim_slot("Element Switching")).unwrap();
 
             assert_eq!(
                 gs.characters[cn].skill[SK_ELEMENT_SWITCHING][SkillIndex::BaseValue as usize],
@@ -1642,7 +1730,12 @@ mod tests {
                 gs.characters[cn].future1[layer] |= 0b0000_0010;
             }
 
-            learn_talent(gs, cn, harakim_slot("Spellcaster Kindred Spirit")).unwrap();
+            learn_talent(
+                &mut gs.characters,
+                cn,
+                harakim_slot("Spellcaster Kindred Spirit"),
+            )
+            .unwrap();
 
             assert_eq!(
                 gs.characters[cn].skill[Skill::SpellcasterKindredSpirit as usize]
@@ -1665,7 +1758,7 @@ mod tests {
             gs.characters[cn].attrib[Attribute::Agility as usize][SkillIndex::BaseValue as usize] =
                 40;
 
-            learn_talent(gs, cn, templar_slot("Warlord Ascendancy")).unwrap();
+            learn_talent(&mut gs.characters, cn, templar_slot("Warlord Ascendancy")).unwrap();
             gs.really_update_char(cn);
 
             assert_eq!(
@@ -1735,7 +1828,7 @@ mod tests {
             give_class_and_points(gs, cn, KIN_MERCENARY, 1);
             gs.characters[cn].flags &= !CharacterFlags::Update.bits();
 
-            learn_talent(gs, cn, mercenary_slot("Gunpowder Flash")).unwrap();
+            learn_talent(&mut gs.characters, cn, mercenary_slot("Gunpowder Flash")).unwrap();
 
             assert_ne!(gs.characters[cn].flags & CharacterFlags::Update.bits(), 0);
         });
@@ -1746,8 +1839,8 @@ mod tests {
         with_test_gs(|gs| {
             let cn = 1;
             give_class_and_points(gs, cn, KIN_MERCENARY, 2);
-            learn_talent(gs, cn, mercenary_slot("Gunpowder Flash")).unwrap();
-            learn_talent(gs, cn, mercenary_slot("Dodge Boost I")).unwrap();
+            learn_talent(&mut gs.characters, cn, mercenary_slot("Gunpowder Flash")).unwrap();
+            learn_talent(&mut gs.characters, cn, mercenary_slot("Dodge Boost I")).unwrap();
             let t = &mut gs.characters[cn].future1;
             assert_eq!(t[TALENT_POINTS_INDEX], 0);
             reset_talent_points(t);
@@ -1762,11 +1855,18 @@ mod tests {
         with_test_gs(|gs| {
             let cn = 1;
             give_class_and_points(gs, cn, KIN_MERCENARY, 2);
-            learn_talent(gs, cn, mercenary_slot("Gunpowder Flash")).unwrap();
-            learn_talent(gs, cn, mercenary_slot("Dodge Boost I")).unwrap();
+            learn_talent(&mut gs.characters, cn, mercenary_slot("Gunpowder Flash")).unwrap();
+            learn_talent(&mut gs.characters, cn, mercenary_slot("Dodge Boost I")).unwrap();
             assert_eq!(gs.characters[cn].future1[TALENT_POINTS_INDEX], 0);
 
-            reset_talents(gs, cn);
+            reset_talents(
+                &mut gs.items,
+                &mut gs.characters,
+                &gs.character_templates,
+                &mut gs.outbox,
+                &mut gs.talent_primary_hit_counts,
+                cn,
+            );
 
             let t = &gs.characters[cn].future1;
             assert_eq!(t[TALENT_POINTS_INDEX], 2);
@@ -1780,7 +1880,7 @@ mod tests {
         with_test_gs(|gs| {
             let cn = 1;
             give_class_and_points(gs, cn, KIN_TEMPLAR, 1);
-            learn_talent(gs, cn, templar_slot("Renewal")).unwrap();
+            learn_talent(&mut gs.characters, cn, templar_slot("Renewal")).unwrap();
 
             let idx = Skill::RainsOfRenewal as usize;
             assert_eq!(
@@ -1788,7 +1888,14 @@ mod tests {
                 1
             );
 
-            reset_talents(gs, cn);
+            reset_talents(
+                &mut gs.items,
+                &mut gs.characters,
+                &gs.character_templates,
+                &mut gs.outbox,
+                &mut gs.talent_primary_hit_counts,
+                cn,
+            );
 
             assert_eq!(
                 gs.characters[cn].skill[idx][SkillIndex::BaseValue as usize],
@@ -1824,12 +1931,12 @@ mod tests {
     /// Learn Renewal + Sun's Blessing and train both to `base`.
     fn templar_with_trained_talent_skills(gs: &mut GameState, cn: usize, base: u16) {
         give_class_and_points(gs, cn, KIN_TEMPLAR, 2);
-        learn_talent(gs, cn, templar_slot("Renewal")).unwrap();
+        learn_talent(&mut gs.characters, cn, templar_slot("Renewal")).unwrap();
         // Satisfy the prerequisite layers leading up to Sun's Blessing.
         for layer in 2..=4 {
             gs.characters[cn].future1[layer] |= 0b0000_0001;
         }
-        learn_talent(gs, cn, templar_slot("Sun's Blessing")).unwrap();
+        learn_talent(&mut gs.characters, cn, templar_slot("Sun's Blessing")).unwrap();
 
         for idx in [Skill::RainsOfRenewal as usize, Skill::SunsBlessing as usize] {
             gs.characters[cn].skill[idx][SkillIndex::BaseValue as usize] = base;
@@ -1862,7 +1969,7 @@ mod tests {
                     "arching must leave talent-granted skill {idx} raisable"
                 );
                 assert!(
-                    gs.do_raise_skill(cn, idx as i32),
+                    crate::state::stats::do_raise_skill(&mut gs.characters, cn, idx as i32),
                     "talent-granted skill {idx} must still be raisable after arching"
                 );
             }
@@ -1877,7 +1984,7 @@ mod tests {
             gs.characters[cn].skill[SK_BLAST][SkillIndex::BaseValue as usize] = 20;
             gs.characters[cn].skill[SK_BLAST][SkillIndex::MaxValue as usize] = 100;
             gs.characters[cn].skill[SK_BLAST][SkillIndex::RaiseDifficulty as usize] = 5;
-            learn_talent(gs, cn, harakim_slot("Lava Blast")).unwrap();
+            learn_talent(&mut gs.characters, cn, harakim_slot("Lava Blast")).unwrap();
 
             install_template(gs, ARCH_HARAKIM_TEMPLATE, KIN_ARCHHARAKIM);
             // The arch template natively knows Blast.
@@ -1898,7 +2005,11 @@ mod tests {
                 20
             );
             gs.characters[cn].points = 10_000_000;
-            assert!(gs.do_raise_skill(cn, SK_LAVA_BLAST as i32));
+            assert!(crate::state::stats::do_raise_skill(
+                &mut gs.characters,
+                cn,
+                SK_LAVA_BLAST as i32
+            ));
         });
     }
 
@@ -1910,7 +2021,7 @@ mod tests {
             install_template(gs, TEMPLAR_TEMPLATE, KIN_TEMPLAR);
             gs.characters[cn].temp = TEMPLAR_TEMPLATE as u16;
 
-            crate::populate::pop_skill(gs);
+            crate::populate::pop_skill(&mut gs.characters, &gs.character_templates);
 
             gs.characters[cn].points = 10_000_000;
             for idx in [Skill::RainsOfRenewal as usize, Skill::SunsBlessing as usize] {
@@ -1920,7 +2031,7 @@ mod tests {
                     "pop_skill must not wipe talent-granted skill {idx}"
                 );
                 assert!(
-                    gs.do_raise_skill(cn, idx as i32),
+                    crate::state::stats::do_raise_skill(&mut gs.characters, cn, idx as i32),
                     "talent-granted skill {idx} must still be raisable after pop_skill"
                 );
             }
@@ -1958,19 +2069,34 @@ mod tests {
             let cn = 1;
             give_class_and_points(gs, cn, KIN_TEMPLAR, 1);
             gs.characters[cn].points = 100;
-            learn_talent(gs, cn, templar_slot("Renewal")).unwrap();
+            learn_talent(&mut gs.characters, cn, templar_slot("Renewal")).unwrap();
 
             let idx = Skill::RainsOfRenewal as usize;
             // Raise the granted skill from base 1 -> 3, spending 1 + 2 = 3 exp.
-            assert!(gs.do_raise_skill(cn, idx as i32));
-            assert!(gs.do_raise_skill(cn, idx as i32));
+            assert!(crate::state::stats::do_raise_skill(
+                &mut gs.characters,
+                cn,
+                idx as i32
+            ));
+            assert!(crate::state::stats::do_raise_skill(
+                &mut gs.characters,
+                cn,
+                idx as i32
+            ));
             assert_eq!(
                 gs.characters[cn].skill[idx][SkillIndex::BaseValue as usize],
                 3
             );
             assert_eq!(gs.characters[cn].points, 97);
 
-            reset_talents(gs, cn);
+            reset_talents(
+                &mut gs.items,
+                &mut gs.characters,
+                &gs.character_templates,
+                &mut gs.outbox,
+                &mut gs.talent_primary_hit_counts,
+                cn,
+            );
 
             // Skill removed and the 3 experience returned to the pool.
             assert_eq!(
@@ -1988,7 +2114,14 @@ mod tests {
             give_class_and_points(gs, cn, KIN_TEMPLAR, 1);
             gs.talent_primary_hit_counts[cn] = 4;
 
-            reset_talents(gs, cn);
+            reset_talents(
+                &mut gs.items,
+                &mut gs.characters,
+                &gs.character_templates,
+                &mut gs.outbox,
+                &mut gs.talent_primary_hit_counts,
+                cn,
+            );
 
             assert_eq!(gs.talent_primary_hit_counts[cn], 0);
         });
@@ -2003,7 +2136,14 @@ mod tests {
             gs.items[spell_item].used = core::constants::USE_ACTIVE;
             gs.characters[cn].spell[3] = spell_item as u32;
 
-            reset_talents(gs, cn);
+            reset_talents(
+                &mut gs.items,
+                &mut gs.characters,
+                &gs.character_templates,
+                &mut gs.outbox,
+                &mut gs.talent_primary_hit_counts,
+                cn,
+            );
 
             assert!(gs.characters[cn].spell.iter().all(|&s| s == 0));
             assert_eq!(gs.items[spell_item].used, core::constants::USE_EMPTY);
@@ -2016,10 +2156,17 @@ mod tests {
             let cn = 1;
             give_class_and_points(gs, cn, KIN_MERCENARY, 2);
             let points_before = gs.characters[cn].points;
-            learn_talent(gs, cn, mercenary_slot("Gunpowder Flash")).unwrap();
-            learn_talent(gs, cn, mercenary_slot("Dodge Boost I")).unwrap();
+            learn_talent(&mut gs.characters, cn, mercenary_slot("Gunpowder Flash")).unwrap();
+            learn_talent(&mut gs.characters, cn, mercenary_slot("Dodge Boost I")).unwrap();
 
-            reset_talents(gs, cn);
+            reset_talents(
+                &mut gs.items,
+                &mut gs.characters,
+                &gs.character_templates,
+                &mut gs.outbox,
+                &mut gs.talent_primary_hit_counts,
+                cn,
+            );
 
             // Stat/dodge talents are recomputed from bits, so resetting must not
             // touch the experience pool.
@@ -2040,7 +2187,8 @@ mod tests {
 
             ungrant_skill(
                 cn,
-                gs,
+                &mut gs.characters,
+                &gs.character_templates,
                 Skill::RainsOfRenewal,
                 TalentSkillProfile::DEFAULT_NON_MERC,
             );
@@ -2066,7 +2214,8 @@ mod tests {
 
             ungrant_skill(
                 cn,
-                gs,
+                &mut gs.characters,
+                &gs.character_templates,
                 Skill::Meditate,
                 TalentSkillProfile::DEFAULT_NON_MERC.with_base(3),
             );
@@ -2083,7 +2232,8 @@ mod tests {
             gs.characters[cn].points = 42;
             ungrant_skill(
                 cn,
-                gs,
+                &mut gs.characters,
+                &gs.character_templates,
                 Skill::RainsOfRenewal,
                 TalentSkillProfile::DEFAULT_NON_MERC,
             );
@@ -2155,7 +2305,8 @@ mod tests {
 
             God::racechange(gs, cn, SEYAN_DU_TEMPLATE as i32);
 
-            let (_, remaining) = crate::player::seyan_runes::rune_state(gs, cn);
+            let (_, remaining) =
+                crate::player::seyan_runes::rune_state(&gs.characters, &gs.globals, cn);
             assert_eq!(
                 remaining, 0,
                 "a freshly race-changed character must not start on a rune-swap cooldown"
@@ -2225,8 +2376,8 @@ mod tests {
                 50;
             grant_talent_points(&mut gs.characters[cn].future1, 2);
 
-            learn_talent(gs, cn, seyan_du_slot("Wellspring")).unwrap();
-            learn_talent(gs, cn, seyan_du_slot("Fleet Hands")).unwrap();
+            learn_talent(&mut gs.characters, cn, seyan_du_slot("Wellspring")).unwrap();
+            learn_talent(&mut gs.characters, cn, seyan_du_slot("Fleet Hands")).unwrap();
 
             let bonuses = talent_stat_bonuses(
                 gs.characters[cn].kindred,
@@ -2247,7 +2398,7 @@ mod tests {
             gs.characters[cn].skill[SK_BLAST][SkillIndex::BaseValue as usize] = 20;
             gs.characters[cn].skill[SK_BLAST][SkillIndex::MaxValue as usize] = 100;
             gs.characters[cn].skill[SK_BLAST][SkillIndex::RaiseDifficulty as usize] = 5;
-            learn_talent(gs, cn, harakim_slot("Lava Blast")).unwrap();
+            learn_talent(&mut gs.characters, cn, harakim_slot("Lava Blast")).unwrap();
 
             install_template(gs, SEYAN_DU_TEMPLATE, KIN_SEYAN_DU);
             God::racechange(gs, cn, SEYAN_DU_TEMPLATE as i32);
@@ -2271,9 +2422,9 @@ mod tests {
             install_template(gs, SEYAN_DU_TEMPLATE, KIN_SEYAN_DU);
             give_class_and_points(gs, cn, KIN_SEYAN_DU, 3);
 
-            learn_talent(gs, cn, seyan_du_slot("Wellspring")).unwrap();
-            learn_talent(gs, cn, seyan_du_slot("Piercing Will")).unwrap();
-            learn_talent(gs, cn, seyan_du_slot("Aura of Despair")).unwrap();
+            learn_talent(&mut gs.characters, cn, seyan_du_slot("Wellspring")).unwrap();
+            learn_talent(&mut gs.characters, cn, seyan_du_slot("Piercing Will")).unwrap();
+            learn_talent(&mut gs.characters, cn, seyan_du_slot("Aura of Despair")).unwrap();
 
             let skill = &gs.characters[cn].skill[SK_AURA_CURSE];
             assert_eq!(skill[SkillIndex::BaseValue as usize], 1);
@@ -2289,7 +2440,7 @@ mod tests {
 
             gs.characters[cn].points = 10_000_000;
             assert!(
-                gs.do_raise_skill(cn, SK_AURA_CURSE as i32),
+                crate::state::stats::do_raise_skill(&mut gs.characters, cn, SK_AURA_CURSE as i32),
                 "Aura of Despair should accept skill-point raises"
             );
         });
@@ -2302,9 +2453,9 @@ mod tests {
             install_template(gs, SEYAN_DU_TEMPLATE, KIN_SEYAN_DU);
             give_class_and_points(gs, cn, KIN_SEYAN_DU, 3);
 
-            learn_talent(gs, cn, seyan_du_slot("Second Wind")).unwrap();
-            learn_talent(gs, cn, seyan_du_slot("Fleet Hands")).unwrap();
-            learn_talent(gs, cn, seyan_du_slot("War Banner")).unwrap();
+            learn_talent(&mut gs.characters, cn, seyan_du_slot("Second Wind")).unwrap();
+            learn_talent(&mut gs.characters, cn, seyan_du_slot("Fleet Hands")).unwrap();
+            learn_talent(&mut gs.characters, cn, seyan_du_slot("War Banner")).unwrap();
 
             let skill = &gs.characters[cn].skill[SK_AURA_WAR_BANNER];
             assert_eq!(skill[SkillIndex::BaseValue as usize], 1);
@@ -2320,7 +2471,11 @@ mod tests {
 
             gs.characters[cn].points = 10_000_000;
             assert!(
-                gs.do_raise_skill(cn, SK_AURA_WAR_BANNER as i32),
+                crate::state::stats::do_raise_skill(
+                    &mut gs.characters,
+                    cn,
+                    SK_AURA_WAR_BANNER as i32
+                ),
                 "War Banner should accept skill-point raises"
             );
         });
@@ -2342,13 +2497,39 @@ mod tests {
             gs.items[dagger].flags = (ItemFlags::IF_TAKE | ItemFlags::IF_WP_DAGGER).bits();
 
             gs.characters[cn].citem = dagger as u32;
-            assert_eq!(gs.do_swap_item(cn, WN_LHAND), -1, "no talent, no off-hand");
+            assert_eq!(
+                do_swap_item(
+                    &mut gs.items,
+                    &mut gs.characters,
+                    &mut gs.outbox,
+                    cn,
+                    WN_LHAND
+                ),
+                -1,
+                "no talent, no off-hand"
+            );
 
-            learn_talent(gs, cn, mercenary_slot("Gunpowder Flash")).unwrap();
-            assert_eq!(gs.do_swap_item(cn, WN_LHAND), WN_LHAND as i32);
+            learn_talent(&mut gs.characters, cn, mercenary_slot("Gunpowder Flash")).unwrap();
+            assert_eq!(
+                do_swap_item(
+                    &mut gs.items,
+                    &mut gs.characters,
+                    &mut gs.outbox,
+                    cn,
+                    WN_LHAND
+                ),
+                WN_LHAND as i32
+            );
             assert_eq!(gs.characters[cn].worn[WN_LHAND], dagger as u32);
 
-            reset_talents(gs, cn);
+            reset_talents(
+                &mut gs.items,
+                &mut gs.characters,
+                &gs.character_templates,
+                &mut gs.outbox,
+                &mut gs.talent_primary_hit_counts,
+                cn,
+            );
             assert_eq!(gs.characters[cn].worn[WN_LHAND], 0);
             assert!(gs.characters[cn].item.contains(&(dagger as u32)));
         });
@@ -2363,7 +2544,7 @@ mod tests {
             with_test_gs(move |gs| {
                 let (cn, _nr) = add_test_player(gs);
                 give_class_and_points(gs, cn, KIN_MERCENARY, 1);
-                learn_talent(gs, cn, mercenary_slot("Gunpowder Flash")).unwrap();
+                learn_talent(&mut gs.characters, cn, mercenary_slot("Gunpowder Flash")).unwrap();
                 let dagger = 50;
                 gs.items[dagger] = core::types::Item::default();
                 gs.items[dagger].used = USE_ACTIVE;
@@ -2375,7 +2556,14 @@ mod tests {
                     gs.characters[cn].citem = 98;
                 }
 
-                reset_talents(gs, cn);
+                reset_talents(
+                    &mut gs.items,
+                    &mut gs.characters,
+                    &gs.character_templates,
+                    &mut gs.outbox,
+                    &mut gs.talent_primary_hit_counts,
+                    cn,
+                );
 
                 assert_eq!(gs.characters[cn].worn[WN_LHAND], 0);
                 assert!(!gs.characters[cn].item.contains(&(dagger as u32)));
@@ -2411,7 +2599,7 @@ mod tests {
             gs.characters[untrained] = gs.characters[trained];
             for cn in [trained, untrained] {
                 give_class_and_points(gs, cn, KIN_MERCENARY, 1);
-                learn_talent(gs, cn, mercenary_slot("Gunpowder Flash")).unwrap();
+                learn_talent(&mut gs.characters, cn, mercenary_slot("Gunpowder Flash")).unwrap();
             }
             gs.characters[trained].skill[surround][base] = 30;
 
@@ -2425,7 +2613,14 @@ mod tests {
             );
 
             let points_before = gs.characters[trained].points;
-            reset_talents(gs, trained);
+            reset_talents(
+                &mut gs.items,
+                &mut gs.characters,
+                &gs.character_templates,
+                &mut gs.outbox,
+                &mut gs.talent_primary_hit_counts,
+                trained,
+            );
             let row = gs.characters[trained].skill[surround];
             assert_eq!((row[base], row[max], row[diff]), (30, 105, 5));
             assert_eq!(

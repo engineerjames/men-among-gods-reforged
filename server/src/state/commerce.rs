@@ -1,3 +1,7 @@
+use crate::state::inventory::{do_item_value, do_maygive};
+use crate::state::logging::do_character_log;
+use crate::state::stacking::{merge_item_stack, split_item_stack};
+use crate::state::visibility::do_char_can_see;
 use core::constants::{CharacterFlags, ItemFlags, TICKS};
 use core::skills;
 use core::string_operations::c_string_to_str;
@@ -11,35 +15,6 @@ use crate::god::God;
 const DEPOT_RENT_PERCENT: i32 = 0;
 
 impl GameState {
-    /// Calculates adjusted price based on character's barter skill.
-    ///
-    /// # Arguments
-    ///
-    /// * `cn` - Character index
-    /// * `opr` - Original price of the item
-    /// * `flag` - 1 if merchant is selling (player buying), 0 if merchant is buying (player selling)
-    ///
-    /// # Returns
-    ///
-    /// Adjusted price after applying barter skill.
-    pub(crate) fn barter(&mut self, cn: usize, opr: i32, flag: i32) -> i32 {
-        let barter_skill = i32::from(self.characters[cn].skill[skills::SK_BARTER][5]);
-
-        if flag != 0 {
-            // Merchant is selling (player is buying)
-            // Higher skill = lower price
-            let calculated = opr * 4 - (opr * barter_skill) / 50;
-            // Price can't go below original price
-            if calculated < opr { opr } else { calculated }
-        } else {
-            // Merchant is buying (player is selling)
-            // Higher skill = higher price for player
-            let calculated = opr / 4 + (opr * barter_skill) / 200;
-            // Price can't go above original price
-            if calculated > opr { opr } else { calculated }
-        }
-    }
-
     /// Handles shopping interactions between a character and a merchant or corpse.
     ///
     /// # Arguments
@@ -67,7 +42,18 @@ impl GameState {
         }
 
         // For living merchants, check visibility
-        if !is_body && self.do_char_can_see(cn, co) == 0 {
+        if !is_body
+            && do_char_can_see(
+                &self.map,
+                &self.items,
+                &self.characters,
+                &self.globals,
+                &mut self.see_map,
+                &mut self.vis,
+                cn,
+                co,
+            ) == 0
+        {
             return;
         }
 
@@ -96,7 +82,13 @@ impl GameState {
         if citem != 0 && is_merchant {
             // Check if trying to sell money
             if citem & 0x80000000 != 0 {
-                self.do_character_log(cn, FontColor::Green, "You want to sell money? Weird!\n");
+                do_character_log(
+                    &self.characters,
+                    &mut self.outbox,
+                    cn,
+                    FontColor::Green,
+                    "You want to sell money? Weird!\n",
+                );
                 return;
             }
 
@@ -132,7 +124,9 @@ impl GameState {
 
             if !accepts {
                 let merchant_name = self.characters[co].get_name().to_owned();
-                self.do_character_log(
+                do_character_log(
+                    &self.characters,
+                    &mut self.outbox,
                     cn,
                     FontColor::Green,
                     &format!("{} doesn't buy those.\n", merchant_name),
@@ -142,16 +136,16 @@ impl GameState {
 
             // Calculate price with barter; a stack sells as a whole.
             let count = self.items[item_idx].stack_count();
-            let value = self.do_item_value(item_idx);
-            let price = self
-                .barter(cn, value as i32, 0)
-                .saturating_mul(count as i32);
+            let value = do_item_value(&self.items, item_idx);
+            let price = barter(&self.characters, cn, value as i32, 0).saturating_mul(count as i32);
 
             // Check if merchant can afford it
             let merchant_gold = self.characters[co].gold;
             if merchant_gold < price {
                 let merchant_ref = self.characters[co].get_reference().to_owned();
-                self.do_character_log(
+                do_character_log(
+                    &self.characters,
+                    &mut self.outbox,
                     cn,
                     FontColor::Green,
                     &format!("{} cannot afford that.\n", merchant_ref),
@@ -190,7 +184,9 @@ impl GameState {
             } else {
                 format!("a {item_ref}")
             };
-            self.do_character_log(
+            do_character_log(
+                &self.characters,
+                &mut self.outbox,
                 cn,
                 FontColor::Yellow,
                 &format!("You sold {} for {}G {}S.\n", what, price / 100, price % 100),
@@ -216,12 +212,14 @@ impl GameState {
 
                     if item_idx != 0 {
                         let price = if is_merchant {
-                            let value = self.do_item_value(item_idx);
-                            let pr = self.barter(cn, value as i32, 1);
+                            let value = do_item_value(&self.items, item_idx);
+                            let pr = barter(&self.characters, cn, value as i32, 1);
 
                             let player_gold = self.characters[cn].gold;
                             if player_gold < pr {
-                                self.do_character_log(
+                                do_character_log(
+                                    &self.characters,
+                                    &mut self.outbox,
                                     cn,
                                     FontColor::Green,
                                     "You cannot afford that.\n",
@@ -235,12 +233,22 @@ impl GameState {
 
                         // Merchants sell one item off a stack per click.
                         let item_idx = if is_merchant && self.items[item_idx].stack_count() > 1 {
-                            let Some(single) = self.split_item_stack(item_idx, 1) else {
+                            let Some(single) = split_item_stack(
+                                &mut self.items,
+                                &mut self.characters,
+                                item_idx,
+                                1,
+                            ) else {
                                 return;
                             };
                             single
                         } else {
-                            if !God::take_from_char(self, item_idx, co) {
+                            if !God::take_from_char(
+                                &mut self.items,
+                                &mut self.characters,
+                                item_idx,
+                                co,
+                            ) {
                                 log::error!(
                                     "do_shop_char: god_take_from_char({}, {}) failed",
                                     item_idx,
@@ -269,7 +277,9 @@ impl GameState {
                                     price % 100
                                 );
 
-                                self.do_character_log(
+                                do_character_log(
+                                    &self.characters,
+                                    &mut self.outbox,
                                     cn,
                                     FontColor::Yellow,
                                     &format!(
@@ -293,7 +303,9 @@ impl GameState {
                             } else {
                                 let item_name = self.items[item_idx].get_name().to_owned();
 
-                                self.do_character_log(
+                                do_character_log(
+                                    &self.characters,
+                                    &mut self.outbox,
                                     cn,
                                     FontColor::Yellow,
                                     &format!("You took a {}.\n", item_name),
@@ -307,7 +319,9 @@ impl GameState {
                                 c_string_to_str(&self.items[item_idx].reference).to_owned();
 
                             if is_merchant {
-                                self.do_character_log(
+                                do_character_log(
+                                    &self.characters,
+                                    &mut self.outbox,
                                     cn,
                                     FontColor::Green,
                                     &format!(
@@ -316,7 +330,9 @@ impl GameState {
                                     ),
                                 );
                             } else {
-                                self.do_character_log(
+                                do_character_log(
+                                    &self.characters,
+                                    &mut self.outbox,
                                     cn,
                                     FontColor::Green,
                                     &format!(
@@ -334,7 +350,12 @@ impl GameState {
                         let item_idx = self.characters[co].worn[worn_slot] as usize;
 
                         if item_idx != 0 {
-                            God::take_from_char(self, item_idx, co);
+                            God::take_from_char(
+                                &mut self.items,
+                                &mut self.characters,
+                                item_idx,
+                                co,
+                            );
 
                             let gave_success = God::give_character_item(self, cn, item_idx);
 
@@ -345,7 +366,9 @@ impl GameState {
 
                                 chlog!(cn, "Took {} from corpse", item_name);
 
-                                self.do_character_log(
+                                do_character_log(
+                                    &self.characters,
+                                    &mut self.outbox,
                                     cn,
                                     FontColor::Yellow,
                                     &format!("You took a {}.\n", item_ref),
@@ -357,7 +380,9 @@ impl GameState {
                                 let item_ref =
                                     c_string_to_str(&self.items[item_idx].reference).to_owned();
 
-                                self.do_character_log(
+                                do_character_log(
+                                    &self.characters,
+                                    &mut self.outbox,
                                     cn,
                                     FontColor::Green,
                                     &format!(
@@ -374,7 +399,12 @@ impl GameState {
                         let item_idx = self.characters[co].citem as usize;
 
                         if item_idx != 0 {
-                            if !God::take_from_char(self, item_idx, co) {
+                            if !God::take_from_char(
+                                &mut self.items,
+                                &mut self.characters,
+                                item_idx,
+                                co,
+                            ) {
                                 log::error!(
                                     "do_shop_char: god_take_from_char({}, {}) failed",
                                     item_idx,
@@ -392,7 +422,9 @@ impl GameState {
 
                                 chlog!(cn, "Took {} from corpse", item_name);
 
-                                self.do_character_log(
+                                do_character_log(
+                                    &self.characters,
+                                    &mut self.outbox,
                                     cn,
                                     FontColor::Yellow,
                                     &format!("You took a {}.\n", item_ref),
@@ -409,7 +441,9 @@ impl GameState {
                                 let item_ref =
                                     c_string_to_str(&self.items[item_idx].reference).to_owned();
 
-                                self.do_character_log(
+                                do_character_log(
+                                    &self.characters,
+                                    &mut self.outbox,
                                     cn,
                                     FontColor::Green,
                                     &format!(
@@ -436,7 +470,9 @@ impl GameState {
                                 corpse_gold % 100
                             );
 
-                            self.do_character_log(
+                            do_character_log(
+                                &self.characters,
+                                &mut self.outbox,
                                 cn,
                                 FontColor::Yellow,
                                 &format!(
@@ -461,8 +497,20 @@ impl GameState {
                         let item_desc =
                             c_string_to_str(&self.items[item_idx].description).to_owned();
 
-                        self.do_character_log(cn, FontColor::Yellow, &format!("{}:\n", item_name));
-                        self.do_character_log(cn, FontColor::Yellow, &format!("{}\n", item_desc));
+                        do_character_log(
+                            &self.characters,
+                            &mut self.outbox,
+                            cn,
+                            FontColor::Yellow,
+                            &format!("{}:\n", item_name),
+                        );
+                        do_character_log(
+                            &self.characters,
+                            &mut self.outbox,
+                            cn,
+                            FontColor::Yellow,
+                            &format!("{}\n", item_desc),
+                        );
                     }
                 } else if exam_nr < 60 {
                     // Worn item description (only for corpses), slots 0-19
@@ -477,12 +525,16 @@ impl GameState {
                             let item_desc =
                                 c_string_to_str(&self.items[item_idx].description).to_owned();
 
-                            self.do_character_log(
+                            do_character_log(
+                                &self.characters,
+                                &mut self.outbox,
                                 cn,
                                 FontColor::Yellow,
                                 &format!("{}:\n", item_name),
                             );
-                            self.do_character_log(
+                            do_character_log(
+                                &self.characters,
+                                &mut self.outbox,
                                 cn,
                                 FontColor::Yellow,
                                 &format!("{}\n", item_desc),
@@ -499,12 +551,16 @@ impl GameState {
                             let item_desc =
                                 c_string_to_str(&self.items[item_idx].description).to_owned();
 
-                            self.do_character_log(
+                            do_character_log(
+                                &self.characters,
+                                &mut self.outbox,
                                 cn,
                                 FontColor::Yellow,
                                 &format!("{}:\n", item_name),
                             );
-                            self.do_character_log(
+                            do_character_log(
+                                &self.characters,
+                                &mut self.outbox,
                                 cn,
                                 FontColor::Yellow,
                                 &format!("{}\n", item_desc),
@@ -522,175 +578,6 @@ impl GameState {
 
         // Refresh the character/corpse display
         self.do_look_char(cn, co, 0, autoloot, 1);
-    }
-
-    /// Port of `do_depot_cost(int in)` from `svr_do.cpp`
-    ///
-    /// Calculates the storage cost for depositing an item in the depot.
-    /// Cost is based on item value, power, special flags, and the current rent rate.
-    ///
-    /// # Arguments
-    /// * `item_idx` - The index of the item to calculate depot cost for
-    ///
-    /// # Returns
-    /// * Storage cost in silver per Astonian day
-    pub(crate) fn do_depot_cost(&mut self, item_idx: usize) -> i32 {
-        if DEPOT_RENT_PERCENT == 0 || item_idx == 0 || item_idx >= core::constants::MAXITEM {
-            return 0;
-        }
-
-        let item = &mut self.items[item_idx];
-
-        let mut cost = 1;
-
-        // Add cost based on item value
-        cost += item.value as i32 / 1600;
-
-        // Add cost based on item power (cubic formula)
-        let power = item.power as i32;
-        cost += (power * power * power) / 16000;
-
-        // Items that are destroyed in labyrinth have much higher storage cost
-        if item.flags & ItemFlags::IF_LABYDESTROY.bits() != 0 {
-            cost += 20000;
-        }
-
-        cost.saturating_mul(item.stack_count() as i32) * DEPOT_RENT_PERCENT / 100
-    }
-
-    /// Port of `do_add_depot(int cn, int in)` from `svr_do.cpp`
-    ///
-    /// Adds an item to a character's depot storage.
-    /// Finds the first empty slot in the depot and stores the item there.
-    ///
-    /// # Arguments
-    /// * `cn` - Character index
-    /// * `item_idx` - The index of the item to add to depot
-    ///
-    /// # Returns
-    /// * `true` - Item was successfully added to depot
-    /// * `false` - Depot is full (all 62 slots occupied)
-    pub(crate) fn do_add_depot(&mut self, cn: usize, item_idx: usize) -> bool {
-        // Find first empty depot slot
-        let empty_slot = (0..62).find(|&n| self.characters[cn].depot[n] == 0);
-
-        // If no empty slot found, depot is full
-        let slot = match empty_slot {
-            Some(n) => n,
-            None => return false,
-        };
-
-        // Add item to depot slot
-        self.characters[cn].depot[slot] = item_idx as u32;
-        self.characters[cn].set_do_update_flags();
-
-        true
-    }
-
-    /// Port of `do_pay_depot(int cn)` from `svr_do.cpp`
-    ///
-    /// Handles depot storage fee payment. If the character doesn't have enough gold in
-    /// their bank account (data[13]), this function automatically sells the least valuable
-    /// items from the depot to cover the storage costs.
-    ///
-    /// # Arguments
-    /// * `cn` - Character index
-    ///
-    /// # Process
-    /// 1. Calculate total depot storage cost
-    /// 2. If not enough gold in bank account, sell cheapest depot items until enough funds
-    /// 3. Deduct storage cost from bank account
-    /// 4. Track total depot costs paid
-    pub(crate) fn do_pay_depot(&mut self, cn: usize) {
-        loop {
-            // Calculate total cost for all items in depot
-            let total_cost = self.get_depot_cost(cn);
-
-            if total_cost == 0 {
-                break;
-            }
-
-            let bank_balance = self.characters[cn].data[13];
-
-            if total_cost > bank_balance {
-                // Not enough money - find and sell cheapest item
-                let mut cheapest_value = 99999999;
-                let mut cheapest_slot = None;
-
-                for n in 0..62 {
-                    let item_idx = self.characters[cn].depot[n];
-                    if item_idx != 0 {
-                        let value = self
-                            .do_item_value(item_idx as usize)
-                            .saturating_mul(self.items[item_idx as usize].stack_count());
-                        if value < cheapest_value {
-                            cheapest_value = value;
-                            cheapest_slot = Some(n);
-                        }
-                    }
-                }
-
-                // If no items to sell, panic
-                let slot = match cheapest_slot {
-                    Some(n) => n,
-                    None => {
-                        log::error!("PANIC: depot forced sale failed for cn={}", cn);
-                        return;
-                    }
-                };
-
-                // Sell the item for half its value
-                let sell_value = cheapest_value / 2;
-
-                let item_idx = self.characters[cn].depot[slot];
-
-                // Add proceeds to bank account
-                self.characters[cn].data[13] += sell_value as i32;
-
-                // Mark item as empty (destroyed)
-                self.items[item_idx as usize].used = core::constants::USE_EMPTY;
-
-                // Remove item from depot
-                self.characters[cn].depot[slot] = 0;
-                self.characters[cn].depot_sold += 1;
-
-                let item_name = self.items[item_idx as usize].get_name().to_owned();
-
-                chlog!(
-                    cn,
-                    "Bank sold {} for {}G {}S to pay for depot (slot {})",
-                    item_name,
-                    sell_value / 100,
-                    sell_value % 100,
-                    slot
-                );
-            } else {
-                // Enough money - pay the cost
-                self.characters[cn].data[13] -= total_cost;
-                self.characters[cn].depot_cost += total_cost;
-                break;
-            }
-        }
-    }
-
-    /// Helper function to calculate total depot storage cost
-    ///
-    /// Sums up the storage cost for all items currently in the depot.
-    ///
-    /// # Arguments
-    /// * `cn` - Character index
-    ///
-    /// # Returns
-    /// * Total storage cost for all depot items
-    pub(crate) fn get_depot_cost(&mut self, cn: usize) -> i32 {
-        let mut total = 0;
-        for n in 0..62 {
-            let item_idx = self.characters[cn].depot[n];
-            if item_idx != 0 {
-                total += self.do_depot_cost(item_idx as usize);
-            }
-        }
-        total
     }
 
     /// Port of `do_depot_char(int cn, int co, int nr)` from `svr_do.cpp`
@@ -726,7 +613,9 @@ impl GameState {
             let in_bank = self.map[map_idx].flags & u64::from(core::constants::MF_BANK) != 0;
 
             if !in_bank {
-                self.do_character_log(
+                do_character_log(
+                    &self.characters,
+                    &mut self.outbox,
                     cn,
                     FontColor::Green,
                     "You cannot access your depot outside a bank.\n",
@@ -740,7 +629,9 @@ impl GameState {
         if citem != 0 {
             // Depositing an item
             if citem & 0x80000000 != 0 {
-                self.do_character_log(
+                do_character_log(
+                    &self.characters,
+                    &mut self.outbox,
                     cn,
                     FontColor::Green,
                     "Use #deposit to put money in the bank!\n",
@@ -751,15 +642,27 @@ impl GameState {
             let item_idx = citem as usize;
 
             // Check if allowed to deposit
-            if !self.do_maygive(cn, 0, item_idx) {
-                self.do_character_log(cn, FontColor::Green, "You are not allowed to do that!\n");
+            if !do_maygive(&self.items, cn, 0, item_idx) {
+                do_character_log(
+                    &self.characters,
+                    &mut self.outbox,
+                    cn,
+                    FontColor::Green,
+                    "You are not allowed to do that!\n",
+                );
                 return;
             }
 
             let has_nodepot = self.items[item_idx].flags & ItemFlags::IF_NODEPOT.bits() != 0;
 
             if has_nodepot {
-                self.do_character_log(cn, FontColor::Green, "You are not allowed to do that!\n");
+                do_character_log(
+                    &self.characters,
+                    &mut self.outbox,
+                    cn,
+                    FontColor::Green,
+                    "You are not allowed to do that!\n",
+                );
                 return;
             }
 
@@ -770,7 +673,8 @@ impl GameState {
             for n in 0..62 {
                 let into = self.characters[co].depot[n] as usize;
                 if into != 0 {
-                    merged += self.merge_item_stack(item_idx, into, 0);
+                    merged +=
+                        merge_item_stack(&mut self.items, &self.item_templates, item_idx, into, 0);
                 }
                 if self.items[item_idx].used == core::constants::USE_EMPTY {
                     break;
@@ -781,7 +685,9 @@ impl GameState {
             }
             if self.items[item_idx].used == core::constants::USE_EMPTY {
                 self.characters[cn].citem = 0;
-                self.do_character_log(
+                do_character_log(
+                    &self.characters,
+                    &mut self.outbox,
                     cn,
                     FontColor::Yellow,
                     &format!("You deposited {}.\n", item_ref),
@@ -790,10 +696,10 @@ impl GameState {
                 return;
             }
 
-            let storage_cost = self.do_depot_cost(item_idx);
+            let storage_cost = do_depot_cost(&mut self.items, item_idx);
 
             // Try to add to depot
-            if self.do_add_depot(co, item_idx) {
+            if do_add_depot(&mut self.characters, co, item_idx) {
                 self.characters[cn].citem = 0;
 
                 let item_name = self.items[item_idx].get_name().to_owned();
@@ -812,7 +718,13 @@ impl GameState {
                         earth_cost % 100
                     )
                 };
-                self.do_character_log(cn, FontColor::Yellow, &message);
+                do_character_log(
+                    &self.characters,
+                    &mut self.outbox,
+                    cn,
+                    FontColor::Yellow,
+                    &message,
+                );
 
                 chlog!(
                     cn,
@@ -839,7 +751,9 @@ impl GameState {
 
                         let item_name = self.items[item_idx as usize].get_name().to_owned();
 
-                        self.do_character_log(
+                        do_character_log(
+                            &self.characters,
+                            &mut self.outbox,
                             cn,
                             FontColor::Yellow,
                             &format!("You took the {} from your depot.\n", item_ref),
@@ -850,7 +764,9 @@ impl GameState {
                         let item_ref =
                             c_string_to_str(&self.items[item_idx as usize].reference).to_owned();
 
-                        self.do_character_log(
+                        do_character_log(
+                            &self.characters,
+                            &mut self.outbox,
                             cn,
                             FontColor::Green,
                             &format!(
@@ -870,8 +786,20 @@ impl GameState {
                     let item_desc =
                         c_string_to_str(&self.items[item_idx as usize].description).to_owned();
 
-                    self.do_character_log(cn, FontColor::Yellow, &format!("{}:\n", item_name));
-                    self.do_character_log(cn, FontColor::Yellow, &format!("{}\n", item_desc));
+                    do_character_log(
+                        &self.characters,
+                        &mut self.outbox,
+                        cn,
+                        FontColor::Yellow,
+                        &format!("{}:\n", item_name),
+                    );
+                    do_character_log(
+                        &self.characters,
+                        &mut self.outbox,
+                        cn,
+                        FontColor::Yellow,
+                        &format!("{}\n", item_desc),
+                    );
                 }
             }
         }
@@ -889,10 +817,231 @@ impl GameState {
         } else {
             "This is your bank depot. You can store up to 62 items here. You have to pay rent for each item.\n"
         };
-        self.do_character_log(cn, core::types::FontColor::Yellow, message);
+        do_character_log(
+            &self.characters,
+            &mut self.outbox,
+            cn,
+            core::types::FontColor::Yellow,
+            message,
+        );
         // Match original `do_depot`: immediately open the depot (shop-style) UI.
         self.do_look_depot(cn, cn);
     }
+}
+/// Calculates adjusted price based on character's barter skill.
+///
+/// # Arguments
+///
+/// * `characters` - Character table.
+/// * `cn` - Character index
+/// * `opr` - Original price of the item
+/// * `flag` - 1 if merchant is selling (player buying), 0 if merchant is buying (player selling)
+///
+/// # Returns
+///
+/// Adjusted price after applying barter skill.
+pub(crate) fn barter(characters: &[core::types::Character], cn: usize, opr: i32, flag: i32) -> i32 {
+    let barter_skill = i32::from(characters[cn].skill[skills::SK_BARTER][5]);
+
+    if flag != 0 {
+        // Merchant is selling (player is buying)
+        // Higher skill = lower price
+        let calculated = opr * 4 - (opr * barter_skill) / 50;
+        // Price can't go below original price
+        if calculated < opr { opr } else { calculated }
+    } else {
+        // Merchant is buying (player is selling)
+        // Higher skill = higher price for player
+        let calculated = opr / 4 + (opr * barter_skill) / 200;
+        // Price can't go above original price
+        if calculated > opr { opr } else { calculated }
+    }
+}
+
+/// Port of `do_depot_cost(int in)` from `svr_do.cpp`
+///
+/// Calculates the storage cost for depositing an item in the depot.
+/// Cost is based on item value, power, special flags, and the current rent rate.
+///
+/// # Arguments
+/// * `items` - Item table.
+/// * `item_idx` - The index of the item to calculate depot cost for
+///
+/// # Returns
+/// * Storage cost in silver per Astonian day
+pub(crate) fn do_depot_cost(items: &mut [core::types::Item], item_idx: usize) -> i32 {
+    if DEPOT_RENT_PERCENT == 0 || item_idx == 0 || item_idx >= core::constants::MAXITEM {
+        return 0;
+    }
+
+    let item = &mut items[item_idx];
+
+    let mut cost = 1;
+
+    // Add cost based on item value
+    cost += item.value as i32 / 1600;
+
+    // Add cost based on item power (cubic formula)
+    let power = item.power as i32;
+    cost += (power * power * power) / 16000;
+
+    // Items that are destroyed in labyrinth have much higher storage cost
+    if item.flags & ItemFlags::IF_LABYDESTROY.bits() != 0 {
+        cost += 20000;
+    }
+
+    cost.saturating_mul(item.stack_count() as i32) * DEPOT_RENT_PERCENT / 100
+}
+
+/// Port of `do_add_depot(int cn, int in)` from `svr_do.cpp`
+///
+/// Adds an item to a character's depot storage.
+/// Finds the first empty slot in the depot and stores the item there.
+///
+/// # Arguments
+/// * `characters` - Character table.
+/// * `cn` - Character index
+/// * `item_idx` - The index of the item to add to depot
+///
+/// # Returns
+/// * `true` - Item was successfully added to depot
+/// * `false` - Depot is full (all 62 slots occupied)
+pub(crate) fn do_add_depot(
+    characters: &mut [core::types::Character],
+    cn: usize,
+    item_idx: usize,
+) -> bool {
+    // Find first empty depot slot
+    let empty_slot = (0..62).find(|&n| characters[cn].depot[n] == 0);
+
+    // If no empty slot found, depot is full
+    let slot = match empty_slot {
+        Some(n) => n,
+        None => return false,
+    };
+
+    // Add item to depot slot
+    characters[cn].depot[slot] = item_idx as u32;
+    characters[cn].set_do_update_flags();
+
+    true
+}
+
+/// Port of `do_pay_depot(int cn)` from `svr_do.cpp`
+///
+/// Handles depot storage fee payment. If the character doesn't have enough gold in
+/// their bank account (data[13]), this function automatically sells the least valuable
+/// items from the depot to cover the storage costs.
+///
+/// # Arguments
+/// * `items` - Item table.
+/// * `characters` - Character table.
+/// * `cn` - Character index
+///
+/// # Process
+/// 1. Calculate total depot storage cost
+/// 2. If not enough gold in bank account, sell cheapest depot items until enough funds
+/// 3. Deduct storage cost from bank account
+/// 4. Track total depot costs paid
+pub(crate) fn do_pay_depot(
+    items: &mut [core::types::Item],
+    characters: &mut [core::types::Character],
+    cn: usize,
+) {
+    loop {
+        // Calculate total cost for all items in depot
+        let total_cost = get_depot_cost(items, characters, cn);
+
+        if total_cost == 0 {
+            break;
+        }
+
+        let bank_balance = characters[cn].data[13];
+
+        if total_cost > bank_balance {
+            // Not enough money - find and sell cheapest item
+            let mut cheapest_value = 99999999;
+            let mut cheapest_slot = None;
+
+            for n in 0..62 {
+                let item_idx = characters[cn].depot[n];
+                if item_idx != 0 {
+                    let value = do_item_value(items, item_idx as usize)
+                        .saturating_mul(items[item_idx as usize].stack_count());
+                    if value < cheapest_value {
+                        cheapest_value = value;
+                        cheapest_slot = Some(n);
+                    }
+                }
+            }
+
+            // If no items to sell, panic
+            let slot = match cheapest_slot {
+                Some(n) => n,
+                None => {
+                    log::error!("PANIC: depot forced sale failed for cn={}", cn);
+                    return;
+                }
+            };
+
+            // Sell the item for half its value
+            let sell_value = cheapest_value / 2;
+
+            let item_idx = characters[cn].depot[slot];
+
+            // Add proceeds to bank account
+            characters[cn].data[13] += sell_value as i32;
+
+            // Mark item as empty (destroyed)
+            items[item_idx as usize].used = core::constants::USE_EMPTY;
+
+            // Remove item from depot
+            characters[cn].depot[slot] = 0;
+            characters[cn].depot_sold += 1;
+
+            let item_name = items[item_idx as usize].get_name().to_owned();
+
+            chlog!(
+                cn,
+                "Bank sold {} for {}G {}S to pay for depot (slot {})",
+                item_name,
+                sell_value / 100,
+                sell_value % 100,
+                slot
+            );
+        } else {
+            // Enough money - pay the cost
+            characters[cn].data[13] -= total_cost;
+            characters[cn].depot_cost += total_cost;
+            break;
+        }
+    }
+}
+
+/// Helper function to calculate total depot storage cost
+///
+/// Sums up the storage cost for all items currently in the depot.
+///
+/// # Arguments
+/// * `items` - Item table.
+/// * `characters` - Character table.
+/// * `cn` - Character index
+///
+/// # Returns
+/// * Total storage cost for all depot items
+pub(crate) fn get_depot_cost(
+    items: &mut [core::types::Item],
+    characters: &[core::types::Character],
+    cn: usize,
+) -> i32 {
+    let mut total = 0;
+    for n in 0..62 {
+        let item_idx = characters[cn].depot[n];
+        if item_idx != 0 {
+            total += do_depot_cost(items, item_idx as usize);
+        }
+    }
+    total
 }
 
 #[cfg(test)]
@@ -914,15 +1063,15 @@ mod tests {
             gs.characters[cn].data[13] = -1;
             gs.characters[cn].depot_cost = 7;
 
-            assert_eq!(gs.do_depot_cost(10), 0);
+            assert_eq!(super::do_depot_cost(&mut gs.items, 10), 0);
             gs.do_depot_char(cn, cn, 0);
             assert_eq!(gs.characters[cn].citem, 0);
             assert_eq!(gs.characters[cn].depot[0], 10);
             let log = logged_text(gs, nr);
             assert!(log.contains("You deposited"));
             assert!(!log.contains("rent"));
-            assert_eq!(gs.get_depot_cost(cn), 0);
-            gs.do_pay_depot(cn);
+            assert_eq!(super::get_depot_cost(&mut gs.items, &gs.characters, cn), 0);
+            super::do_pay_depot(&mut gs.items, &mut gs.characters, cn);
 
             assert_eq!(gs.characters[cn].data[13], -1);
             assert_eq!(gs.characters[cn].depot[0], 10);

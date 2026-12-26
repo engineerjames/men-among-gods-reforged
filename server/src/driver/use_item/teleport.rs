@@ -3,6 +3,7 @@ use crate::effect::EffectManager;
 use crate::game_state::GameState;
 use crate::god::God;
 use crate::helpers::{self};
+use crate::state::logging::do_character_log;
 use core::constants::{
     CharacterFlags, IT_ARENA_SCROLL, IT_ASTONIAN_INN_SCROLL, IT_FOREST_SCROLL, IT_GORN_SCROLL,
     IT_LAGSCROLL, IT_STAFFERS_CORNER_SCROLL, IT_TAVERN_SCROLL, ItemFlags, TICKS, USE_EMPTY,
@@ -41,7 +42,9 @@ pub fn finish_laby_teleport(gs: &mut GameState, cn: usize, nr: usize, exp: usize
             _ => "th",
         };
 
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Green,
             &format!(
@@ -61,7 +64,9 @@ pub fn finish_laby_teleport(gs: &mut GameState, cn: usize, nr: usize, exp: usize
             let item_ref = c_string_to_str(&gs.items[citem].reference).to_owned();
             gs.characters[cn].citem = 0;
             gs.items[citem].used = USE_EMPTY;
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Yellow,
                 &format!("Your {} vanished.\n", item_ref),
@@ -75,7 +80,9 @@ pub fn finish_laby_teleport(gs: &mut GameState, cn: usize, nr: usize, exp: usize
             let item_ref = c_string_to_str(&gs.items[item_idx].reference).to_owned();
             gs.characters[cn].item[n] = 0;
             gs.items[item_idx].used = USE_EMPTY;
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Yellow,
                 &format!("Your {} vanished.\n", item_ref),
@@ -89,7 +96,9 @@ pub fn finish_laby_teleport(gs: &mut GameState, cn: usize, nr: usize, exp: usize
             let item_ref = c_string_to_str(&gs.items[item_idx].reference).to_owned();
             gs.characters[cn].worn[n] = 0;
             gs.items[item_idx].used = USE_EMPTY;
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Yellow,
                 &format!("Your {} vanished.\n", item_ref),
@@ -103,7 +112,9 @@ pub fn finish_laby_teleport(gs: &mut GameState, cn: usize, nr: usize, exp: usize
             let item_name = c_string_to_str(&gs.items[spell_idx].name).to_owned();
             gs.characters[cn].spell[n] = 0;
             gs.items[spell_idx].used = USE_EMPTY;
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Yellow,
                 &format!("Your {} vanished.\n", item_name),
@@ -112,9 +123,9 @@ pub fn finish_laby_teleport(gs: &mut GameState, cn: usize, nr: usize, exp: usize
     }
 
     // Add effects and transfer character
-    EffectManager::fx_add_effect(gs, 6, 0, i32::from(x), i32::from(y), 0);
+    EffectManager::fx_add_effect(&mut gs.effects, 6, 0, i32::from(x), i32::from(y), 0);
     God::transfer_char(gs, cn, 512, 512); // TODO: Shouldn't this be their temple coords?
-    EffectManager::fx_add_effect(gs, 6, 0, 512_i32, 512_i32, 0);
+    EffectManager::fx_add_effect(&mut gs.effects, 6, 0, 512_i32, 512_i32, 0);
 
     let (x, y) = (gs.characters[cn].x, gs.characters[cn].y);
     gs.characters[cn].temple_x = x as u16;
@@ -129,7 +140,7 @@ pub fn finish_laby_teleport(gs: &mut GameState, cn: usize, nr: usize, exp: usize
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used by this legacy driver hook.
+/// * `items` - Item table.
 /// * `item_idx` - Value passed through to the legacy `is_nolab_item` hook.
 ///
 /// # Returns
@@ -139,11 +150,11 @@ pub fn finish_laby_teleport(gs: &mut GameState, cn: usize, nr: usize, exp: usize
 /// # Panics
 ///
 /// * Panics if any legacy id or index parameter used by `is_nolab_item` is outside the corresponding game-state collection.
-pub fn is_nolab_item(gs: &mut GameState, item_idx: usize) -> bool {
+pub fn is_nolab_item(items: &[core::types::Item], item_idx: usize) -> bool {
     if !core::types::Item::is_sane_item(item_idx) {
         return false;
     }
-    let temp = gs.items[item_idx].temp as usize;
+    let temp = items[item_idx].temp as usize;
     matches!(
         temp,
         IT_TAVERN_SCROLL   // tavern scroll
@@ -185,11 +196,13 @@ pub fn teleport(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
 
     let citem = gs.characters[cn].citem as usize;
     let (x, y) = (gs.characters[cn].x, gs.characters[cn].y);
-    if citem != 0 && is_nolab_item(gs, citem) {
+    if citem != 0 && is_nolab_item(&gs.items, citem) {
         let item_ref = c_string_to_str(&gs.items[citem].reference).to_owned();
         gs.characters[cn].citem = 0;
         gs.items[citem].used = USE_EMPTY;
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Yellow,
             &format!("Your {} vanished.\n", item_ref),
@@ -198,11 +211,13 @@ pub fn teleport(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
 
     for n in 0..40 {
         let inv_item = gs.characters[cn].item[n] as usize;
-        if inv_item != 0 && is_nolab_item(gs, inv_item) {
+        if inv_item != 0 && is_nolab_item(&gs.items, inv_item) {
             let item_ref = c_string_to_str(&gs.items[inv_item].reference).to_owned();
             gs.characters[cn].item[n] = 0;
             gs.items[inv_item].used = USE_EMPTY;
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Yellow,
                 &format!("Your {} vanished.\n", item_ref),
@@ -228,9 +243,9 @@ pub fn teleport(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     let dest_x = gs.items[item_idx].data[0] as usize;
     let dest_y = gs.items[item_idx].data[1] as usize;
 
-    EffectManager::fx_add_effect(gs, 6, 0, i32::from(x), i32::from(y), 0);
+    EffectManager::fx_add_effect(&mut gs.effects, 6, 0, i32::from(x), i32::from(y), 0);
     God::transfer_char(gs, cn, dest_x, dest_y);
-    EffectManager::fx_add_effect(gs, 6, 0, dest_x as i32, dest_y as i32, 0);
+    EffectManager::fx_add_effect(&mut gs.effects, 6, 0, dest_x as i32, dest_y as i32, 0);
 
     true
 }
@@ -275,7 +290,9 @@ pub fn teleport2(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
             diff,
             f64::from(diff) / f64::from(TICKS)
         );
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Yellow,
             "Sorry, this lag scroll was too old. You need to use it four minutes after lagging out or earlier!\n",
@@ -284,13 +301,14 @@ pub fn teleport2(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     }
 
     // Create a recall spell item
-    let spell_item = match God::create_item(gs, 1) {
-        Some(id) => id,
-        None => {
-            log::error!("god_create_item failed in teleport2");
-            return false;
-        }
-    };
+    let spell_item =
+        match God::create_item(&mut gs.items, &gs.item_templates, &mut gs.characters, 1) {
+            Some(id) => id,
+            None => {
+                log::error!("god_create_item failed in teleport2");
+                return false;
+            }
+        };
 
     let spell = &mut gs.items[spell_item];
     let name = b"Teleport";
@@ -305,10 +323,12 @@ pub fn teleport2(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     spell.data[0] = dest_x;
     spell.data[1] = dest_y;
 
-    let added = driver::add_spell(gs, cn, spell_item);
+    let added = driver::add_spell(&gs.map, &mut gs.items, &mut gs.characters, cn, spell_item);
     if added == 0 {
         let spell_name = c_string_to_str(&gs.items[spell_item].name).to_owned();
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Yellow,
             &format!(
@@ -320,7 +340,14 @@ pub fn teleport2(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     }
 
     let (x, y) = (gs.characters[cn].x, gs.characters[cn].y);
-    crate::effect::EffectManager::fx_add_effect(gs, 7, 0, i32::from(x), i32::from(y), 0);
+    crate::effect::EffectManager::fx_add_effect(
+        &mut gs.effects,
+        7,
+        0,
+        i32::from(x),
+        i32::from(y),
+        0,
+    );
     true
 }
 
@@ -341,11 +368,13 @@ pub fn teleport2(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
 /// * Panics if any legacy id or index parameter used by `use_labyrinth` is outside the corresponding game-state collection.
 pub fn use_labyrinth(gs: &mut GameState, cn: usize, _item_idx: usize) -> bool {
     let citem = gs.characters[cn].citem as usize;
-    if citem != 0 && is_nolab_item(gs, citem) {
+    if citem != 0 && is_nolab_item(&gs.items, citem) {
         let item_ref = c_string_to_str(&gs.items[citem].reference).to_owned();
         gs.characters[cn].citem = 0;
         gs.items[citem].used = USE_EMPTY;
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Yellow,
             &format!("Your {} vanished.\n", item_ref),
@@ -354,11 +383,13 @@ pub fn use_labyrinth(gs: &mut GameState, cn: usize, _item_idx: usize) -> bool {
 
     for n in 0..40 {
         let inv_item = gs.characters[cn].item[n] as usize;
-        if inv_item != 0 && is_nolab_item(gs, inv_item) {
+        if inv_item != 0 && is_nolab_item(&gs.items, inv_item) {
             let item_ref = c_string_to_str(&gs.items[inv_item].reference).to_owned();
             gs.characters[cn].item[n] = 0;
             gs.items[inv_item].used = USE_EMPTY;
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Yellow,
                 &format!("Your {} vanished.\n", item_ref),
@@ -391,13 +422,15 @@ pub fn use_labyrinth(gs: &mut GameState, cn: usize, _item_idx: usize) -> bool {
     };
 
     let flag = if let Some((dest_x, dest_y)) = destination {
-        EffectManager::fx_add_effect(gs, 6, 0, i32::from(x), i32::from(y), 0);
+        EffectManager::fx_add_effect(&mut gs.effects, 6, 0, i32::from(x), i32::from(y), 0);
         let result = God::transfer_char(gs, cn, dest_x, dest_y);
         let (new_x, new_y) = (gs.characters[cn].x, gs.characters[cn].y);
-        EffectManager::fx_add_effect(gs, 6, 0, i32::from(new_x), i32::from(new_y), 0);
+        EffectManager::fx_add_effect(&mut gs.effects, 6, 0, i32::from(new_x), i32::from(new_y), 0);
         result
     } else {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Green,
             "You have already solved all existing parts of the labyrinth. Please come back later.\n",
@@ -480,12 +513,14 @@ pub fn teleport3(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
 
     // Remove nolab items from citem
     let citem = gs.characters[cn].citem as usize;
-    if citem != 0 && is_nolab_item(gs, citem) {
+    if citem != 0 && is_nolab_item(&gs.items, citem) {
         let item_ref = gs.items[citem].reference;
         gs.characters[cn].citem = 0;
         gs.items[citem].used = USE_EMPTY;
 
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Yellow,
             &format!("Your {} vanished.\n", c_string_to_str(&item_ref)),
@@ -495,12 +530,14 @@ pub fn teleport3(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     // Remove nolab items from inventory
     for n in 0..40 {
         let in2 = gs.characters[cn].item[n] as usize;
-        if in2 != 0 && is_nolab_item(gs, in2) {
+        if in2 != 0 && is_nolab_item(&gs.items, in2) {
             let item_ref = gs.items[in2].reference;
             gs.characters[cn].item[n] = 0;
             gs.items[in2].used = USE_EMPTY;
 
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Yellow,
                 &format!("Your {} vanished.\n", c_string_to_str(&item_ref)),
@@ -522,7 +559,7 @@ pub fn teleport3(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
 
     // Teleport
     EffectManager::fx_add_effect(
-        gs,
+        &mut gs.effects,
         6,
         0,
         i32::from(gs.characters[cn].x),
@@ -537,7 +574,7 @@ pub fn teleport3(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     };
     God::transfer_char(gs, cn, dest_x, dest_y);
     EffectManager::fx_add_effect(
-        gs,
+        &mut gs.effects,
         6,
         0,
         i32::from(gs.characters[cn].x),
@@ -553,7 +590,9 @@ pub fn teleport3(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
             let item_ref = { c_string_to_str(&gs.items[citem].reference).to_owned() };
             gs.characters[cn].citem = 0;
             gs.items[citem].used = USE_EMPTY;
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Yellow,
                 &format!("Your {} vanished.\n", item_ref),
@@ -574,7 +613,9 @@ pub fn teleport3(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
             if has_flag {
                 gs.characters[cn].item[n] = 0;
                 gs.items[in2].used = USE_EMPTY;
-                gs.do_character_log(
+                do_character_log(
+                    &gs.characters,
+                    &mut gs.outbox,
                     cn,
                     core::types::FontColor::Yellow,
                     &format!("Your {} vanished.\n", c_string_to_str(&item_ref)),
@@ -596,7 +637,9 @@ pub fn teleport3(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
             if has_flag {
                 gs.characters[cn].worn[n] = 0;
                 gs.items[in2].used = USE_EMPTY;
-                gs.do_character_log(
+                do_character_log(
+                    &gs.characters,
+                    &mut gs.outbox,
                     cn,
                     core::types::FontColor::Yellow,
                     &format!("Your {} vanished.\n", c_string_to_str(&item_ref)),
@@ -665,13 +708,17 @@ pub fn use_seyan_portal(gs: &mut GameState, cn: usize, item_idx: usize) -> bool 
     };
 
     if is_seyan {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Blue,
             "You're already Seyan'Du, aren't you?\n",
         );
     } else {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Blue,
             &format!("The Seyan'Du welcome you among their ranks, {}!\n", cn_name),
@@ -685,7 +732,8 @@ pub fn use_seyan_portal(gs: &mut GameState, cn: usize, item_idx: usize) -> bool 
         }
 
         // Give Seyan'Du sword (template 682)
-        let in2 = match God::create_item(gs, 682) {
+        let in2 = match God::create_item(&mut gs.items, &gs.item_templates, &mut gs.characters, 682)
+        {
             Some(id) => id,
             None => return false,
         };
@@ -702,7 +750,9 @@ pub fn use_seyan_portal(gs: &mut GameState, cn: usize, item_idx: usize) -> bool 
             gs.characters[cn].citem = 0;
             gs.items[citem].used = USE_EMPTY;
 
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Green,
                 &format!("Your {} vanished.\n", c_string_to_str(&item_ref)),
@@ -723,7 +773,9 @@ pub fn use_seyan_portal(gs: &mut GameState, cn: usize, item_idx: usize) -> bool 
             if has_flag {
                 gs.characters[cn].item[n] = 0;
                 gs.items[in2].used = USE_EMPTY;
-                gs.do_character_log(
+                do_character_log(
+                    &gs.characters,
+                    &mut gs.outbox,
                     cn,
                     core::types::FontColor::Green,
                     &format!("Your {} vanished.\n", c_string_to_str(&item_ref)),
@@ -745,7 +797,9 @@ pub fn use_seyan_portal(gs: &mut GameState, cn: usize, item_idx: usize) -> bool 
             if has_flag {
                 gs.characters[cn].worn[n] = 0;
                 gs.items[in2].used = USE_EMPTY;
-                gs.do_character_log(
+                do_character_log(
+                    &gs.characters,
+                    &mut gs.outbox,
                     cn,
                     core::types::FontColor::Green,
                     &format!("Your {} vanished.\n", c_string_to_str(&item_ref)),
@@ -756,7 +810,7 @@ pub fn use_seyan_portal(gs: &mut GameState, cn: usize, item_idx: usize) -> bool 
 
     // Teleport
     EffectManager::fx_add_effect(
-        gs,
+        &mut gs.effects,
         6,
         0,
         i32::from(gs.characters[cn].x),
@@ -771,7 +825,7 @@ pub fn use_seyan_portal(gs: &mut GameState, cn: usize, item_idx: usize) -> bool 
     };
     God::transfer_char(gs, cn, dest_x, dest_y);
     EffectManager::fx_add_effect(
-        gs,
+        &mut gs.effects,
         6,
         0,
         i32::from(gs.characters[cn].x),
@@ -806,9 +860,9 @@ mod tests {
             active_item(gs, 1, 331, "tavern scroll");
             active_item(gs, 2, 332, "ordinary item");
 
-            assert!(is_nolab_item(gs, 1));
-            assert!(!is_nolab_item(gs, 2));
-            assert!(!is_nolab_item(gs, 0));
+            assert!(is_nolab_item(&gs.items, 1));
+            assert!(!is_nolab_item(&gs.items, 2));
+            assert!(!is_nolab_item(&gs.items, 0));
         });
     }
 

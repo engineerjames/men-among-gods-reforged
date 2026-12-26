@@ -50,6 +50,32 @@ pub struct WorldView<'a> {
 }
 
 impl<'a> WorldView<'a> {
+    /// Bundle borrowed world tables into a read-only view.
+    ///
+    /// # Arguments
+    ///
+    /// * `map` - Map tiles indexed by `x + y * SERVER_MAPX`.
+    /// * `characters` - All character instances.
+    /// * `items` - All item instances.
+    /// * `globals` - Global server state.
+    ///
+    /// # Returns
+    ///
+    /// * A `WorldView` borrowing the given tables.
+    pub fn new(
+        map: &'a [Map],
+        characters: &'a [Character],
+        items: &'a [Item],
+        globals: &'a Global,
+    ) -> Self {
+        Self {
+            map,
+            characters,
+            items,
+            globals,
+        }
+    }
+
     /// Daylight at `(x, y)`, attenuated for indoor tiles.
     ///
     /// # Arguments
@@ -92,9 +118,9 @@ pub struct Deferred {
     pub clear_item_update: Vec<usize>,
     /// The player's tick buffer overflowed; disconnect once the pass ends.
     pub overflow: bool,
-    /// Visibility cache hits to add to `GameState::see_hit`.
+    /// Visibility cache hits to add to `VisScratch::see_hit`.
     pub see_hit: u64,
-    /// Visibility cache misses to add to `GameState::see_miss`.
+    /// Visibility cache misses to add to `VisScratch::see_miss`.
     pub see_miss: u64,
     /// Templates of items that newly entered the player's inventory or hand
     /// slot, for quest "item obtained" tracking.
@@ -696,8 +722,8 @@ pub fn apply_deferred(gs: &mut GameState, nr: usize, deferred: Deferred) {
         }
     }
 
-    gs.see_hit += deferred.see_hit;
-    gs.see_miss += deferred.see_miss;
+    gs.vis.see_hit += deferred.see_hit;
+    gs.vis.see_miss += deferred.see_miss;
 
     if !deferred.acquired_item_temps.is_empty() {
         let cn = gs.players[nr].usnr;
@@ -804,13 +830,25 @@ impl PlayerUpdateJob<'_> {
 ///
 /// Slots whose `usnr` is not a valid character are skipped and reported at
 /// most once per second.
-fn collect_update_targets(gs: &GameState) -> Vec<usize> {
-    let max_cn = gs.characters.len().min(gs.see_map.len());
-    let report = gs.globals.ticker % core::constants::TICKS == 0;
+///
+/// # Arguments
+///
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
+/// * `see_map` - Per-character visibility caches.
+/// * `players` - Network player slots.
+fn collect_update_targets(
+    characters: &[core::types::Character],
+    globals: &core::types::Global,
+    see_map: &[core::types::SeeMap],
+    players: &[crate::server::ServerPlayer],
+) -> Vec<usize> {
+    let max_cn = characters.len().min(see_map.len());
+    let report = globals.ticker % core::constants::TICKS == 0;
 
-    (1..gs.players.len())
+    (1..players.len())
         .filter(|&n| {
-            let p = &gs.players[n];
+            let p = &players[n];
             if p.sock.is_none() || p.state != ST_NORMAL {
                 return false;
             }
@@ -867,7 +905,7 @@ fn claim_see_maps<'a>(jobs: &mut [PlayerUpdateJob<'a>], see_map: &'a mut [SeeMap
 pub fn run_player_updates(gs: &mut GameState, pool: Option<&rayon::ThreadPool>) -> UpdateSummary {
     // Workers write `tbuf` directly, so queued chat must land first.
     gs.flush_outbox();
-    let targets = collect_update_targets(gs);
+    let targets = collect_update_targets(&gs.characters, &gs.globals, &gs.see_map, &gs.players);
 
     match pool {
         Some(pool) if targets.len() >= PARALLEL_MIN_PLAYERS => run_parallel(gs, pool, &targets),
@@ -1224,7 +1262,10 @@ mod tests {
             gs.players[2].usnr = 0;
             gs.players[3].usnr = gs.characters.len();
 
-            assert_eq!(collect_update_targets(gs), vec![1]);
+            assert_eq!(
+                collect_update_targets(&gs.characters, &gs.globals, &gs.see_map, &gs.players),
+                vec![1]
+            );
         });
     }
 
@@ -1245,7 +1286,20 @@ mod tests {
             let mut expected = Vec::new();
             for ty in (fy - 10)..=(fy + 10) {
                 for tx in (fx - 10)..=(fx + 10) {
-                    expected.push(gs.can_see(Some(cn), fx, fy, tx, ty, radius));
+                    expected.push(crate::state::visibility::can_see(
+                        &gs.map,
+                        &gs.items,
+                        &gs.characters,
+                        &gs.globals,
+                        &mut gs.see_map,
+                        &mut gs.vis,
+                        Some(cn),
+                        fx,
+                        fy,
+                        tx,
+                        ty,
+                        radius,
+                    ));
                 }
             }
             let reference_see = gs.see_map[cn];
@@ -1324,8 +1378,8 @@ mod tests {
             apply_deferred(gs, 1, deferred);
             assert_eq!(gs.items[5].flags & ItemFlags::IF_UPDATE.bits(), 0);
             assert_ne!(gs.items[6].flags & ItemFlags::IF_UPDATE.bits(), 0);
-            assert_eq!(gs.see_hit, 2);
-            assert_eq!(gs.see_miss, 1);
+            assert_eq!(gs.vis.see_hit, 2);
+            assert_eq!(gs.vis.see_miss, 1);
         });
     }
 

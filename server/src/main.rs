@@ -158,11 +158,11 @@ fn main() -> Result<(), String> {
 
     let mut restart = false;
     while !quit_flag.load(Ordering::SeqCst) {
-        server.drain_template_reloads(&mut gs);
-        server.drain_text_reloads(&mut gs);
-        server.drain_map_patches(&mut gs);
-        server.drain_item_patches(&mut gs);
-        server.drain_character_patches(&mut gs);
+        server.drain_template_reloads();
+        server.drain_text_reloads();
+        server.drain_map_patches(&mut gs.map, &mut gs.globals);
+        server.drain_item_patches(&mut gs.items, &mut gs.globals);
+        server.drain_character_patches(&mut gs.characters, &mut gs.globals);
         server.drain_ban_actions(&mut gs);
         server.drain_world_actions(&mut gs);
         if let Some(requested_restart) = shutdown::tick(&mut gs) {
@@ -186,7 +186,7 @@ fn main() -> Result<(), String> {
     }
 
     log::info!("Enqueueing full save of all game data before shutdown...");
-    server.enqueue_full_save(&gs);
+    server.enqueue_full_save(&gs.map, &gs.items, &gs.characters, &gs.effects, &gs.globals);
 
     server.shutdown_background_saver();
 

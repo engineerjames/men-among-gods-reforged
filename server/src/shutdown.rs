@@ -7,6 +7,7 @@
 //! [`WARNING_SECS`] mark, and the popup again at [`FINAL_POPUP_SECS`]. The
 //! main loop polls [`tick`] and exits when the countdown expires.
 
+use crate::state::logging::do_character_log;
 use core::constants::ST_NORMAL;
 use core::server_commands::{AnnouncementKind, encode_announcement};
 use core::types::FontColor;
@@ -92,7 +93,13 @@ pub fn execute_world_action(
         WorldActionKind::Announce { message } => {
             let message = message.trim();
             let sent = broadcast(gs, |gs, nr, cn| {
-                gs.do_character_log(cn, FontColor::Yellow, &format!("ANNOUNCEMENT: {message}"));
+                do_character_log(
+                    &gs.characters,
+                    &mut gs.outbox,
+                    cn,
+                    FontColor::Yellow,
+                    &format!("ANNOUNCEMENT: {message}"),
+                );
                 send_popup(gs, nr, AnnouncementKind::Notice, 0, message);
             });
             Ok(format!("announced to {sent} player(s)"))
@@ -134,7 +141,7 @@ pub fn notify_login(gs: &mut GameState, nr: usize, cn: usize) {
         pending.chat_line(secs),
         pending.message.clone(),
     );
-    gs.do_character_log(cn, FontColor::Red, &line);
+    do_character_log(&gs.characters, &mut gs.outbox, cn, FontColor::Red, &line);
     send_popup(gs, nr, kind, secs, &message);
 }
 
@@ -158,7 +165,7 @@ fn schedule(
     let popup_message = pending.message.clone();
     gs.pending_shutdown = Some(pending);
     let sent = broadcast(gs, |gs, nr, cn| {
-        gs.do_character_log(cn, FontColor::Red, &line);
+        do_character_log(&gs.characters, &mut gs.outbox, cn, FontColor::Red, &line);
         send_popup(gs, nr, kind, delay_secs, &popup_message);
     });
     let verb = if restart { "restart" } else { "shutdown" };
@@ -175,7 +182,13 @@ fn cancel(gs: &mut GameState) -> Result<String, String> {
     }
     let message = "The scheduled server shutdown has been cancelled.";
     broadcast(gs, |gs, nr, cn| {
-        gs.do_character_log(cn, FontColor::Green, &format!("SERVER NOTICE: {message}"));
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
+            cn,
+            FontColor::Green,
+            &format!("SERVER NOTICE: {message}"),
+        );
         send_popup(gs, nr, AnnouncementKind::Cancelled, 0, message);
     });
     log::warn!("pending shutdown cancelled");
@@ -202,7 +215,7 @@ fn tick_at(gs: &mut GameState, now: Instant) -> Option<bool> {
         pending.message.clone(),
     );
     broadcast(gs, |gs, nr, cn| {
-        gs.do_character_log(cn, FontColor::Red, &line);
+        do_character_log(&gs.characters, &mut gs.outbox, cn, FontColor::Red, &line);
         if mark == FINAL_POPUP_SECS {
             send_popup(gs, nr, kind, mark, &message);
         }

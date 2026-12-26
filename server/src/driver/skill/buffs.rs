@@ -6,6 +6,9 @@ use crate::chlog;
 use crate::effect::EffectManager;
 use crate::game_state::GameState;
 use crate::god::God;
+use crate::state::logging::{char_play_sound, do_area_log, do_character_log};
+use crate::state::stats::do_update_char;
+use crate::state::visibility::do_char_can_see;
 use core::constants::{CNTSAY, CharacterFlags, ItemFlags, MAXSAY, TICKS};
 use core::skills::{
     SK_BLESS, SK_ENHANCE, SK_HEAL, SK_LIGHT, SK_MSHIELD, SK_PROTECT, SK_SENSE, SK_WIMPY,
@@ -31,12 +34,12 @@ use core::types::FontColor;
 /// * Panics if `cn`, `co`, or the created spell item index is invalid.
 pub fn spell_light(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool {
     // Ported from C++ spell_light(int cn, int co, int power)
-    let in_ = God::create_item(gs, 1);
+    let in_ = God::create_item(&mut gs.items, &gs.item_templates, &mut gs.characters, 1);
     if in_.is_none() {
         log::error!("god_create_item failed in spell_light");
         return false;
     }
-    let power = spell_race_mod(gs, power, gs.characters[cn].kindred);
+    let power = spell_race_mod(&gs.globals, power, gs.characters[cn].kindred);
     {
         let in_idx = in_.unwrap();
         let mut name_bytes = [0u8; 40];
@@ -53,9 +56,11 @@ pub fn spell_light(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool
         gs.items[in_idx].power = power as u32;
     }
     if cn != co {
-        if add_spell(gs, co, in_.unwrap()) == 0 {
+        if add_spell(&gs.map, &mut gs.items, &mut gs.characters, co, in_.unwrap()) == 0 {
             let name = gs.items[in_.unwrap()].get_name().to_owned();
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Green,
                 &format!("Magical interference neutralised the {}'s effect.\n", name),
@@ -65,13 +70,17 @@ pub fn spell_light(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool
         let sense = gs.characters[co].skill[SK_SENSE][5];
         if sense + 10 > power as u16 {
             let reference = gs.characters[cn].reference;
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 co,
                 core::types::FontColor::Green,
                 &format!("{} cast light on you.\n", c_string_to_str(&reference)),
             );
         } else {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 co,
                 core::types::FontColor::Green,
                 "You start to emit light.\n",
@@ -79,7 +88,10 @@ pub fn spell_light(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool
         }
         let name = gs.characters[co].name;
         let (x, y) = (gs.characters[co].x, gs.characters[co].y);
-        gs.do_area_log(
+        do_area_log(
+            &gs.map,
+            &gs.characters,
+            &mut gs.outbox,
             co,
             0,
             i32::from(x),
@@ -88,37 +100,41 @@ pub fn spell_light(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool
             &format!("{} starts to emit light.\n", c_string_to_str(&name)),
         );
         let sound = gs.characters[cn].sound;
-        GameState::char_play_sound(gs, co, i32::from(sound) + 1, -150, 0);
-        GameState::char_play_sound(gs, cn, i32::from(sound) + 1, -150, 0);
+        char_play_sound(&mut gs.outbox, co, i32::from(sound) + 1, -150, 0);
+        char_play_sound(&mut gs.outbox, cn, i32::from(sound) + 1, -150, 0);
         let (x, y) = (gs.characters[co].x, gs.characters[co].y);
-        EffectManager::fx_add_effect(gs, 7, 0, i32::from(x), i32::from(y), 0);
+        EffectManager::fx_add_effect(&mut gs.effects, 7, 0, i32::from(x), i32::from(y), 0);
     } else {
-        if add_spell(gs, cn, in_.unwrap()) == 0 {
+        if add_spell(&gs.map, &mut gs.items, &mut gs.characters, cn, in_.unwrap()) == 0 {
             let name = gs.items[in_.unwrap()].get_name().to_owned();
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Green,
                 &format!("Magical interference neutralised the {}'s effect.\n", name),
             );
             return false;
         }
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Green,
             "You start to emit light.\n",
         );
         let sound = gs.characters[cn].sound;
-        GameState::char_play_sound(gs, cn, i32::from(sound) + 1, -150, 0);
+        char_play_sound(&mut gs.outbox, cn, i32::from(sound) + 1, -150, 0);
         let flags = gs.characters[cn].flags;
         if (flags & CharacterFlags::Player.bits()) != 0 {
             chlog!(cn, "Cast Light");
         }
         crate::quest_completion::record_self_buffed(gs, cn);
         let (x, y) = (gs.characters[cn].x, gs.characters[cn].y);
-        EffectManager::fx_add_effect(gs, 7, 0, i32::from(x), i32::from(y), 0);
+        EffectManager::fx_add_effect(&mut gs.effects, 7, 0, i32::from(x), i32::from(y), 0);
     }
     let (x, y) = (gs.characters[cn].x, gs.characters[cn].y);
-    EffectManager::fx_add_effect(gs, 7, 0, i32::from(x), i32::from(y), 0);
+    EffectManager::fx_add_effect(&mut gs.effects, 7, 0, i32::from(x), i32::from(y), 0);
     true
 }
 
@@ -139,7 +155,13 @@ pub fn skill_light(gs: &mut GameState, cn: usize) {
         gs.characters[cn].data[71] = (gs.characters[cn].data[71] + CNTSAY).min(MAXSAY + CNTSAY);
         let over = gs.characters[cn].data[71] > MAXSAY;
         if over {
-            gs.do_character_log(cn, FontColor::Red, "Oops, you're a bit too fast for me!\n");
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
+                cn,
+                FontColor::Red,
+                "Oops, you're a bit too fast for me!\n",
+            );
             return;
         }
     }
@@ -150,23 +172,46 @@ pub fn skill_light(gs: &mut GameState, cn: usize) {
         cn
     };
 
-    if gs.do_char_can_see(cn, co) == 0 {
-        gs.do_character_log(cn, FontColor::Red, "You cannot see your target.\n");
+    if do_char_can_see(
+        &gs.map,
+        &gs.items,
+        &gs.characters,
+        &gs.globals,
+        &mut gs.see_map,
+        &mut gs.vis,
+        cn,
+        co,
+    ) == 0
+    {
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
+            cn,
+            FontColor::Red,
+            "You cannot see your target.\n",
+        );
         return;
     }
 
-    if is_exhausted(gs, cn) {
+    if is_exhausted(&gs.items, &gs.characters, &mut gs.outbox, cn) {
         return;
     }
 
-    if spellcost(gs, cn, 5) != 0 {
+    if spellcost(&mut gs.characters, &mut gs.outbox, cn, 5) != 0 {
         return;
     }
 
     let light_skill = gs.characters[cn].skill[SK_LIGHT][5];
     spell_light(gs, cn, co, i32::from(light_skill));
 
-    add_exhaust(gs, cn, TICKS / 4);
+    add_exhaust(
+        &gs.map,
+        &mut gs.items,
+        &gs.item_templates,
+        &mut gs.characters,
+        cn,
+        TICKS / 4,
+    );
 }
 
 /// Applies the Protection spell to a target character.
@@ -186,7 +231,7 @@ pub fn skill_light(gs: &mut GameState, cn: usize) {
 ///
 /// * Panics if `cn`, `co`, or the created spell item index is invalid.
 pub fn spell_protect(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool {
-    let in_opt = God::create_item(gs, 1);
+    let in_opt = God::create_item(&mut gs.items, &gs.item_templates, &mut gs.characters, 1);
     if in_opt.is_none() {
         log::error!("god_create_item failed in skill_protect");
         return false;
@@ -199,7 +244,9 @@ pub fn spell_protect(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bo
     if power > target_spellpower {
         if cn != co {
             let reference = gs.characters[co].reference;
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 FontColor::Yellow,
                 &format!(
@@ -208,7 +255,9 @@ pub fn spell_protect(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bo
                 ),
             );
         } else {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 FontColor::Green,
                 "You are not powerful enough to use the full strength of this spell.\n",
@@ -217,7 +266,7 @@ pub fn spell_protect(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bo
         power = target_spellpower;
     }
 
-    let power = spell_race_mod(gs, power, gs.characters[cn].kindred);
+    let power = spell_race_mod(&gs.globals, power, gs.characters[cn].kindred);
 
     {
         let mut name_bytes = [0u8; 40];
@@ -235,9 +284,11 @@ pub fn spell_protect(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bo
     }
 
     if cn != co {
-        if add_spell(gs, co, in_) == 0 {
+        if add_spell(&gs.map, &mut gs.items, &mut gs.characters, co, in_) == 0 {
             let name = gs.items[in_].get_name().to_owned();
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 FontColor::Green,
                 &format!("Magical interference neutralised the {}'s effect.\n", name),
@@ -248,28 +299,38 @@ pub fn spell_protect(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bo
         let sense = gs.characters[co].skill[SK_SENSE][5];
         if i32::from(sense) + 10 > power {
             let reference = gs.characters[cn].reference;
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 co,
                 FontColor::Green,
                 &format!("{} cast protect on you.\n", c_string_to_str(&reference)),
             );
         } else {
-            gs.do_character_log(co, FontColor::Red, "You feel protected.\n");
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
+                co,
+                FontColor::Red,
+                "You feel protected.\n",
+            );
         }
 
         let name = gs.characters[co].get_name().to_owned();
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             FontColor::Yellow,
             &format!("{} is now protected.\n", name),
         );
         let sound = gs.characters[cn].sound;
-        GameState::char_play_sound(gs, co, i32::from(sound) + 1, -150, 0);
-        GameState::char_play_sound(gs, cn, i32::from(sound) + 1, -150, 0);
+        char_play_sound(&mut gs.outbox, co, i32::from(sound) + 1, -150, 0);
+        char_play_sound(&mut gs.outbox, cn, i32::from(sound) + 1, -150, 0);
         let target_name = gs.characters[co].get_name().to_owned();
         chlog!(cn, "Cast Protect on {}", target_name);
         EffectManager::fx_add_effect(
-            gs,
+            &mut gs.effects,
             6,
             0,
             i32::from(gs.characters[co].x),
@@ -277,29 +338,37 @@ pub fn spell_protect(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bo
             0,
         );
     } else {
-        if add_spell(gs, cn, in_) == 0 {
+        if add_spell(&gs.map, &mut gs.items, &mut gs.characters, cn, in_) == 0 {
             let name = gs.items[in_].get_name().to_owned();
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 FontColor::Green,
                 &format!("Magical interference neutralised the {}'s effect.\n", name),
             );
             return false;
         }
-        gs.do_character_log(cn, FontColor::Green, "You feel protected.\n");
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
+            cn,
+            FontColor::Green,
+            "You feel protected.\n",
+        );
         let sound = gs.characters[cn].sound;
-        GameState::char_play_sound(gs, cn, i32::from(sound) + 1, -150, 0);
+        char_play_sound(&mut gs.outbox, cn, i32::from(sound) + 1, -150, 0);
         let flags = gs.characters[cn].flags;
         if (flags & CharacterFlags::Player.bits()) != 0 {
             chlog!(cn, "Cast Protect");
         }
         crate::quest_completion::record_self_buffed(gs, cn);
         let (x, y) = (gs.characters[cn].x, gs.characters[cn].y);
-        EffectManager::fx_add_effect(gs, 6, 0, i32::from(x), i32::from(y), 0);
+        EffectManager::fx_add_effect(&mut gs.effects, 6, 0, i32::from(x), i32::from(y), 0);
     }
 
     EffectManager::fx_add_effect(
-        gs,
+        &mut gs.effects,
         7,
         0,
         i32::from(gs.characters[cn].x),
@@ -332,19 +401,37 @@ pub fn skill_protect(gs: &mut GameState, cn: usize) {
         cn
     };
 
-    if gs.do_char_can_see(cn, co) == 0 {
-        gs.do_character_log(cn, FontColor::Red, "You cannot see your target.\n");
+    if do_char_can_see(
+        &gs.map,
+        &gs.items,
+        &gs.characters,
+        &gs.globals,
+        &mut gs.see_map,
+        &mut gs.vis,
+        cn,
+        co,
+    ) == 0
+    {
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
+            cn,
+            FontColor::Red,
+            "You cannot see your target.\n",
+        );
         return;
     }
 
-    if is_exhausted(gs, cn) {
+    if is_exhausted(&gs.items, &gs.characters, &mut gs.outbox, cn) {
         return;
     }
 
     if !player_or_ghost(&gs.characters[cn], cn, &gs.characters[co]) {
         let name_from = gs.characters[co].get_name().to_owned();
         let name_to = gs.characters[cn].get_name().to_owned();
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             FontColor::Red,
             &format!(
@@ -355,14 +442,21 @@ pub fn skill_protect(gs: &mut GameState, cn: usize) {
         co = cn;
     }
 
-    if spellcost(gs, cn, 15) != 0 {
+    if spellcost(&mut gs.characters, &mut gs.outbox, cn, 15) != 0 {
         return;
     }
 
     let power = i32::from(gs.characters[cn].skill[SK_PROTECT][5]);
     spell_protect(gs, cn, co, power);
 
-    add_exhaust(gs, cn, TICKS / 2);
+    add_exhaust(
+        &gs.map,
+        &mut gs.items,
+        &gs.item_templates,
+        &mut gs.characters,
+        cn,
+        TICKS / 2,
+    );
 }
 
 /// Applies the Enhance Weapon spell to a target character.
@@ -382,7 +476,7 @@ pub fn skill_protect(gs: &mut GameState, cn: usize) {
 ///
 /// * Panics if `cn`, `co`, or the created spell item index is invalid.
 pub fn spell_enhance(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool {
-    let in_opt = God::create_item(gs, 1);
+    let in_opt = God::create_item(&mut gs.items, &gs.item_templates, &mut gs.characters, 1);
     if in_opt.is_none() {
         log::error!("god_create_item failed in skill_enhance");
         return false;
@@ -395,7 +489,9 @@ pub fn spell_enhance(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bo
     if power > target_spellpower {
         if cn != co {
             let reference = gs.characters[co].reference;
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 FontColor::Yellow,
                 &format!(
@@ -404,7 +500,9 @@ pub fn spell_enhance(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bo
                 ),
             );
         } else {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 FontColor::Yellow,
                 "You are not powerful enough to use the full strength of this spell.\n",
@@ -413,7 +511,7 @@ pub fn spell_enhance(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bo
         power = target_spellpower;
     }
 
-    let power = spell_race_mod(gs, power, gs.characters[cn].kindred);
+    let power = spell_race_mod(&gs.globals, power, gs.characters[cn].kindred);
 
     {
         let mut name_bytes = [0u8; 40];
@@ -431,9 +529,11 @@ pub fn spell_enhance(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bo
     }
 
     if cn != co {
-        if add_spell(gs, co, in_) == 0 {
+        if add_spell(&gs.map, &mut gs.items, &mut gs.characters, co, in_) == 0 {
             let name = gs.items[in_].get_name().to_owned();
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 FontColor::Yellow,
                 &format!("Magical interference neutralised the {}'s effect.\n", name),
@@ -443,7 +543,9 @@ pub fn spell_enhance(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bo
         let sense = gs.characters[co].skill[SK_SENSE][5];
         if i32::from(sense) + 10 > power {
             let reference = gs.characters[cn].reference;
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 co,
                 FontColor::Yellow,
                 &format!(
@@ -452,9 +554,17 @@ pub fn spell_enhance(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bo
                 ),
             );
         } else {
-            gs.do_character_log(co, FontColor::Red, "Your weapon feels stronger.\n");
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
+                co,
+                FontColor::Red,
+                "Your weapon feels stronger.\n",
+            );
         }
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             FontColor::Yellow,
             &format!(
@@ -463,13 +573,13 @@ pub fn spell_enhance(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bo
             ),
         );
         let sound = gs.characters[cn].sound;
-        GameState::char_play_sound(gs, co, i32::from(sound) + 1, -150, 0);
-        GameState::char_play_sound(gs, cn, i32::from(sound) + 1, -150, 0);
+        char_play_sound(&mut gs.outbox, co, i32::from(sound) + 1, -150, 0);
+        char_play_sound(&mut gs.outbox, cn, i32::from(sound) + 1, -150, 0);
         let target_name = gs.characters[co].get_name().to_owned();
         chlog!(cn, "Cast Enhance on {}", target_name);
 
         EffectManager::fx_add_effect(
-            gs,
+            &mut gs.effects,
             6,
             0,
             i32::from(gs.characters[co].x),
@@ -477,24 +587,32 @@ pub fn spell_enhance(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bo
             0,
         );
     } else {
-        if add_spell(gs, cn, in_) == 0 {
+        if add_spell(&gs.map, &mut gs.items, &mut gs.characters, cn, in_) == 0 {
             let name = gs.items[in_].get_name().to_owned();
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 FontColor::Yellow,
                 &format!("Magical interference neutralised the {}'s effect.\n", name),
             );
             return false;
         }
-        gs.do_character_log(cn, FontColor::Green, "Your weapon feels stronger.\n");
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
+            cn,
+            FontColor::Green,
+            "Your weapon feels stronger.\n",
+        );
         let sound = gs.characters[cn].sound;
-        GameState::char_play_sound(gs, cn, i32::from(sound) + 1, -150, 0);
+        char_play_sound(&mut gs.outbox, cn, i32::from(sound) + 1, -150, 0);
         let flags = gs.characters[cn].flags;
         if (flags & CharacterFlags::Player.bits()) != 0 {
             chlog!(cn, "Cast Enhance");
         }
         EffectManager::fx_add_effect(
-            gs,
+            &mut gs.effects,
             6,
             0,
             i32::from(gs.characters[cn].x),
@@ -504,7 +622,7 @@ pub fn spell_enhance(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bo
     }
 
     EffectManager::fx_add_effect(
-        gs,
+        &mut gs.effects,
         7,
         0,
         i32::from(gs.characters[cn].x),
@@ -532,19 +650,37 @@ pub fn skill_enhance(gs: &mut GameState, cn: usize) {
         cn
     };
 
-    if gs.do_char_can_see(cn, co) == 0 {
-        gs.do_character_log(cn, FontColor::Red, "You cannot see your target.\n");
+    if do_char_can_see(
+        &gs.map,
+        &gs.items,
+        &gs.characters,
+        &gs.globals,
+        &mut gs.see_map,
+        &mut gs.vis,
+        cn,
+        co,
+    ) == 0
+    {
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
+            cn,
+            FontColor::Red,
+            "You cannot see your target.\n",
+        );
         return;
     }
 
-    if is_exhausted(gs, cn) {
+    if is_exhausted(&gs.items, &gs.characters, &mut gs.outbox, cn) {
         return;
     }
 
     if !player_or_ghost(&gs.characters[cn], cn, &gs.characters[co]) {
         let name_from = gs.characters[co].get_name().to_owned();
         let name_to = gs.characters[cn].get_name().to_owned();
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             FontColor::Red,
             &format!(
@@ -555,22 +691,36 @@ pub fn skill_enhance(gs: &mut GameState, cn: usize) {
         // change target to self
         let co = cn;
         // continue with self
-        if spellcost(gs, cn, 15) != 0 {
+        if spellcost(&mut gs.characters, &mut gs.outbox, cn, 15) != 0 {
             return;
         }
         let power = i32::from(gs.characters[cn].skill[SK_ENHANCE][5]);
         spell_enhance(gs, cn, co, power);
-        add_exhaust(gs, cn, TICKS / 2);
+        add_exhaust(
+            &gs.map,
+            &mut gs.items,
+            &gs.item_templates,
+            &mut gs.characters,
+            cn,
+            TICKS / 2,
+        );
         return;
     }
 
-    if spellcost(gs, cn, 15) != 0 {
+    if spellcost(&mut gs.characters, &mut gs.outbox, cn, 15) != 0 {
         return;
     }
 
     let power = i32::from(gs.characters[cn].skill[SK_ENHANCE][5]);
     spell_enhance(gs, cn, co, power);
-    add_exhaust(gs, cn, TICKS / 2);
+    add_exhaust(
+        &gs.map,
+        &mut gs.items,
+        &gs.item_templates,
+        &mut gs.characters,
+        cn,
+        TICKS / 2,
+    );
 }
 
 /// Applies the Bless spell to a target character.
@@ -590,7 +740,7 @@ pub fn skill_enhance(gs: &mut GameState, cn: usize) {
 ///
 /// * Panics if `cn`, `co`, or the created spell item index is invalid.
 pub fn spell_bless(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool {
-    let in_opt = God::create_item(gs, 1);
+    let in_opt = God::create_item(&mut gs.items, &gs.item_templates, &mut gs.characters, 1);
     if in_opt.is_none() {
         log::error!("god_create_item failed in skill_bless");
         return false;
@@ -602,7 +752,9 @@ pub fn spell_bless(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool
     if power > tmp {
         if cn != co {
             let reference = gs.characters[co].reference;
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 FontColor::Yellow,
                 &format!(
@@ -611,7 +763,9 @@ pub fn spell_bless(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool
                 ),
             );
         } else {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 FontColor::Yellow,
                 "You are not powerful enough to use the full strength of this spell.\n",
@@ -620,7 +774,7 @@ pub fn spell_bless(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool
         power = tmp;
     }
 
-    let power = spell_race_mod(gs, power, gs.characters[cn].kindred);
+    let power = spell_race_mod(&gs.globals, power, gs.characters[cn].kindred);
 
     {
         let mut name_bytes = [0u8; 40];
@@ -640,9 +794,11 @@ pub fn spell_bless(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool
     }
 
     if cn != co {
-        if add_spell(gs, co, in_) == 0 {
+        if add_spell(&gs.map, &mut gs.items, &mut gs.characters, co, in_) == 0 {
             let name = gs.items[in_].get_name().to_owned();
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 FontColor::Yellow,
                 &format!("Magical interference neutralised the {}'s effect.\n", name),
@@ -652,29 +808,39 @@ pub fn spell_bless(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool
         let sense = gs.characters[co].skill[SK_SENSE][5];
         if i32::from(sense) + 10 > power {
             let reference = gs.characters[cn].reference;
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 co,
                 FontColor::Yellow,
                 &format!("{} cast bless on you.\n", c_string_to_str(&reference)),
             );
         } else {
-            gs.do_character_log(co, FontColor::Red, "You have been blessed.\n");
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
+                co,
+                FontColor::Red,
+                "You have been blessed.\n",
+            );
         }
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             FontColor::Yellow,
             &format!("{} was blessed.\n", gs.characters[co].get_name().to_owned()),
         );
         let sound = gs.characters[cn].sound;
-        GameState::char_play_sound(gs, co, i32::from(sound) + 1, -150, 0);
-        GameState::char_play_sound(gs, cn, i32::from(sound) + 1, -150, 0);
+        char_play_sound(&mut gs.outbox, co, i32::from(sound) + 1, -150, 0);
+        char_play_sound(&mut gs.outbox, cn, i32::from(sound) + 1, -150, 0);
         chlog!(
             cn,
             "Cast Bless on {}",
             gs.characters[co].get_name().to_owned()
         );
         EffectManager::fx_add_effect(
-            gs,
+            &mut gs.effects,
             6,
             0,
             i32::from(gs.characters[co].x),
@@ -682,24 +848,32 @@ pub fn spell_bless(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool
             0,
         );
     } else {
-        if add_spell(gs, cn, in_) == 0 {
+        if add_spell(&gs.map, &mut gs.items, &mut gs.characters, cn, in_) == 0 {
             let name = gs.items[in_].get_name().to_owned();
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 FontColor::Yellow,
                 &format!("Magical interference neutralised the {}'s effect.\n", name),
             );
             return false;
         }
-        gs.do_character_log(cn, FontColor::Green, "You have been blessed.\n");
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
+            cn,
+            FontColor::Green,
+            "You have been blessed.\n",
+        );
         let sound = gs.characters[cn].sound;
-        GameState::char_play_sound(gs, cn, i32::from(sound) + 1, -150, 0);
+        char_play_sound(&mut gs.outbox, cn, i32::from(sound) + 1, -150, 0);
         let flags = gs.characters[cn].flags;
         if (flags & CharacterFlags::Player.bits()) != 0 {
             chlog!(cn, "Cast Bless");
         }
         EffectManager::fx_add_effect(
-            gs,
+            &mut gs.effects,
             6,
             0,
             i32::from(gs.characters[cn].x),
@@ -709,7 +883,7 @@ pub fn spell_bless(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool
     }
 
     EffectManager::fx_add_effect(
-        gs,
+        &mut gs.effects,
         7,
         0,
         i32::from(gs.characters[cn].x),
@@ -737,19 +911,37 @@ pub fn skill_bless(gs: &mut GameState, cn: usize) {
         cn
     };
 
-    if gs.do_char_can_see(cn, co) == 0 {
-        gs.do_character_log(cn, FontColor::Red, "You cannot see your target.\n");
+    if do_char_can_see(
+        &gs.map,
+        &gs.items,
+        &gs.characters,
+        &gs.globals,
+        &mut gs.see_map,
+        &mut gs.vis,
+        cn,
+        co,
+    ) == 0
+    {
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
+            cn,
+            FontColor::Red,
+            "You cannot see your target.\n",
+        );
         return;
     }
 
-    if is_exhausted(gs, cn) {
+    if is_exhausted(&gs.items, &gs.characters, &mut gs.outbox, cn) {
         return;
     }
 
     if !player_or_ghost(&gs.characters[cn], cn, &gs.characters[co]) {
         let name_from = gs.characters[co].get_name().to_owned();
         let name_to = gs.characters[cn].get_name().to_owned();
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             FontColor::Red,
             &format!(
@@ -759,56 +951,97 @@ pub fn skill_bless(gs: &mut GameState, cn: usize) {
         );
         // change target to self
         let co = cn;
-        if spellcost(gs, cn, 35) != 0 {
+        if spellcost(&mut gs.characters, &mut gs.outbox, cn, 35) != 0 {
             return;
         }
-        spell_bless(gs, cn, co, unbuffed_skill_power(gs, cn, SK_BLESS));
-        add_exhaust(gs, cn, TICKS);
+        spell_bless(
+            gs,
+            cn,
+            co,
+            unbuffed_skill_power(&gs.items, &gs.characters, cn, SK_BLESS),
+        );
+        add_exhaust(
+            &gs.map,
+            &mut gs.items,
+            &gs.item_templates,
+            &mut gs.characters,
+            cn,
+            TICKS,
+        );
         return;
     }
 
-    if spellcost(gs, cn, 35) != 0 {
+    if spellcost(&mut gs.characters, &mut gs.outbox, cn, 35) != 0 {
         return;
     }
 
-    spell_bless(gs, cn, co, unbuffed_skill_power(gs, cn, SK_BLESS));
-    add_exhaust(gs, cn, TICKS);
+    spell_bless(
+        gs,
+        cn,
+        co,
+        unbuffed_skill_power(&gs.items, &gs.characters, cn, SK_BLESS),
+    );
+    add_exhaust(
+        &gs.map,
+        &mut gs.items,
+        &gs.item_templates,
+        &mut gs.characters,
+        cn,
+        TICKS,
+    );
 }
 
 /// Toggles the Guardian Angel protective spell for a character.
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used to inspect spells, create the guardian item, and emit feedback.
+/// * `map` - World map tiles.
+/// * `items` - Item table.
+/// * `item_templates` - Item template table.
+/// * `characters` - Character table.
+/// * `effects` - Effect table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
 /// * `cn` - Character index activating or dismissing Guardian Angel.
 ///
 /// # Panics
 ///
 /// * Panics if `cn`, an active spell item index, or the created spell item index is invalid.
-pub fn skill_wimp(gs: &mut GameState, cn: usize) {
+pub fn skill_wimp(
+    map: &[core::types::Map],
+    items: &mut [core::types::Item],
+    item_templates: &[core::types::Item],
+    characters: &mut [core::types::Character],
+    effects: &mut [core::types::Effect],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+) {
     // If Guardian Angel already active, remove it
     for n in 0..20 {
-        let in_idx = gs.characters[cn].spell[n];
+        let in_idx = characters[cn].spell[n];
         if in_idx != 0 {
-            let temp = gs.items[in_idx as usize].temp;
+            let temp = items[in_idx as usize].temp;
             if temp == SK_WIMPY as u16 {
-                gs.do_character_log(
+                do_character_log(
+                    characters,
+                    outbox,
                     cn,
                     core::types::FontColor::Green,
                     "Guardian Angel no longer active.\n",
                 );
-                gs.items[in_idx as usize].used = core::constants::USE_EMPTY;
-                gs.characters[cn].spell[n] = 0;
-                gs.do_update_char(cn);
+                items[in_idx as usize].used = core::constants::USE_EMPTY;
+                characters[cn].spell[n] = 0;
+                do_update_char(characters, cn);
                 chlog!(cn, "Dismissed Guardian Angel");
                 return;
             }
         }
     }
 
-    let a_end = gs.characters[cn].a_end;
+    let a_end = characters[cn].a_end;
     if a_end < 20000 {
-        gs.do_character_log(
+        do_character_log(
+            characters,
+            outbox,
             cn,
             core::types::FontColor::Red,
             "You're too exhausted to call on your Guardian Angel.\n",
@@ -816,9 +1049,9 @@ pub fn skill_wimp(gs: &mut GameState, cn: usize) {
         return;
     }
 
-    gs.characters[cn].a_end -= 20000;
+    characters[cn].a_end -= 20000;
 
-    let in_opt = God::create_item(gs, 1);
+    let in_opt = God::create_item(items, item_templates, characters, 1);
     if in_opt.is_none() {
         log::error!("god_create_item failed in skill_wimp");
         return;
@@ -830,51 +1063,55 @@ pub fn skill_wimp(gs: &mut GameState, cn: usize) {
         let name = b"Guardian Angel";
         let len = name.len().min(40);
         name_bytes[..len].copy_from_slice(&name[..len]);
-        gs.items[in_idx].name = name_bytes;
-        gs.items[in_idx].flags |= ItemFlags::IF_SPELL.bits() | ItemFlags::IF_PERMSPELL.bits();
-        gs.items[in_idx].hp[0] = -1;
-        gs.items[in_idx].end[0] = -1;
-        gs.items[in_idx].mana[0] = -1;
-        gs.items[in_idx].sprite[1] = 94;
-        gs.items[in_idx].duration = (TICKS * 60 * 60 * 2) as u32;
-        gs.items[in_idx].active = (TICKS * 60 * 60 * 2) as u32;
-        gs.items[in_idx].temp = SK_WIMPY as u16;
-        gs.items[in_idx].power = u32::from(gs.characters[cn].skill[SK_WIMPY][5]);
+        items[in_idx].name = name_bytes;
+        items[in_idx].flags |= ItemFlags::IF_SPELL.bits() | ItemFlags::IF_PERMSPELL.bits();
+        items[in_idx].hp[0] = -1;
+        items[in_idx].end[0] = -1;
+        items[in_idx].mana[0] = -1;
+        items[in_idx].sprite[1] = 94;
+        items[in_idx].duration = (TICKS * 60 * 60 * 2) as u32;
+        items[in_idx].active = (TICKS * 60 * 60 * 2) as u32;
+        items[in_idx].temp = SK_WIMPY as u16;
+        items[in_idx].power = u32::from(characters[cn].skill[SK_WIMPY][5]);
     }
 
-    if add_spell(gs, cn, in_idx) == 0 {
-        gs.do_character_log(
+    if add_spell(map, items, characters, cn, in_idx) == 0 {
+        do_character_log(
+            characters,
+            outbox,
             cn,
             core::types::FontColor::Green,
             &format!(
                 "Magical interference neutralised the {}'s effect.\n",
-                gs.items[in_idx].get_name().to_owned()
+                items[in_idx].get_name().to_owned()
             ),
         );
         return;
     }
-    gs.do_character_log(
+    do_character_log(
+        characters,
+        outbox,
         cn,
         core::types::FontColor::Green,
         "Guardian Angel active!\n",
     );
-    let sound = gs.characters[cn].sound;
-    GameState::char_play_sound(gs, cn, i32::from(sound) + 1, -150, 0);
+    let sound = characters[cn].sound;
+    char_play_sound(outbox, cn, i32::from(sound) + 1, -150, 0);
     chlog!(cn, "Cast Guardian Angel");
     EffectManager::fx_add_effect(
-        gs,
+        effects,
         7,
         0,
-        i32::from(gs.characters[cn].x),
-        i32::from(gs.characters[cn].y),
+        i32::from(characters[cn].x),
+        i32::from(characters[cn].y),
         0,
     );
     EffectManager::fx_add_effect(
-        gs,
+        effects,
         6,
         0,
-        i32::from(gs.characters[cn].x),
-        i32::from(gs.characters[cn].y),
+        i32::from(characters[cn].x),
+        i32::from(characters[cn].y),
         0,
     );
 }
@@ -914,7 +1151,7 @@ pub(crate) fn mshield_strength(active: u32) -> (i8, u32) {
 ///
 /// * Panics if `cn`, `co`, or the created spell item index is invalid.
 pub fn spell_mshield(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool {
-    let in_opt = God::create_item(gs, 1);
+    let in_opt = God::create_item(&mut gs.items, &gs.item_templates, &mut gs.characters, 1);
     if in_opt.is_none() {
         log::error!("god_create_item failed in skill_mshield");
         return false;
@@ -930,7 +1167,7 @@ pub fn spell_mshield(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bo
         gs.items[in_].flags |= ItemFlags::IF_SPELL.bits();
         gs.items[in_].sprite[1] = 95;
         let dur = core::constants::scale_legacy_ticks(spell_race_mod(
-            gs,
+            &gs.globals,
             power * 256,
             gs.characters[cn].kindred,
         ));
@@ -941,9 +1178,11 @@ pub fn spell_mshield(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bo
     }
 
     if cn != co {
-        if add_spell(gs, co, in_) == 0 {
+        if add_spell(&gs.map, &mut gs.items, &mut gs.characters, co, in_) == 0 {
             let name = gs.items[in_].get_name().to_owned();
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 FontColor::Green,
                 &format!("Magical interference neutralised the {}'s effect.\n", name),
@@ -953,7 +1192,9 @@ pub fn spell_mshield(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bo
         let sense = gs.characters[co].skill[SK_SENSE][5];
         if i32::from(sense) + 10 > power {
             let reference = gs.characters[cn].reference;
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 co,
                 FontColor::Green,
                 &format!(
@@ -962,9 +1203,17 @@ pub fn spell_mshield(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bo
                 ),
             );
         } else {
-            gs.do_character_log(co, FontColor::Red, "Magic Shield active!\n");
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
+                co,
+                FontColor::Red,
+                "Magic Shield active!\n",
+            );
         }
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             FontColor::Green,
             &format!(
@@ -973,15 +1222,15 @@ pub fn spell_mshield(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bo
             ),
         );
         let sound = gs.characters[cn].sound;
-        GameState::char_play_sound(gs, co, i32::from(sound) + 1, -150, 0);
-        GameState::char_play_sound(gs, cn, i32::from(sound) + 1, -150, 0);
+        char_play_sound(&mut gs.outbox, co, i32::from(sound) + 1, -150, 0);
+        char_play_sound(&mut gs.outbox, cn, i32::from(sound) + 1, -150, 0);
         chlog!(
             cn,
             "Cast Magic Shield on {}",
             gs.characters[co].get_name().to_owned()
         );
         EffectManager::fx_add_effect(
-            gs,
+            &mut gs.effects,
             6,
             0,
             i32::from(gs.characters[co].x),
@@ -989,24 +1238,32 @@ pub fn spell_mshield(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bo
             0,
         );
     } else {
-        if add_spell(gs, cn, in_) == 0 {
+        if add_spell(&gs.map, &mut gs.items, &mut gs.characters, cn, in_) == 0 {
             let name = gs.items[in_].get_name().to_owned();
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 FontColor::Green,
                 &format!("Magical interference neutralised the {}'s effect.\n", name),
             );
             return false;
         }
-        gs.do_character_log(cn, FontColor::Green, "Magic Shield active!\n");
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
+            cn,
+            FontColor::Green,
+            "Magic Shield active!\n",
+        );
         let sound = gs.characters[cn].sound;
-        GameState::char_play_sound(gs, cn, i32::from(sound) + 1, -150, 0);
+        char_play_sound(&mut gs.outbox, cn, i32::from(sound) + 1, -150, 0);
         let flags = gs.characters[cn].flags;
         if (flags & CharacterFlags::Player.bits()) != 0 {
             chlog!(cn, "Cast Magic Shield");
         }
         EffectManager::fx_add_effect(
-            gs,
+            &mut gs.effects,
             6,
             0,
             i32::from(gs.characters[cn].x),
@@ -1016,7 +1273,7 @@ pub fn spell_mshield(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bo
     }
 
     EffectManager::fx_add_effect(
-        gs,
+        &mut gs.effects,
         7,
         0,
         i32::from(gs.characters[cn].x),
@@ -1038,11 +1295,11 @@ pub fn spell_mshield(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bo
 ///
 /// * Panics if `cn` is not a valid character index.
 pub fn skill_mshield(gs: &mut GameState, cn: usize) {
-    if is_exhausted(gs, cn) {
+    if is_exhausted(&gs.items, &gs.characters, &mut gs.outbox, cn) {
         return;
     }
 
-    if spellcost(gs, cn, 25) != 0 {
+    if spellcost(&mut gs.characters, &mut gs.outbox, cn, 25) != 0 {
         return;
     }
 
@@ -1052,14 +1309,24 @@ pub fn skill_mshield(gs: &mut GameState, cn: usize) {
         cn,
         i32::from(gs.characters[cn].skill[SK_MSHIELD][5]),
     );
-    add_exhaust(gs, cn, core::constants::TICKS * 3);
+    add_exhaust(
+        &gs.map,
+        &mut gs.items,
+        &gs.item_templates,
+        &mut gs.characters,
+        cn,
+        core::constants::TICKS * 3,
+    );
 }
 
 /// Heals a target character and emits spell feedback.
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used to adjust hit points and emit feedback.
+/// * `characters` - Character table.
+/// * `effects` - Effect table.
+/// * `globals` - Global server state.
+/// * `outbox` - Queue for outgoing player chat and sounds.
 /// * `cn` - Caster character index.
 /// * `co` - Target character index.
 /// * `power` - Healing power used to restore hit points.
@@ -1071,72 +1338,92 @@ pub fn skill_mshield(gs: &mut GameState, cn: usize) {
 /// # Panics
 ///
 /// * Panics if `cn` or `co` is not a valid character index.
-pub fn spell_heal(gs: &mut GameState, cn: usize, co: usize, power: i32) -> bool {
+pub fn spell_heal(
+    characters: &mut [core::types::Character],
+    effects: &mut [core::types::Effect],
+    globals: &core::types::Global,
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+    co: usize,
+    power: i32,
+) -> bool {
     if cn != co {
-        gs.characters[co].a_hp += spell_race_mod(gs, power * 2500, gs.characters[cn].kindred);
-        if gs.characters[co].a_hp > i32::from(gs.characters[co].hp[5]) * 1000 {
-            gs.characters[co].a_hp = i32::from(gs.characters[co].hp[5]) * 1000;
+        characters[co].a_hp += spell_race_mod(globals, power * 2500, characters[cn].kindred);
+        if characters[co].a_hp > i32::from(characters[co].hp[5]) * 1000 {
+            characters[co].a_hp = i32::from(characters[co].hp[5]) * 1000;
         }
-        let sense = gs.characters[co].skill[SK_SENSE][5];
+        let sense = characters[co].skill[SK_SENSE][5];
         if i32::from(sense) + 10 > power {
-            let reference = gs.characters[cn].reference;
-            gs.do_character_log(
+            let reference = characters[cn].reference;
+            do_character_log(
+                characters,
+                outbox,
                 co,
                 FontColor::Green,
                 &format!("{} cast heal on you.\n", c_string_to_str(&reference)),
             );
         } else {
-            gs.do_character_log(co, FontColor::Red, "You have been healed.\n");
+            do_character_log(
+                characters,
+                outbox,
+                co,
+                FontColor::Red,
+                "You have been healed.\n",
+            );
         }
-        gs.do_character_log(
+        do_character_log(
+            characters,
+            outbox,
             cn,
             FontColor::Green,
-            &format!("{} was healed.\n", gs.characters[co].get_name().to_owned()),
+            &format!("{} was healed.\n", characters[co].get_name().to_owned()),
         );
-        let sound = gs.characters[cn].sound;
-        GameState::char_play_sound(gs, co, i32::from(sound) + 1, -150, 0);
-        GameState::char_play_sound(gs, cn, i32::from(sound) + 1, -150, 0);
-        chlog!(
-            cn,
-            "Cast Heal on {}",
-            gs.characters[co].get_name().to_owned()
-        );
+        let sound = characters[cn].sound;
+        char_play_sound(outbox, co, i32::from(sound) + 1, -150, 0);
+        char_play_sound(outbox, cn, i32::from(sound) + 1, -150, 0);
+        chlog!(cn, "Cast Heal on {}", characters[co].get_name().to_owned());
         EffectManager::fx_add_effect(
-            gs,
+            effects,
             6,
             0,
-            i32::from(gs.characters[co].x),
-            i32::from(gs.characters[co].y),
+            i32::from(characters[co].x),
+            i32::from(characters[co].y),
             0,
         );
     } else {
-        gs.characters[cn].a_hp += power * 2500;
-        if gs.characters[cn].a_hp > i32::from(gs.characters[cn].hp[5]) * 1000 {
-            gs.characters[cn].a_hp = i32::from(gs.characters[cn].hp[5]) * 1000;
+        characters[cn].a_hp += power * 2500;
+        if characters[cn].a_hp > i32::from(characters[cn].hp[5]) * 1000 {
+            characters[cn].a_hp = i32::from(characters[cn].hp[5]) * 1000;
         }
-        gs.do_character_log(cn, FontColor::Green, "You have been healed.\n");
-        let sound = gs.characters[cn].sound;
-        GameState::char_play_sound(gs, cn, i32::from(sound) + 1, -150, 0);
-        let flags = gs.characters[cn].flags;
+        do_character_log(
+            characters,
+            outbox,
+            cn,
+            FontColor::Green,
+            "You have been healed.\n",
+        );
+        let sound = characters[cn].sound;
+        char_play_sound(outbox, cn, i32::from(sound) + 1, -150, 0);
+        let flags = characters[cn].flags;
         if (flags & CharacterFlags::Player.bits()) != 0 {
             chlog!(cn, "Cast Heal");
         }
         EffectManager::fx_add_effect(
-            gs,
+            effects,
             6,
             0,
-            i32::from(gs.characters[cn].x),
-            i32::from(gs.characters[cn].y),
+            i32::from(characters[cn].x),
+            i32::from(characters[cn].y),
             0,
         );
     }
 
     EffectManager::fx_add_effect(
-        gs,
+        effects,
         7,
         0,
-        i32::from(gs.characters[cn].x),
-        i32::from(gs.characters[cn].y),
+        i32::from(characters[cn].x),
+        i32::from(characters[cn].y),
         0,
     );
 
@@ -1160,19 +1447,37 @@ pub fn skill_heal(gs: &mut GameState, cn: usize) {
         cn
     };
 
-    if gs.do_char_can_see(cn, co) == 0 {
-        gs.do_character_log(cn, FontColor::Red, "You cannot see your target.\n");
+    if do_char_can_see(
+        &gs.map,
+        &gs.items,
+        &gs.characters,
+        &gs.globals,
+        &mut gs.see_map,
+        &mut gs.vis,
+        cn,
+        co,
+    ) == 0
+    {
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
+            cn,
+            FontColor::Red,
+            "You cannot see your target.\n",
+        );
         return;
     }
 
-    if is_exhausted(gs, cn) {
+    if is_exhausted(&gs.items, &gs.characters, &mut gs.outbox, cn) {
         return;
     }
 
     if !player_or_ghost(&gs.characters[cn], cn, &gs.characters[co]) {
         let name_from = gs.characters[co].get_name().to_owned();
         let name_to = gs.characters[cn].get_name().to_owned();
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             FontColor::Red,
             &format!(
@@ -1181,21 +1486,57 @@ pub fn skill_heal(gs: &mut GameState, cn: usize) {
             ),
         );
         co = cn;
-        if spellcost(gs, cn, 25) != 0 {
+        if spellcost(&mut gs.characters, &mut gs.outbox, cn, 25) != 0 {
             return;
         }
-        spell_heal(gs, cn, co, i32::from(gs.characters[cn].skill[SK_HEAL][5]));
-        add_exhaust(gs, cn, TICKS * 2);
+        {
+            let power = i32::from(gs.characters[cn].skill[SK_HEAL][5]);
+            spell_heal(
+                &mut gs.characters,
+                &mut gs.effects,
+                &gs.globals,
+                &mut gs.outbox,
+                cn,
+                co,
+                power,
+            )
+        };
+        add_exhaust(
+            &gs.map,
+            &mut gs.items,
+            &gs.item_templates,
+            &mut gs.characters,
+            cn,
+            TICKS * 2,
+        );
         return;
     }
 
-    if spellcost(gs, cn, 25) != 0 {
+    if spellcost(&mut gs.characters, &mut gs.outbox, cn, 25) != 0 {
         return;
     }
 
-    spell_heal(gs, cn, co, i32::from(gs.characters[cn].skill[SK_HEAL][5]));
+    {
+        let power = i32::from(gs.characters[cn].skill[SK_HEAL][5]);
+        spell_heal(
+            &mut gs.characters,
+            &mut gs.effects,
+            &gs.globals,
+            &mut gs.outbox,
+            cn,
+            co,
+            power,
+        )
+    };
 
-    add_exhaust(gs, cn, TICKS * 2);
+    add_exhaust(
+        &gs.map,
+        &mut gs.items,
+        &gs.item_templates,
+        &mut gs.characters,
+        cn,
+        TICKS * 2,
+    );
 }
 
 #[cfg(test)]
@@ -1313,10 +1654,26 @@ mod tests {
             gs.characters[cn].hp[5] = 100;
             gs.characters[cn].a_hp = 0;
 
-            spell_heal(gs, cn, cn, 10);
+            spell_heal(
+                &mut gs.characters,
+                &mut gs.effects,
+                &gs.globals,
+                &mut gs.outbox,
+                cn,
+                cn,
+                10,
+            );
             assert_eq!(gs.characters[cn].a_hp, 25_000);
 
-            spell_heal(gs, cn, cn, 100);
+            spell_heal(
+                &mut gs.characters,
+                &mut gs.effects,
+                &gs.globals,
+                &mut gs.outbox,
+                cn,
+                cn,
+                100,
+            );
             assert_eq!(gs.characters[cn].a_hp, 100_000);
         });
     }
@@ -1330,7 +1687,15 @@ mod tests {
             gs.characters[2].hp[5] = 1000;
             gs.characters[2].a_hp = 0;
 
-            spell_heal(gs, cn, 2, 10);
+            spell_heal(
+                &mut gs.characters,
+                &mut gs.effects,
+                &gs.globals,
+                &mut gs.outbox,
+                cn,
+                2,
+                10,
+            );
 
             assert_eq!(gs.characters[2].a_hp, 22_500);
         });
@@ -1343,18 +1708,42 @@ mod tests {
             gs.characters[cn].skill[SK_WIMPY][5] = 30;
             gs.characters[cn].a_end = 25_000;
 
-            skill_wimp(gs, cn);
+            skill_wimp(
+                &gs.map,
+                &mut gs.items,
+                &gs.item_templates,
+                &mut gs.characters,
+                &mut gs.effects,
+                &mut gs.outbox,
+                cn,
+            );
             let in_ = active_spell_item(gs, cn, SK_WIMPY).expect("guardian angel");
             assert_eq!(gs.items[in_].power, 30);
             assert_ne!(gs.items[in_].flags & ItemFlags::IF_PERMSPELL.bits(), 0);
             assert_eq!(gs.characters[cn].a_end, 5_000);
 
-            skill_wimp(gs, cn);
+            skill_wimp(
+                &gs.map,
+                &mut gs.items,
+                &gs.item_templates,
+                &mut gs.characters,
+                &mut gs.effects,
+                &mut gs.outbox,
+                cn,
+            );
             assert!(active_spell_item(gs, cn, SK_WIMPY).is_none());
             assert_eq!(gs.characters[cn].a_end, 5_000);
 
             // Too exhausted to recast.
-            skill_wimp(gs, cn);
+            skill_wimp(
+                &gs.map,
+                &mut gs.items,
+                &gs.item_templates,
+                &mut gs.characters,
+                &mut gs.effects,
+                &mut gs.outbox,
+                cn,
+            );
             assert!(active_spell_item(gs, cn, SK_WIMPY).is_none());
             assert_eq!(gs.characters[cn].a_end, 5_000);
         });
@@ -1387,7 +1776,7 @@ mod tests {
 
             assert_eq!(gs.characters[cn].a_mana, 5_000);
             assert!(active_spell_item(gs, cn, SK_LIGHT).is_some());
-            assert!(is_exhausted(gs, cn));
+            assert!(is_exhausted(&gs.items, &gs.characters, &mut gs.outbox, cn));
         });
     }
 
@@ -1420,7 +1809,7 @@ mod tests {
             assert!(active_spell_item(gs, cn, SK_PROTECT).is_some());
             assert!(active_spell_item(gs, 2, SK_PROTECT).is_none());
             assert_eq!(gs.characters[cn].a_mana, 85_000);
-            assert!(is_exhausted(gs, cn));
+            assert!(is_exhausted(&gs.items, &gs.characters, &mut gs.outbox, cn));
         });
     }
 
@@ -1446,7 +1835,8 @@ mod tests {
             assert_eq!(gs.characters[cn].a_hp, 0);
 
             assert!(remove_active_spell_temp(
-                gs,
+                &mut gs.items,
+                &mut gs.characters,
                 cn,
                 core::skills::SK_BLAST as u16
             ));
@@ -1463,7 +1853,14 @@ mod tests {
             let cn = caster(gs);
             gs.characters[cn].skill[SK_MSHIELD][5] = 40;
             gs.characters[cn].a_mana = 100_000;
-            add_exhaust(gs, cn, 10);
+            add_exhaust(
+                &gs.map,
+                &mut gs.items,
+                &gs.item_templates,
+                &mut gs.characters,
+                cn,
+                10,
+            );
 
             skill_mshield(gs, cn);
 

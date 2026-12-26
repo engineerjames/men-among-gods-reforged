@@ -463,7 +463,14 @@ mod tests {
         with_test_gs(|gs| {
             let (_, nr) = npc_beside_player(gs, 9); // Aston barkeeper
             write_ascii_into_fixed(&mut gs.characters[2].text[1], "Charge!");
-            crate::driver::npc_saytext_n(gs, 2, 1, Some("Bob"));
+            crate::driver::npc_saytext_n(
+                &gs.map,
+                &mut gs.characters,
+                &mut gs.outbox,
+                2,
+                1,
+                Some("Bob"),
+            );
             let log = logged_text(gs, nr);
             assert!(log.contains("Not in my tavern, Bob!"), "{log}");
             assert!(!log.contains("Charge!"), "{log}");
@@ -471,12 +478,19 @@ mod tests {
             crate::test_helpers::clear_sent(gs, nr);
             gs.characters[2].temp = 99;
             write_ascii_into_fixed(&mut gs.characters[2].text[1], "Charge, %s!");
-            crate::driver::npc_saytext_n(gs, 2, 1, Some("Bob"));
+            crate::driver::npc_saytext_n(
+                &gs.map,
+                &mut gs.characters,
+                &mut gs.outbox,
+                2,
+                1,
+                Some("Bob"),
+            );
             assert!(logged_text(gs, nr).contains("Charge, Bob!"));
 
             crate::test_helpers::clear_sent(gs, nr);
             gs.characters[2].temp = 7; // shop guard; its cry names the target
-            crate::driver::npc_saytext_n(gs, 2, 0, None);
+            crate::driver::npc_saytext_n(&gs.map, &mut gs.characters, &mut gs.outbox, 2, 0, None);
             assert!(logged_text(gs, nr).is_empty());
         });
     }

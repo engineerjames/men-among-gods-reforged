@@ -3,6 +3,8 @@ use crate::effect::EffectManager;
 use crate::game_state::GameState;
 use crate::god::God;
 use crate::helpers::{self};
+use crate::state::combat::may_attack_msg;
+use crate::state::logging::do_character_log;
 use crate::{chlog, populate};
 use core::constants::{
     CharacterFlags, IT_BIG_EMERALD, IT_BIG_RUBY, IT_BIG_SAPPHIRE, IT_BRONZE_ARMOR,
@@ -49,14 +51,21 @@ pub fn use_create_item(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
         return false;
     }
 
-    let in2 = match God::create_item(gs, template_id) {
+    let in2 = match God::create_item(
+        &mut gs.items,
+        &gs.item_templates,
+        &mut gs.characters,
+        template_id,
+    ) {
         Some(id) => id,
         None => return false,
     };
 
     if !God::give_character_item(gs, cn, in2) {
         let item_ref = gs.items[in2].reference;
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Blue,
             &format!(
@@ -71,7 +80,9 @@ pub fn use_create_item(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     let item_ref = gs.items[in2].reference;
     let item_name = gs.items[in2].get_name().to_owned();
     let source_name = gs.items[item_idx].get_name().to_owned();
-    gs.do_character_log(
+    do_character_log(
+        &gs.characters,
+        &mut gs.outbox,
         cn,
         core::types::FontColor::Green,
         &format!("You got a {}.\n", c_string_to_str(&item_ref)),
@@ -84,7 +95,9 @@ pub fn use_create_item(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     if data1 != 0 && driver == 53 {
         let char_name = gs.characters[cn].get_name().to_owned();
         let item_ref = c_string_to_str(&gs.items[in2].reference).to_owned();
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Blue,
             &format!(
@@ -135,7 +148,9 @@ pub fn use_create_item(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used by this legacy driver hook.
+/// * `items` - Item table.
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
 /// * `cn` - Character index executing this legacy driver hook.
 /// * `item_idx` - Value passed through to the legacy `use_create_gold` hook.
 ///
@@ -146,20 +161,28 @@ pub fn use_create_item(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
 /// # Panics
 ///
 /// * Panics if any legacy id or index parameter used by `use_create_gold` is outside the corresponding game-state collection.
-pub fn use_create_gold(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
+pub fn use_create_gold(
+    items: &[core::types::Item],
+    characters: &mut [core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+    item_idx: usize,
+) -> bool {
     if cn == 0 {
         return false;
     }
 
-    let (active, gold_amount) = (gs.items[item_idx].active, gs.items[item_idx].data[0]);
+    let (active, gold_amount) = (items[item_idx].active, items[item_idx].data[0]);
 
     if active != 0 {
         return false;
     }
 
     let gold_to_add = gold_amount * 100;
-    gs.characters[cn].gold += gold_to_add as i32;
-    gs.do_character_log(
+    characters[cn].gold += gold_to_add as i32;
+    do_character_log(
+        characters,
+        outbox,
         cn,
         core::types::FontColor::Green,
         &format!("You got a {}G.\n", gold_amount),
@@ -168,7 +191,7 @@ pub fn use_create_gold(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
         "Character {} got {}G from {}",
         cn,
         gold_amount,
-        gs.items[item_idx]
+        items[item_idx]
             .name
             .iter()
             .take_while(|&&c| c != 0)
@@ -226,14 +249,21 @@ pub fn use_create_item2(gs: &mut GameState, cn: usize, item_idx: usize) -> bool 
         return false;
     }
 
-    let in2 = match God::create_item(gs, template_id) {
+    let in2 = match God::create_item(
+        &mut gs.items,
+        &gs.item_templates,
+        &mut gs.characters,
+        template_id,
+    ) {
         Some(id) => id,
         None => return false,
     };
 
     if !God::give_character_item(gs, cn, in2) {
         let item_ref = c_string_to_str(&gs.items[in2].reference);
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Blue,
             &format!(
@@ -246,7 +276,9 @@ pub fn use_create_item2(gs: &mut GameState, cn: usize, item_idx: usize) -> bool 
     }
 
     let item_ref = c_string_to_str(&gs.items[in2].reference);
-    gs.do_character_log(
+    do_character_log(
+        &gs.characters,
+        &mut gs.outbox,
         cn,
         core::types::FontColor::Green,
         &format!("You got a {}.\n", item_ref),
@@ -324,22 +356,38 @@ pub fn use_create_item3(gs: &mut GameState, cn: usize, item_idx: usize) -> bool 
     let in2 = match template_id {
         IT_BRONZE_HELMET | IT_BRONZE_ARMOR | IT_STEEL_HELMET | IT_STEEL_ARMOR | IT_GOLD_HELMET
         | IT_GOLD_ARMOR | IT_CRYSTAL_HELMET | IT_CRYSTAL_ARMOR | IT_TITANIUM_HELMET
-        | IT_TITANIUM_ARMOR | IT_EMERALD_HELMET | IT_EMERALD_ARMOR => {
-            helpers::create_special_item(gs, template_id)
-        }
-        _ => God::create_item(gs, template_id),
+        | IT_TITANIUM_ARMOR | IT_EMERALD_HELMET | IT_EMERALD_ARMOR => helpers::create_special_item(
+            &mut gs.items,
+            &gs.item_templates,
+            &mut gs.characters,
+            template_id,
+        ),
+        _ => God::create_item(
+            &mut gs.items,
+            &gs.item_templates,
+            &mut gs.characters,
+            template_id,
+        ),
     };
 
     let in2 = match in2 {
         Some(id) => id,
         None => {
-            gs.do_character_log(cn, core::types::FontColor::Green, "It's empty...\n");
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
+                cn,
+                core::types::FontColor::Green,
+                "It's empty...\n",
+            );
             return true;
         }
     };
 
     if !God::give_character_item(gs, cn, in2) {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Blue,
             "Your backpack is full, so you can't take anything.\n",
@@ -349,7 +397,9 @@ pub fn use_create_item3(gs: &mut GameState, cn: usize, item_idx: usize) -> bool 
     }
 
     let item_ref = c_string_to_str(&gs.items[in2].reference);
-    gs.do_character_log(
+    do_character_log(
+        &gs.characters,
+        &mut gs.outbox,
         cn,
         core::types::FontColor::Green,
         &format!("You got a {}.\n", item_ref),
@@ -389,7 +439,7 @@ pub fn use_bag(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     let owner = gs.characters[co].data[core::constants::CHD_CORPSEOWNER] as usize;
 
     if owner != 0 && owner != cn {
-        let may_attack = gs.may_attack_msg(cn, owner, false);
+        let may_attack = may_attack_msg(&gs.map, &gs.characters, &mut gs.outbox, cn, owner, false);
         let allowed_cn = gs.characters[owner].data[core::constants::CHD_ALLOW] as usize;
 
         if !may_attack && allowed_cn != cn {
@@ -397,7 +447,9 @@ pub fn use_bag(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
             let owner_is_male = (gs.characters[owner].kindred & traits::KIN_MALE as i32) != 0;
             let owner_pronoun = if owner_is_male { "his" } else { "her" };
 
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Green,
                 &format!(
@@ -411,7 +463,9 @@ pub fn use_bag(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
 
             if corpse_active && owner_x != 0 {
                 let cn_name = c_string_to_str(&gs.characters[cn].name).to_owned();
-                gs.do_character_log(
+                do_character_log(
+                    &gs.characters,
+                    &mut gs.outbox,
                     owner,
                     core::types::FontColor::Green,
                     &format!(
@@ -426,7 +480,9 @@ pub fn use_bag(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     }
 
     let co_ref = c_string_to_str(&gs.characters[co].reference).to_owned();
-    gs.do_character_log(
+    do_character_log(
+        &gs.characters,
+        &mut gs.outbox,
         cn,
         core::types::FontColor::Yellow,
         &format!("You search the remains of {}.\n", co_ref),
@@ -440,7 +496,10 @@ pub fn use_bag(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used by this legacy driver hook.
+/// * `items` - Item table.
+/// * `characters` - Character table.
+/// * `character_templates` - Character template table.
+/// * `effects` - Effect table.
 /// * `cn` - Character index executing this legacy driver hook.
 /// * `item_idx` - Value passed through to the legacy `use_spawn` hook.
 ///
@@ -451,44 +510,51 @@ pub fn use_bag(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
 /// # Panics
 ///
 /// * Panics if any legacy id or index parameter used by `use_spawn` is outside the corresponding game-state collection.
-pub fn use_spawn(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
+pub fn use_spawn(
+    items: &mut [core::types::Item],
+    characters: &mut [core::types::Character],
+    character_templates: &[core::types::Character],
+    effects: &mut [core::types::Effect],
+    cn: usize,
+    item_idx: usize,
+) -> bool {
     // Check if already active
-    let is_active = gs.items[item_idx].active != 0;
+    let is_active = items[item_idx].active != 0;
     if is_active {
         return false;
     }
 
     // Check if player needs to provide an item (data[1])
     if cn != 0 {
-        let required_template = gs.items[item_idx].data[1] as usize;
+        let required_template = items[item_idx].data[1] as usize;
 
         if required_template != 0 {
-            let citem = gs.characters[cn].citem;
+            let citem = characters[cn].citem;
 
             if citem == 0 || (citem & 0x80000000) != 0 {
                 return false;
             }
 
-            let citem_template = gs.items[citem as usize].temp;
+            let citem_template = items[citem as usize].temp;
             if citem_template as usize != required_template {
                 return false;
             }
 
             // Remove the required item
-            gs.items[citem as usize].used = USE_EMPTY;
-            gs.characters[cn].citem = 0;
+            items[citem as usize].used = USE_EMPTY;
+            characters[cn].citem = 0;
         }
     }
 
     // Add effect if data[2] contains a character template
-    let temp = gs.items[item_idx].data[2] as usize;
+    let temp = items[item_idx].data[2] as usize;
     if temp != 0 {
         EffectManager::fx_add_effect(
-            gs,
+            effects,
             2,
             core::constants::TICKS * 10,
-            i32::from(gs.character_templates[temp].x),
-            i32::from(gs.character_templates[temp].y),
+            i32::from(character_templates[temp].x),
+            i32::from(character_templates[temp].y),
             temp as i32,
         );
         log::info!("use_spawn: would add effect for template {}", temp);
@@ -677,7 +743,8 @@ pub fn use_pile(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     let tmp = FIND[tmp_idx];
 
     // Create item
-    if let Some(in2) = God::create_item(gs, tmp) {
+    if let Some(in2) = God::create_item(&mut gs.items, &gs.item_templates, &mut gs.characters, tmp)
+    {
         let (is_takeable, data_0) = {
             (
                 (gs.items[in2].flags & ItemFlags::IF_TAKE.bits()) != 0,
@@ -689,7 +756,9 @@ pub fn use_pile(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
             // Give to player
             if God::give_character_item(gs, cn, in2) {
                 let reference = gs.items[in2].reference;
-                gs.do_character_log(
+                do_character_log(
+                    &gs.characters,
+                    &mut gs.outbox,
                     cn,
                     core::types::FontColor::Green,
                     &format!("You've found a {}!\n", c_string_to_str(&reference)),
@@ -697,8 +766,18 @@ pub fn use_pile(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
             }
         } else {
             // It's a monster spawner
-            God::drop_item(gs, in2, x as usize, y as usize);
-            EffectManager::fx_add_effect(gs, 9, 16, in2 as i32, data_0 as i32, 0);
+            God::drop_item(
+                &mut gs.map,
+                &mut gs.items,
+                &gs.characters,
+                &gs.globals,
+                &mut gs.see_map,
+                &mut gs.vis,
+                in2,
+                x as usize,
+                y as usize,
+            );
+            EffectManager::fx_add_effect(&mut gs.effects, 9, 16, in2 as i32, data_0 as i32, 0);
             log::info!("use_pile: spawning monster at ({}, {})", x, y);
         }
     }
@@ -747,7 +826,7 @@ pub fn use_grave(gs: &mut GameState, _cn: usize, item_idx: usize) -> bool {
     let (item_x, item_y) = (gs.items[item_idx].x, gs.items[item_idx].y);
 
     if !God::drop_char_fuzzy(gs, cc, item_x as usize, item_y as usize) {
-        God::destroy_items(gs, cc);
+        God::destroy_items(&mut gs.items, &mut gs.characters, cc);
         gs.characters[cc].used = USE_EMPTY;
 
         return true;
@@ -789,7 +868,14 @@ pub fn use_gargoyle(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     }
 
     // Create gargoyle character (template 325)
-    let cc = match God::create_char(gs, 325, true) {
+    let cc = match God::create_char(
+        &mut gs.items,
+        &gs.item_templates,
+        &mut gs.characters,
+        &gs.character_templates,
+        325,
+        true,
+    ) {
         Some(cc) => cc as usize,
         None => return false,
     };
@@ -801,8 +887,10 @@ pub fn use_gargoyle(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     if !God::drop_char_fuzzy(gs, cc, ch_x as usize, ch_y as usize) {
         gs.characters[cc].used = USE_EMPTY;
 
-        God::destroy_items(gs, cc);
-        gs.do_character_log(
+        God::destroy_items(&mut gs.items, &mut gs.characters, cc);
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Green,
             "The Gargoyle could not materialize.\n",
@@ -811,7 +899,7 @@ pub fn use_gargoyle(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     }
 
     // Remove item
-    take_item_from_char(gs, item_idx, cn);
+    take_item_from_char(&mut gs.items, &mut gs.characters, item_idx, cn);
     gs.items[item_idx].used = USE_EMPTY;
 
     // Configure gargoyle
@@ -854,7 +942,14 @@ pub fn use_grolm(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     }
 
     // Create grolm character (template 577)
-    let cc = match God::create_char(gs, 577, true) {
+    let cc = match God::create_char(
+        &mut gs.items,
+        &gs.item_templates,
+        &mut gs.characters,
+        &gs.character_templates,
+        577,
+        true,
+    ) {
         Some(cc) => cc as usize,
         None => return false,
     };
@@ -866,8 +961,10 @@ pub fn use_grolm(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     if !God::drop_char_fuzzy(gs, cc, ch_x as usize, ch_y as usize) {
         gs.characters[cc].used = USE_EMPTY;
 
-        God::destroy_items(gs, cc);
-        gs.do_character_log(
+        God::destroy_items(&mut gs.items, &mut gs.characters, cc);
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Green,
             "The Grolm could not materialize.\n",
@@ -876,7 +973,7 @@ pub fn use_grolm(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     }
 
     // Remove item
-    take_item_from_char(gs, item_idx, cn);
+    take_item_from_char(&mut gs.items, &mut gs.characters, item_idx, cn);
     gs.items[item_idx].used = USE_EMPTY;
 
     // Configure grolm
@@ -927,7 +1024,7 @@ pub fn use_create_npc(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     // Drop NPC near item location
     let (x, y) = (gs.items[item_idx].x as usize, gs.items[item_idx].y as usize);
     if !God::drop_char_fuzzy(gs, co, x, y) {
-        God::destroy_items(gs, co);
+        God::destroy_items(&mut gs.items, &mut gs.characters, co);
         gs.characters[co].used = USE_EMPTY;
 
         return false;
@@ -943,7 +1040,9 @@ pub fn use_create_npc(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used by this legacy driver hook.
+/// * `items` - Item table.
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
 /// * `cn` - Character index executing this legacy driver hook.
 /// * `_item_idx` - Value passed through to the legacy `use_garbage` hook.
 ///
@@ -954,14 +1053,22 @@ pub fn use_create_npc(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
 /// # Panics
 ///
 /// * Panics if any legacy id or index parameter used by `use_garbage` is outside the corresponding game-state collection.
-pub fn use_garbage(gs: &mut GameState, cn: usize, _item_idx: usize) -> bool {
+pub fn use_garbage(
+    items: &mut [core::types::Item],
+    characters: &mut [core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+    _item_idx: usize,
+) -> bool {
     if cn == 0 {
         return false;
     }
 
-    let citem = gs.characters[cn].citem;
+    let citem = characters[cn].citem;
     if citem == 0 {
-        gs.do_character_log(
+        do_character_log(
+            characters,
+            outbox,
             cn,
             core::types::FontColor::Yellow,
             "You feel that you could dispose of unwanted items in this digusting garbage can.\n",
@@ -972,9 +1079,11 @@ pub fn use_garbage(gs: &mut GameState, cn: usize, _item_idx: usize) -> bool {
     if (citem & 0x80000000) != 0 {
         // Money
         let val = citem & 0x7fffffff;
-        gs.characters[cn].citem = 0;
+        characters[cn].citem = 0;
 
-        gs.do_character_log(
+        do_character_log(
+            characters,
+            outbox,
             cn,
             core::types::FontColor::Yellow,
             &format!(
@@ -985,11 +1094,13 @@ pub fn use_garbage(gs: &mut GameState, cn: usize, _item_idx: usize) -> bool {
         );
     } else {
         // Item
-        let reference = { c_string_to_str(&gs.items[citem as usize].reference).to_owned() };
-        gs.characters[cn].citem = 0;
-        gs.items[citem as usize].used = USE_EMPTY;
+        let reference = { c_string_to_str(&items[citem as usize].reference).to_owned() };
+        characters[cn].citem = 0;
+        items[citem as usize].used = USE_EMPTY;
 
-        gs.do_character_log(
+        do_character_log(
+            characters,
+            outbox,
             cn,
             core::types::FontColor::Yellow,
             &format!("You disposed of the {}.\n", reference),
@@ -1034,7 +1145,13 @@ mod tests {
             make_source_item(gs, source);
             gs.items[source].data[0] = 7;
 
-            assert!(use_create_gold(gs, cn, source));
+            assert!(use_create_gold(
+                &gs.items,
+                &mut gs.characters,
+                &mut gs.outbox,
+                cn,
+                source
+            ));
 
             assert_eq!(gs.characters[cn].gold, 700);
         });
@@ -1112,17 +1229,38 @@ mod tests {
             make_source_item(gs, source);
             gs.items[source].data[1] = required_template as u32;
 
-            assert!(!use_spawn(gs, cn, source));
+            assert!(!use_spawn(
+                &mut gs.items,
+                &mut gs.characters,
+                &gs.character_templates,
+                &mut gs.effects,
+                cn,
+                source
+            ));
 
             gs.items[cursor] = core::types::Item::default();
             gs.items[cursor].used = USE_ACTIVE;
             gs.items[cursor].temp = (required_template - 1) as u16;
             gs.characters[cn].citem = cursor as u32;
-            assert!(!use_spawn(gs, cn, source));
+            assert!(!use_spawn(
+                &mut gs.items,
+                &mut gs.characters,
+                &gs.character_templates,
+                &mut gs.effects,
+                cn,
+                source
+            ));
             assert_eq!(gs.characters[cn].citem, cursor as u32);
 
             gs.items[cursor].temp = required_template as u16;
-            assert!(use_spawn(gs, cn, source));
+            assert!(use_spawn(
+                &mut gs.items,
+                &mut gs.characters,
+                &gs.character_templates,
+                &mut gs.effects,
+                cn,
+                source
+            ));
             assert_eq!(gs.characters[cn].citem, 0);
             assert_eq!(gs.items[cursor].used, USE_EMPTY);
         });
@@ -1158,7 +1296,13 @@ mod tests {
             write_ascii_into_fixed(&mut gs.items[cursor].reference, "old boot");
             gs.characters[cn].citem = cursor as u32;
 
-            assert!(use_garbage(gs, cn, garbage));
+            assert!(use_garbage(
+                &mut gs.items,
+                &mut gs.characters,
+                &mut gs.outbox,
+                cn,
+                garbage
+            ));
 
             assert_eq!(gs.characters[cn].citem, 0);
             assert_eq!(gs.items[cursor].used, USE_EMPTY);
@@ -1173,7 +1317,13 @@ mod tests {
             make_source_item(gs, garbage);
             gs.characters[cn].citem = 0x8000_0123;
 
-            assert!(use_garbage(gs, cn, garbage));
+            assert!(use_garbage(
+                &mut gs.items,
+                &mut gs.characters,
+                &mut gs.outbox,
+                cn,
+                garbage
+            ));
 
             assert_eq!(gs.characters[cn].citem, 0);
         });

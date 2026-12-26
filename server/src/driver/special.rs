@@ -2,6 +2,8 @@ use crate::dialogue::{Gate, Line, gate_satisfied, tell, tell_line};
 use crate::effect::EffectManager;
 use crate::game_state::GameState;
 use crate::god::God;
+use crate::state::logging::{do_character_log, do_sayx};
+use crate::state::visibility::do_char_can_see;
 use crate::{driver, player};
 use core::types::Character;
 use core::{constants::*, skills, traits::Class};
@@ -18,13 +20,26 @@ struct Seen {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used by this function.
+/// * `map` - World map tiles.
+/// * `items` - Item table.
+/// * `item_templates` - Item template table.
+/// * `characters` - Character table.
+/// * `effects` - Effect table.
+/// * `globals` - Global server state.
 /// * `cn` - Character index used by this function.
 ///
 /// # Returns
 ///
 /// * `true` when `npc_stunrun_high` succeeds or the condition is met, otherwise `false`.
-pub fn npc_stunrun_high(gs: &mut GameState, cn: usize) -> bool {
+pub fn npc_stunrun_high(
+    map: &[core::types::Map],
+    items: &mut [core::types::Item],
+    item_templates: &[core::types::Item],
+    characters: &mut [core::types::Character],
+    effects: &mut [core::types::Effect],
+    globals: &core::types::Global,
+    cn: usize,
+) -> bool {
     let mut seen: [Seen; 30] = [const {
         Seen {
             co: 0,
@@ -44,30 +59,30 @@ pub fn npc_stunrun_high(gs: &mut GameState, cn: usize) -> bool {
     let mut right = 0;
     let mut done = false;
 
-    gs.characters[cn].data[92] = TICKS * 60;
+    characters[cn].data[92] = TICKS * 60;
 
     for n in 0..20 {
-        let co = gs.characters[cn].data[n] as usize;
+        let co = characters[cn].data[n] as usize;
         if co != 0 && Character::is_sane_character(co) {
-            let co_team = gs.characters[co].data[42];
-            let cn_team = gs.characters[cn].data[42];
+            let co_team = characters[co].data[42];
+            let cn_team = characters[cn].data[42];
 
             if co_team == cn_team {
                 seen[maxseen].co = co;
-                seen[maxseen].dist = driver::npc_dist(&gs.characters[cn], &gs.characters[co]);
+                seen[maxseen].dist = driver::npc_dist(&characters[cn], &characters[co]);
                 seen[maxseen].is_friend = true;
                 seen[maxseen].stun = 0;
-                let low_hp = gs.characters[co].a_hp < (i32::from(gs.characters[co].hp[5]) * 400);
+                let low_hp = characters[co].a_hp < (i32::from(characters[co].hp[5]) * 400);
                 seen[maxseen].help = if low_hp { 1 } else { 0 };
                 help = help.max(seen[maxseen].help);
                 maxseen += 1;
             } else {
                 seen[maxseen].co = co;
-                seen[maxseen].dist = driver::npc_dist(&gs.characters[cn], &gs.characters[co]);
+                seen[maxseen].dist = driver::npc_dist(&characters[cn], &characters[co]);
                 seen[maxseen].is_friend = false;
-                if !driver::npc_is_stunned(&gs.characters[co], &gs.items) {
-                    let can_stun = i32::from(gs.characters[cn].skill[skills::SK_STUN][5]) * 12
-                        > i32::from(gs.characters[co].skill[skills::SK_RESIST][5]) * 10;
+                if !driver::npc_is_stunned(&characters[co], items) {
+                    let can_stun = i32::from(characters[cn].skill[skills::SK_STUN][5]) * 12
+                        > i32::from(characters[co].skill[skills::SK_RESIST][5]) * 10;
                     seen[maxseen].stun = if can_stun { 1 } else { 0 };
                 } else {
                     seen[maxseen].stun = 0;
@@ -93,12 +108,12 @@ pub fn npc_stunrun_high(gs: &mut GameState, cn: usize) -> bool {
     }
 
     for n in 30..35 {
-        let co = gs.characters[cn].data[n] as usize;
+        let co = characters[cn].data[n] as usize;
         if co != 0 && Character::is_sane_character(co) {
             for item in seen[..maxseen].iter_mut() {
                 if item.co == co {
-                    let co_team = gs.characters[co].data[42];
-                    let cn_team = gs.characters[cn].data[42];
+                    let co_team = characters[co].data[42];
+                    let cn_team = characters[cn].data[42];
 
                     if co_team == cn_team {
                         item.help += 1;
@@ -115,7 +130,7 @@ pub fn npc_stunrun_high(gs: &mut GameState, cn: usize) -> bool {
         }
     }
 
-    let co = gs.characters[cn].data[20] as usize;
+    let co = characters[cn].data[20] as usize;
     if co != 0 && Character::is_sane_character(co) {
         flee += 5;
         let mut m = 0;
@@ -133,10 +148,10 @@ pub fn npc_stunrun_high(gs: &mut GameState, cn: usize) -> bool {
         }
         if m == 0 {
             seen[maxseen].co = co;
-            seen[maxseen].dist = driver::npc_dist(&gs.characters[cn], &gs.characters[co]);
+            seen[maxseen].dist = driver::npc_dist(&characters[cn], &characters[co]);
             seen[maxseen].is_friend = false;
-            let can_stun = i32::from(gs.characters[cn].skill[skills::SK_STUN][5]) * 12
-                > i32::from(gs.characters[co].skill[skills::SK_RESIST][5]) * 10;
+            let can_stun = i32::from(characters[cn].skill[skills::SK_STUN][5]) * 12
+                > i32::from(characters[co].skill[skills::SK_RESIST][5]) * 10;
             seen[maxseen].stun = if can_stun { 1 } else { 0 };
             if seen[maxseen].stun != 0 {
                 seen[maxseen].stun += 5;
@@ -149,39 +164,35 @@ pub fn npc_stunrun_high(gs: &mut GameState, cn: usize) -> bool {
         }
     }
 
-    let low_mana = gs.characters[cn].a_mana < (i32::from(gs.characters[cn].mana[5]) * 125);
+    let low_mana = characters[cn].a_mana < (i32::from(characters[cn].mana[5]) * 125);
     if low_mana {
         stun -= 3;
         help -= 3;
         flee += 1;
     }
 
-    gs.characters[cn].use_nr = 0;
-    gs.characters[cn].skill_nr = 0;
-    gs.characters[cn].attack_cn = 0;
-    gs.characters[cn].goto_x = 0;
-    gs.characters[cn].goto_y = 0;
-    gs.characters[cn].misc_action = 0;
-    gs.characters[cn].cerrno = 0;
+    characters[cn].use_nr = 0;
+    characters[cn].skill_nr = 0;
+    characters[cn].attack_cn = 0;
+    characters[cn].goto_x = 0;
+    characters[cn].goto_y = 0;
+    characters[cn].misc_action = 0;
+    characters[cn].cerrno = 0;
 
-    let low_hp = gs.characters[cn].a_hp < (i32::from(gs.characters[cn].hp[5]) * 666);
+    let low_hp = characters[cn].a_hp < (i32::from(characters[cn].hp[5]) * 666);
     if low_hp {
         flee += 5;
     }
 
     if !done && low_hp {
-        done = driver::npc_try_spell(gs, cn, cn, skills::SK_HEAL);
+        done = driver::npc_try_spell(items, characters, effects, cn, cn, skills::SK_HEAL);
     }
 
-    let high_endurance = gs.characters[cn].a_end > 15000;
-    gs.characters[cn].mode = if high_endurance { 1 } else { 0 };
+    let high_endurance = characters[cn].a_end > 15000;
+    characters[cn].mode = if high_endurance { 1 } else { 0 };
 
     if !done && flee > 1 && flee >= help && flee >= stun {
-        gs.characters[cn].mode = if gs.characters[cn].a_end > 15000 {
-            2
-        } else {
-            1
-        };
+        characters[cn].mode = if characters[cn].a_end > 15000 { 2 } else { 1 };
 
         for item in &seen[..maxseen] {
             let tmp = if !item.is_friend {
@@ -192,10 +203,10 @@ pub fn npc_stunrun_high(gs: &mut GameState, cn: usize) -> bool {
 
             let co = item.co;
             let (cn_x, cn_y, co_x, co_y) = (
-                gs.characters[cn].x,
-                gs.characters[cn].y,
-                gs.characters[co].x,
-                gs.characters[co].y,
+                characters[cn].x,
+                characters[cn].y,
+                characters[co].x,
+                characters[co].y,
             );
 
             if co_x > cn_x {
@@ -212,14 +223,19 @@ pub fn npc_stunrun_high(gs: &mut GameState, cn: usize) -> bool {
             }
         }
 
-        let (cn_x, cn_y) = (gs.characters[cn].x, gs.characters[cn].y);
+        let (cn_x, cn_y) = (characters[cn].x, characters[cn].y);
 
         for n in 1..5 {
-            if !driver::npc_check_target(gs, cn_x as usize, (cn_y - n) as usize) {
+            if !driver::npc_check_target(map, items, cn_x as usize, (cn_y - n) as usize) {
                 up -= 20;
-                if !driver::npc_check_target(gs, (cn_x + 1) as usize, (cn_y - n) as usize) {
+                if !driver::npc_check_target(map, items, (cn_x + 1) as usize, (cn_y - n) as usize) {
                     up -= 20;
-                    if !driver::npc_check_target(gs, (cn_x - 1) as usize, (cn_y - n) as usize) {
+                    if !driver::npc_check_target(
+                        map,
+                        items,
+                        (cn_x - 1) as usize,
+                        (cn_y - n) as usize,
+                    ) {
                         up -= 10000;
                         break;
                     }
@@ -228,11 +244,16 @@ pub fn npc_stunrun_high(gs: &mut GameState, cn: usize) -> bool {
         }
 
         for n in 1..5 {
-            if !driver::npc_check_target(gs, cn_x as usize, (cn_y + n) as usize) {
+            if !driver::npc_check_target(map, items, cn_x as usize, (cn_y + n) as usize) {
                 down -= 20;
-                if !driver::npc_check_target(gs, (cn_x + 1) as usize, (cn_y + n) as usize) {
+                if !driver::npc_check_target(map, items, (cn_x + 1) as usize, (cn_y + n) as usize) {
                     down -= 20;
-                    if !driver::npc_check_target(gs, (cn_x - 1) as usize, (cn_y + n) as usize) {
+                    if !driver::npc_check_target(
+                        map,
+                        items,
+                        (cn_x - 1) as usize,
+                        (cn_y + n) as usize,
+                    ) {
                         down -= 10000;
                         break;
                     }
@@ -241,11 +262,16 @@ pub fn npc_stunrun_high(gs: &mut GameState, cn: usize) -> bool {
         }
 
         for n in 1..5 {
-            if !driver::npc_check_target(gs, (cn_x - n) as usize, cn_y as usize) {
+            if !driver::npc_check_target(map, items, (cn_x - n) as usize, cn_y as usize) {
                 left -= 20;
-                if !driver::npc_check_target(gs, (cn_x - n) as usize, (cn_y + 1) as usize) {
+                if !driver::npc_check_target(map, items, (cn_x - n) as usize, (cn_y + 1) as usize) {
                     left -= 20;
-                    if !driver::npc_check_target(gs, (cn_x - n) as usize, (cn_y - n) as usize) {
+                    if !driver::npc_check_target(
+                        map,
+                        items,
+                        (cn_x - n) as usize,
+                        (cn_y - n) as usize,
+                    ) {
                         left -= 10000;
                         break;
                     }
@@ -254,11 +280,16 @@ pub fn npc_stunrun_high(gs: &mut GameState, cn: usize) -> bool {
         }
 
         for n in 1..5 {
-            if !driver::npc_check_target(gs, (cn_x + n) as usize, cn_y as usize) {
+            if !driver::npc_check_target(map, items, (cn_x + n) as usize, cn_y as usize) {
                 right -= 20;
-                if !driver::npc_check_target(gs, (cn_x + n) as usize, (cn_y + 1) as usize) {
+                if !driver::npc_check_target(map, items, (cn_x + n) as usize, (cn_y + 1) as usize) {
                     right -= 20;
-                    if !driver::npc_check_target(gs, (cn_x + n) as usize, (cn_y - n) as usize) {
+                    if !driver::npc_check_target(
+                        map,
+                        items,
+                        (cn_x + n) as usize,
+                        (cn_y - n) as usize,
+                    ) {
                         right -= 10000;
                         break;
                     }
@@ -266,7 +297,7 @@ pub fn npc_stunrun_high(gs: &mut GameState, cn: usize) -> bool {
             }
         }
 
-        let dir = gs.characters[cn].dir;
+        let dir = characters[cn].dir;
         if dir == DX_UP {
             up += 20;
         }
@@ -281,90 +312,98 @@ pub fn npc_stunrun_high(gs: &mut GameState, cn: usize) -> bool {
         }
 
         if !done && up >= down && up >= left && up >= right {
-            if driver::npc_check_target(gs, cn_x as usize, (cn_y - 1) as usize) {
-                gs.characters[cn].goto_x = cn_x as u16;
-                gs.characters[cn].goto_y = (cn_y - 1) as u16;
+            if driver::npc_check_target(map, items, cn_x as usize, (cn_y - 1) as usize) {
+                characters[cn].goto_x = cn_x as u16;
+                characters[cn].goto_y = (cn_y - 1) as u16;
                 done = true;
-            } else if driver::npc_check_target(gs, (cn_x + 1) as usize, (cn_y - 1) as usize) {
-                gs.characters[cn].goto_x = (cn_x + 1) as u16;
-                gs.characters[cn].goto_y = (cn_y - 1) as u16;
+            } else if driver::npc_check_target(map, items, (cn_x + 1) as usize, (cn_y - 1) as usize)
+            {
+                characters[cn].goto_x = (cn_x + 1) as u16;
+                characters[cn].goto_y = (cn_y - 1) as u16;
                 done = true;
-            } else if driver::npc_check_target(gs, (cn_x - 1) as usize, (cn_y - 1) as usize) {
-                gs.characters[cn].goto_x = (cn_x - 1) as u16;
-                gs.characters[cn].goto_y = (cn_y - 1) as u16;
+            } else if driver::npc_check_target(map, items, (cn_x - 1) as usize, (cn_y - 1) as usize)
+            {
+                characters[cn].goto_x = (cn_x - 1) as u16;
+                characters[cn].goto_y = (cn_y - 1) as u16;
                 done = true;
             }
         }
 
         if !done && down >= up && down >= left && down >= right {
-            if driver::npc_check_target(gs, cn_x as usize, (cn_y + 1) as usize) {
-                gs.characters[cn].goto_x = cn_x as u16;
-                gs.characters[cn].goto_y = (cn_y + 1) as u16;
+            if driver::npc_check_target(map, items, cn_x as usize, (cn_y + 1) as usize) {
+                characters[cn].goto_x = cn_x as u16;
+                characters[cn].goto_y = (cn_y + 1) as u16;
                 done = true;
-            } else if driver::npc_check_target(gs, (cn_x + 1) as usize, (cn_y + 1) as usize) {
-                gs.characters[cn].goto_x = (cn_x + 1) as u16;
-                gs.characters[cn].goto_y = (cn_y + 1) as u16;
+            } else if driver::npc_check_target(map, items, (cn_x + 1) as usize, (cn_y + 1) as usize)
+            {
+                characters[cn].goto_x = (cn_x + 1) as u16;
+                characters[cn].goto_y = (cn_y + 1) as u16;
                 done = true;
-            } else if driver::npc_check_target(gs, (cn_x - 1) as usize, (cn_y + 1) as usize) {
-                gs.characters[cn].goto_x = (cn_x - 1) as u16;
-                gs.characters[cn].goto_y = (cn_y + 1) as u16;
+            } else if driver::npc_check_target(map, items, (cn_x - 1) as usize, (cn_y + 1) as usize)
+            {
+                characters[cn].goto_x = (cn_x - 1) as u16;
+                characters[cn].goto_y = (cn_y + 1) as u16;
                 done = true;
             }
         }
 
         if !done && left >= up && left >= down && left >= right {
-            if driver::npc_check_target(gs, (cn_x - 1) as usize, cn_y as usize) {
-                gs.characters[cn].goto_x = (cn_x - 1) as u16;
-                gs.characters[cn].goto_y = cn_y as u16;
+            if driver::npc_check_target(map, items, (cn_x - 1) as usize, cn_y as usize) {
+                characters[cn].goto_x = (cn_x - 1) as u16;
+                characters[cn].goto_y = cn_y as u16;
                 done = true;
-            } else if driver::npc_check_target(gs, (cn_x - 1) as usize, (cn_y + 1) as usize) {
-                gs.characters[cn].goto_x = (cn_x - 1) as u16;
-                gs.characters[cn].goto_y = (cn_y + 1) as u16;
+            } else if driver::npc_check_target(map, items, (cn_x - 1) as usize, (cn_y + 1) as usize)
+            {
+                characters[cn].goto_x = (cn_x - 1) as u16;
+                characters[cn].goto_y = (cn_y + 1) as u16;
                 done = true;
-            } else if driver::npc_check_target(gs, (cn_x - 1) as usize, (cn_y - 1) as usize) {
-                gs.characters[cn].goto_x = (cn_x - 1) as u16;
-                gs.characters[cn].goto_y = (cn_y - 1) as u16;
+            } else if driver::npc_check_target(map, items, (cn_x - 1) as usize, (cn_y - 1) as usize)
+            {
+                characters[cn].goto_x = (cn_x - 1) as u16;
+                characters[cn].goto_y = (cn_y - 1) as u16;
                 done = true;
             }
         }
 
         if !done && right >= up && right >= down && right >= left {
-            if driver::npc_check_target(gs, (cn_x + 1) as usize, cn_y as usize) {
-                gs.characters[cn].goto_x = (cn_x + 1) as u16;
-                gs.characters[cn].goto_y = cn_y as u16;
+            if driver::npc_check_target(map, items, (cn_x + 1) as usize, cn_y as usize) {
+                characters[cn].goto_x = (cn_x + 1) as u16;
+                characters[cn].goto_y = cn_y as u16;
                 done = true;
-            } else if driver::npc_check_target(gs, (cn_x + 1) as usize, (cn_y + 1) as usize) {
-                gs.characters[cn].goto_x = (cn_x + 1) as u16;
-                gs.characters[cn].goto_y = (cn_y + 1) as u16;
+            } else if driver::npc_check_target(map, items, (cn_x + 1) as usize, (cn_y + 1) as usize)
+            {
+                characters[cn].goto_x = (cn_x + 1) as u16;
+                characters[cn].goto_y = (cn_y + 1) as u16;
                 done = true;
-            } else if driver::npc_check_target(gs, (cn_x + 1) as usize, (cn_y - 1) as usize) {
-                gs.characters[cn].goto_x = (cn_x + 1) as u16;
-                gs.characters[cn].goto_y = (cn_y - 1) as u16;
+            } else if driver::npc_check_target(map, items, (cn_x + 1) as usize, (cn_y - 1) as usize)
+            {
+                characters[cn].goto_x = (cn_x + 1) as u16;
+                characters[cn].goto_y = (cn_y - 1) as u16;
                 done = true;
             }
         }
 
         if !done {
-            let co = gs.characters[cn].data[20] as usize;
+            let co = characters[cn].data[20] as usize;
             if co != 0 {
-                gs.characters[cn].attack_cn = co as u16;
-                driver::npc_try_spell(gs, cn, co, skills::SK_STUN);
+                characters[cn].attack_cn = co as u16;
+                driver::npc_try_spell(items, characters, effects, cn, co, skills::SK_STUN);
                 done = true;
             }
         }
     }
 
     if !done {
-        done = driver::npc_try_spell(gs, cn, cn, skills::SK_BLESS);
+        done = driver::npc_try_spell(items, characters, effects, cn, cn, skills::SK_BLESS);
     }
     if !done {
-        done = driver::npc_try_spell(gs, cn, cn, skills::SK_MSHIELD);
+        done = driver::npc_try_spell(items, characters, effects, cn, cn, skills::SK_MSHIELD);
     }
     if !done {
-        done = driver::npc_try_spell(gs, cn, cn, skills::SK_PROTECT);
+        done = driver::npc_try_spell(items, characters, effects, cn, cn, skills::SK_PROTECT);
     }
     if !done {
-        done = driver::npc_try_spell(gs, cn, cn, skills::SK_ENHANCE);
+        done = driver::npc_try_spell(items, characters, effects, cn, cn, skills::SK_ENHANCE);
     }
 
     if !done && stun > 1 && stun >= help {
@@ -379,11 +418,19 @@ pub fn npc_stunrun_high(gs: &mut GameState, cn: usize) -> bool {
             }
         }
         if tmp > 0 {
-            done = driver::npc_try_spell(gs, cn, seen[m].co, skills::SK_STUN);
+            done =
+                driver::npc_try_spell(items, characters, effects, cn, seen[m].co, skills::SK_STUN);
             if !done {
-                done = driver::npc_try_spell(gs, cn, seen[m].co, skills::SK_CURSE);
+                done = driver::npc_try_spell(
+                    items,
+                    characters,
+                    effects,
+                    cn,
+                    seen[m].co,
+                    skills::SK_CURSE,
+                );
             }
-            gs.characters[cn].data[24] = gs.globals.ticker;
+            characters[cn].data[24] = globals.ticker;
         }
     }
 
@@ -394,9 +441,8 @@ pub fn npc_stunrun_high(gs: &mut GameState, cn: usize) -> bool {
             if seen[n].help > tmp
                 || (seen[n].help != 0 && seen[n].help == tmp && seen[n].dist < seen[m].dist)
             {
-                let needs_help = !driver::npc_is_blessed(&gs.characters[seen[n].co], &gs.items)
-                    || gs.characters[seen[n].co].a_hp
-                        < i32::from(gs.characters[seen[n].co].hp[5]) * 400;
+                let needs_help = !driver::npc_is_blessed(&characters[seen[n].co], items)
+                    || characters[seen[n].co].a_hp < i32::from(characters[seen[n].co].hp[5]) * 400;
                 if needs_help {
                     tmp = seen[n].help;
                     m = n;
@@ -405,37 +451,65 @@ pub fn npc_stunrun_high(gs: &mut GameState, cn: usize) -> bool {
         }
         if tmp > 0 {
             let low_hp =
-                gs.characters[seen[m].co].a_hp < i32::from(gs.characters[seen[m].co].hp[5]) * 400;
+                characters[seen[m].co].a_hp < i32::from(characters[seen[m].co].hp[5]) * 400;
             if low_hp {
-                done = driver::npc_try_spell(gs, cn, seen[m].co, skills::SK_HEAL);
+                done = driver::npc_try_spell(
+                    items,
+                    characters,
+                    effects,
+                    cn,
+                    seen[m].co,
+                    skills::SK_HEAL,
+                );
             }
             if !done {
-                done = driver::npc_try_spell(gs, cn, seen[m].co, skills::SK_BLESS);
+                done = driver::npc_try_spell(
+                    items,
+                    characters,
+                    effects,
+                    cn,
+                    seen[m].co,
+                    skills::SK_BLESS,
+                );
             }
             if !done {
-                done = driver::npc_try_spell(gs, cn, seen[m].co, skills::SK_PROTECT);
+                done = driver::npc_try_spell(
+                    items,
+                    characters,
+                    effects,
+                    cn,
+                    seen[m].co,
+                    skills::SK_PROTECT,
+                );
             }
             if !done {
-                done = driver::npc_try_spell(gs, cn, seen[m].co, skills::SK_ENHANCE);
+                done = driver::npc_try_spell(
+                    items,
+                    characters,
+                    effects,
+                    cn,
+                    seen[m].co,
+                    skills::SK_ENHANCE,
+                );
             }
-            gs.characters[cn].data[24] = gs.globals.ticker;
+            characters[cn].data[24] = globals.ticker;
         }
     }
 
     if !done {
-        let state = gs.characters[cn].data[22];
+        let state = characters[cn].data[22];
 
         if state == 0 {
-            let in_item = gs.characters[cn].citem;
+            let in_item = characters[cn].citem;
             if in_item != 0 {
-                gs.characters[cn].citem = 0;
-                gs.items[in_item as usize].used = USE_EMPTY;
+                characters[cn].citem = 0;
+                items[in_item as usize].used = USE_EMPTY;
             }
-            if gs.characters[cn].data[23] == 0 {
-                gs.characters[cn].data[23] = gs.globals.ticker;
+            if characters[cn].data[23] == 0 {
+                characters[cn].data[23] = globals.ticker;
             }
-            let ticker = gs.globals.ticker;
-            let data_23 = gs.characters[cn].data[23];
+            let ticker = globals.ticker;
+            let data_23 = characters[cn].data[23];
             if data_23 + TICKS * 60 * 60 < ticker {
                 let mut tmp = 0;
                 for y in 322..=332 {
@@ -443,10 +517,10 @@ pub fn npc_stunrun_high(gs: &mut GameState, cn: usize) -> bool {
                         break;
                     }
                     for x in 212..=232 {
-                        let co = gs.map[(x + y * SERVER_MAPX) as usize].ch;
+                        let co = map[(x + y * SERVER_MAPX) as usize].ch;
                         if co != 0 {
-                            let co_team = gs.characters[co as usize].data[42];
-                            let cn_team = gs.characters[cn].data[42];
+                            let co_team = characters[co as usize].data[42];
+                            let cn_team = characters[cn].data[42];
                             if co_team != cn_team {
                                 tmp = 1;
                                 break;
@@ -455,68 +529,68 @@ pub fn npc_stunrun_high(gs: &mut GameState, cn: usize) -> bool {
                     }
                 }
                 if tmp == 0 {
-                    gs.characters[cn].data[22] = 1;
+                    characters[cn].data[22] = 1;
                 }
-                gs.characters[cn].data[23] = ticker;
+                characters[cn].data[23] = ticker;
             }
         }
 
-        let ticker = gs.globals.ticker;
-        let data_24 = gs.characters[cn].data[24];
+        let ticker = globals.ticker;
+        let data_24 = characters[cn].data[24];
         if state == 1 && ticker > data_24 + TICKS * 10 {
-            if gs.characters[cn].citem == 0
-                && let Some(in_item) = God::create_item(gs, 718)
+            if characters[cn].citem == 0
+                && let Some(in_item) = God::create_item(items, item_templates, characters, 718)
             {
-                gs.characters[cn].citem = in_item as u32;
-                gs.items[in_item].carried = cn as u16;
+                characters[cn].citem = in_item as u32;
+                items[in_item].carried = cn as u16;
             }
-            let (cn_x, cn_y) = (gs.characters[cn].x, gs.characters[cn].y);
+            let (cn_x, cn_y) = (characters[cn].x, characters[cn].y);
             if (i32::from(cn_x) - 264).abs() + (i32::from(cn_y) - 317).abs() < 20 {
-                gs.characters[cn].data[22] = 2;
-                gs.characters[cn].data[23] = ticker;
+                characters[cn].data[22] = 2;
+                characters[cn].data[23] = ticker;
             } else {
-                if driver::npc_check_target(gs, 264, 317) {
-                    gs.characters[cn].goto_x = 264;
-                    gs.characters[cn].goto_y = 317;
-                } else if driver::npc_check_target(gs, 265, 318) {
-                    gs.characters[cn].goto_x = 265;
-                    gs.characters[cn].goto_y = 318;
+                if driver::npc_check_target(map, items, 264, 317) {
+                    characters[cn].goto_x = 264;
+                    characters[cn].goto_y = 317;
+                } else if driver::npc_check_target(map, items, 265, 318) {
+                    characters[cn].goto_x = 265;
+                    characters[cn].goto_y = 318;
                 }
                 if cn_x > 232 {
-                    gs.characters[cn].data[24] = ticker;
+                    characters[cn].data[24] = ticker;
                 } else {
-                    gs.characters[cn].data[24] = 0;
+                    characters[cn].data[24] = 0;
                 }
             }
         }
 
         if state == 2 {
-            let (cn_x, cn_y) = (gs.characters[cn].x, gs.characters[cn].y);
+            let (cn_x, cn_y) = (characters[cn].x, characters[cn].y);
             if (i32::from(cn_x) - 217).abs() + (i32::from(cn_y) - 349).abs() < 3 {
-                let ticker = gs.globals.ticker;
-                gs.characters[cn].data[22] = 0;
-                gs.characters[cn].data[23] = ticker;
-                gs.characters[cn].data[40] += 1;
+                let ticker = globals.ticker;
+                characters[cn].data[22] = 0;
+                characters[cn].data[23] = ticker;
+                characters[cn].data[40] += 1;
             } else {
-                gs.characters[cn].goto_x = 217;
-                gs.characters[cn].goto_y = 349;
+                characters[cn].goto_x = 217;
+                characters[cn].goto_y = 349;
             }
         }
     }
 
-    let ticker = gs.globals.ticker;
+    let ticker = globals.ticker;
     for n in 0..20 {
-        if gs.characters[cn].data[n + 50] + TICKS * 2 < ticker {
-            gs.characters[cn].data[n] = 0;
+        if characters[cn].data[n + 50] + TICKS * 2 < ticker {
+            characters[cn].data[n] = 0;
         }
     }
     for n in 30..35 {
-        if gs.characters[cn].data[n + 5] + TICKS * 2 < ticker {
-            gs.characters[cn].data[n] = 0;
+        if characters[cn].data[n + 5] + TICKS * 2 < ticker {
+            characters[cn].data[n] = 0;
         }
     }
-    if gs.characters[cn].data[21] + TICKS * 2 < ticker {
-        gs.characters[cn].data[20] = 0;
+    if characters[cn].data[21] + TICKS * 2 < ticker {
+        characters[cn].data[20] = 0;
     }
 
     false
@@ -526,35 +600,43 @@ pub fn npc_stunrun_high(gs: &mut GameState, cn: usize) -> bool {
 ///
 /// # Arguments
 ///
-/// * `_gs` - Active game state, unused by this no-op legacy hook.
 /// * `_cn` - NPC character index, unused by this no-op legacy hook.
 ///
 /// # Returns
 ///
 /// * Always `false`, matching the original no-op implementation.
-pub fn npc_stunrun_low(_gs: &mut GameState, _cn: usize) -> bool {
+pub fn npc_stunrun_low(_cn: usize) -> bool {
     // Empty function - does nothing in the original C++ implementation
     false
 }
 
-fn npc_stunrun_add_seen(gs: &mut GameState, cn: usize, co: usize) -> bool {
-    let ticker = gs.globals.ticker;
+/// # Arguments
+///
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
+fn npc_stunrun_add_seen(
+    characters: &mut [core::types::Character],
+    globals: &core::types::Global,
+    cn: usize,
+    co: usize,
+) -> bool {
+    let ticker = globals.ticker;
 
     // Check if co is already in the seen list (data[0-19])
     for n in 0..20 {
-        let data_n = gs.characters[cn].data[n];
+        let data_n = characters[cn].data[n];
         if data_n == co as i32 {
-            gs.characters[cn].data[n + 50] = ticker;
+            characters[cn].data[n + 50] = ticker;
             return true;
         }
     }
 
     // Find an empty slot and add co
     for n in 0..20 {
-        let data_n = gs.characters[cn].data[n];
+        let data_n = characters[cn].data[n];
         if data_n == 0 {
-            gs.characters[cn].data[n] = co as i32;
-            gs.characters[cn].data[n + 50] = ticker;
+            characters[cn].data[n] = co as i32;
+            characters[cn].data[n + 50] = ticker;
             break;
         }
     }
@@ -562,54 +644,107 @@ fn npc_stunrun_add_seen(gs: &mut GameState, cn: usize, co: usize) -> bool {
     true
 }
 
-fn npc_stunrun_gotattack(gs: &mut GameState, cn: usize, co: usize) -> bool {
-    npc_stunrun_add_seen(gs, cn, co);
-    gs.characters[cn].data[20] = co as i32;
+/// # Arguments
+///
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
+fn npc_stunrun_gotattack(
+    characters: &mut [core::types::Character],
+    globals: &core::types::Global,
+    cn: usize,
+    co: usize,
+) -> bool {
+    npc_stunrun_add_seen(characters, globals, cn, co);
+    characters[cn].data[20] = co as i32;
     true
 }
 
-fn npc_stunrun_add_fight(gs: &mut GameState, cn: usize, co: usize) {
-    let ticker = gs.globals.ticker;
+/// # Arguments
+///
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
+fn npc_stunrun_add_fight(
+    characters: &mut [core::types::Character],
+    globals: &core::types::Global,
+    cn: usize,
+    co: usize,
+) {
+    let ticker = globals.ticker;
 
     // Check if co is already in the fight list (data[30-34])
     for n in 30..35 {
-        let data_n = gs.characters[cn].data[n];
+        let data_n = characters[cn].data[n];
         if data_n == co as i32 {
-            gs.characters[cn].data[n + 5] = ticker;
+            characters[cn].data[n + 5] = ticker;
             return;
         }
     }
 
     // Find an empty slot and add co
     for n in 30..35 {
-        let data_n = gs.characters[cn].data[n];
+        let data_n = characters[cn].data[n];
         if data_n == 0 {
-            gs.characters[cn].data[n] = co as i32;
-            gs.characters[cn].data[n + 5] = ticker;
+            characters[cn].data[n] = co as i32;
+            characters[cn].data[n + 5] = ticker;
             break;
         }
     }
 }
 
-fn npc_stunrun_seeattack(gs: &mut GameState, cn: usize, cc: usize, co: usize) -> bool {
+/// # Arguments
+///
+/// * `map` - World map tiles.
+/// * `items` - Item table.
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
+/// * `see_map` - Per-character visibility caches.
+/// * `vis` - Global visibility scratch state.
+fn npc_stunrun_seeattack(
+    map: &[core::types::Map],
+    items: &[core::types::Item],
+    characters: &mut [core::types::Character],
+    globals: &core::types::Global,
+    see_map: &mut [core::types::SeeMap],
+    vis: &mut crate::state::visibility::VisScratch,
+    cn: usize,
+    cc: usize,
+    co: usize,
+) -> bool {
     // TODO: Double check this implementation now...
-    if gs.do_char_can_see(cn, co) != 0 {
-        npc_stunrun_add_seen(gs, cn, co);
-        npc_stunrun_add_fight(gs, cn, co);
+    if do_char_can_see(map, items, characters, globals, see_map, vis, cn, co) != 0 {
+        npc_stunrun_add_seen(characters, globals, cn, co);
+        npc_stunrun_add_fight(characters, globals, cn, co);
     }
-    if gs.do_char_can_see(cn, cc) != 0 {
-        npc_stunrun_add_seen(gs, cn, cc);
-        npc_stunrun_add_fight(gs, cn, cc);
+    if do_char_can_see(map, items, characters, globals, see_map, vis, cn, cc) != 0 {
+        npc_stunrun_add_seen(characters, globals, cn, cc);
+        npc_stunrun_add_fight(characters, globals, cn, cc);
     }
     true
 }
 
-fn npc_stunrun_see(gs: &mut GameState, cn: usize, co: usize) -> bool {
-    if gs.do_char_can_see(cn, co) == 0 {
+/// # Arguments
+///
+/// * `map` - World map tiles.
+/// * `items` - Item table.
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
+/// * `see_map` - Per-character visibility caches.
+/// * `vis` - Global visibility scratch state.
+fn npc_stunrun_see(
+    map: &[core::types::Map],
+    items: &[core::types::Item],
+    characters: &mut [core::types::Character],
+    globals: &core::types::Global,
+    see_map: &mut [core::types::SeeMap],
+    vis: &mut crate::state::visibility::VisScratch,
+    cn: usize,
+    co: usize,
+) -> bool {
+    if do_char_can_see(map, items, characters, globals, see_map, vis, cn, co) == 0 {
         return true; // processed it: we cannot see him, so ignore him
     }
 
-    npc_stunrun_add_seen(gs, cn, co);
+    npc_stunrun_add_seen(characters, globals, cn, co);
     true
 }
 
@@ -617,7 +752,12 @@ fn npc_stunrun_see(gs: &mut GameState, cn: usize, co: usize) -> bool {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state containing NPC and target state.
+/// * `map` - World map tiles.
+/// * `items` - Item table.
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
+/// * `see_map` - Per-character visibility caches.
+/// * `vis` - Global visibility scratch state.
 /// * `cn` - NPC character index receiving the message.
 /// * `msg_type` - Message type constant.
 /// * `dat1` - First message payload value.
@@ -633,7 +773,12 @@ fn npc_stunrun_see(gs: &mut GameState, cn: usize, co: usize) -> bool {
 ///
 /// * Panics if `cn` or a message payload interpreted as a character index is invalid.
 pub fn npc_stunrun_msg(
-    gs: &mut GameState,
+    map: &[core::types::Map],
+    items: &[core::types::Item],
+    characters: &mut [core::types::Character],
+    globals: &core::types::Global,
+    see_map: &mut [core::types::SeeMap],
+    vis: &mut crate::state::visibility::VisScratch,
     cn: usize,
     msg_type: u8,
     dat1: i32,
@@ -642,22 +787,51 @@ pub fn npc_stunrun_msg(
     _dat4: i32,
 ) -> bool {
     match msg_type {
-        NT_GOTHIT => npc_stunrun_gotattack(gs, cn, dat1 as usize),
-        NT_GOTMISS => npc_stunrun_gotattack(gs, cn, dat1 as usize),
+        NT_GOTHIT => npc_stunrun_gotattack(characters, globals, cn, dat1 as usize),
+        NT_GOTMISS => npc_stunrun_gotattack(characters, globals, cn, dat1 as usize),
         NT_DIDHIT => false,
         NT_DIDMISS => false,
         NT_DIDKILL => false,
         NT_GOTEXP => false,
         NT_SEEKILL => false,
-        NT_SEEHIT => npc_stunrun_seeattack(gs, cn, dat1 as usize, dat2 as usize),
-        NT_SEEMISS => npc_stunrun_seeattack(gs, cn, dat1 as usize, dat2 as usize),
+        NT_SEEHIT => npc_stunrun_seeattack(
+            map,
+            items,
+            characters,
+            globals,
+            see_map,
+            vis,
+            cn,
+            dat1 as usize,
+            dat2 as usize,
+        ),
+        NT_SEEMISS => npc_stunrun_seeattack(
+            map,
+            items,
+            characters,
+            globals,
+            see_map,
+            vis,
+            cn,
+            dat1 as usize,
+            dat2 as usize,
+        ),
         NT_GIVE => false,
-        NT_SEE => npc_stunrun_see(gs, cn, dat1 as usize),
+        NT_SEE => npc_stunrun_see(
+            map,
+            items,
+            characters,
+            globals,
+            see_map,
+            vis,
+            cn,
+            dat1 as usize,
+        ),
         NT_DIED => false,
         NT_SHOUT => false,
         NT_HITME => false,
         _ => {
-            let name = gs.characters[cn].get_name().to_owned();
+            let name = characters[cn].get_name().to_owned();
             log::warn!("Unknown NPC message for {} ({}): {}", cn, name, msg_type);
             false
         }
@@ -668,7 +842,10 @@ pub fn npc_stunrun_msg(
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state containing NPC combat state and skills.
+/// * `items` - Item table.
+/// * `characters` - Character table.
+/// * `effects` - Effect table.
+/// * `globals` - Global server state.
 /// * `cn` - NPC character index.
 ///
 /// # Returns
@@ -678,97 +855,141 @@ pub fn npc_stunrun_msg(
 /// # Panics
 ///
 /// * Panics if `cn` or its current attack target index is invalid.
-pub fn npc_cityattack_high(gs: &mut GameState, cn: usize) -> bool {
-    let low_hp = gs.characters[cn].a_hp < i32::from(gs.characters[cn].hp[5]) * 600;
-    if low_hp && driver::npc_try_spell(gs, cn, cn, skills::SK_HEAL) {
+pub fn npc_cityattack_high(
+    items: &[core::types::Item],
+    characters: &mut [core::types::Character],
+    effects: &mut [core::types::Effect],
+    globals: &core::types::Global,
+    cn: usize,
+) -> bool {
+    let low_hp = characters[cn].a_hp < i32::from(characters[cn].hp[5]) * 600;
+    if low_hp && driver::npc_try_spell(items, characters, effects, cn, cn, skills::SK_HEAL) {
         return true;
     }
 
-    let high_mana = gs.characters[cn].a_mana > (i32::from(gs.characters[cn].mana[5]) * 850);
-    let has_medit = gs.characters[cn].skill[skills::SK_MEDIT][0] != 0;
+    let high_mana = characters[cn].a_mana > (i32::from(characters[cn].mana[5]) * 850);
+    let has_medit = characters[cn].skill[skills::SK_MEDIT][0] != 0;
     if high_mana && has_medit {
-        let very_high_mana = gs.characters[cn].a_mana > 75000;
-        if very_high_mana && driver::npc_try_spell(gs, cn, cn, skills::SK_BLESS) {
+        let very_high_mana = characters[cn].a_mana > 75000;
+        if very_high_mana
+            && driver::npc_try_spell(items, characters, effects, cn, cn, skills::SK_BLESS)
+        {
             return true;
         }
-        if driver::npc_try_spell(gs, cn, cn, skills::SK_PROTECT) {
+        if driver::npc_try_spell(items, characters, effects, cn, cn, skills::SK_PROTECT) {
             return true;
         }
-        if driver::npc_try_spell(gs, cn, cn, skills::SK_MSHIELD) {
+        if driver::npc_try_spell(items, characters, effects, cn, cn, skills::SK_MSHIELD) {
             return true;
         }
-        if driver::npc_try_spell(gs, cn, cn, skills::SK_ENHANCE) {
+        if driver::npc_try_spell(items, characters, effects, cn, cn, skills::SK_ENHANCE) {
             return true;
         }
-        if driver::npc_try_spell(gs, cn, cn, skills::SK_BLESS) {
+        if driver::npc_try_spell(items, characters, effects, cn, cn, skills::SK_BLESS) {
             return true;
         }
     }
 
-    let attack_cn = gs.characters[cn].attack_cn;
-    let a_end = gs.characters[cn].a_end;
-    let current_mode = gs.characters[cn].mode;
+    let attack_cn = characters[cn].attack_cn;
+    let a_end = characters[cn].a_end;
+    let current_mode = characters[cn].mode;
 
     if attack_cn != 0 && a_end > 10000 {
         if current_mode != 2 {
-            gs.characters[cn].mode = 2;
-            gs.characters[cn].set_do_update_flags();
+            characters[cn].mode = 2;
+            characters[cn].set_do_update_flags();
         }
     } else if a_end > 10000 {
         if current_mode != 1 {
-            gs.characters[cn].mode = 1;
-            gs.characters[cn].set_do_update_flags();
+            characters[cn].mode = 1;
+            characters[cn].set_do_update_flags();
         }
     } else if current_mode != 0 {
-        gs.characters[cn].mode = 0;
-        gs.characters[cn].set_do_update_flags();
+        characters[cn].mode = 0;
+        characters[cn].set_do_update_flags();
     }
 
-    let co = gs.characters[cn].attack_cn;
+    let co = characters[cn].attack_cn;
     if co != 0 {
-        let losing = gs.characters[cn].a_hp < i32::from(gs.characters[cn].hp[5]) * 600;
-        if losing && driver::npc_try_spell(gs, cn, co as usize, skills::SK_BLAST) {
-            return true;
-        }
-
-        let ticker = gs.globals.ticker;
-        let data_75 = gs.characters[cn].data[75];
-        if ticker > data_75 && driver::npc_try_spell(gs, cn, co as usize, skills::SK_STUN) {
-            gs.characters[cn].data[75] =
-                ticker + i32::from(gs.characters[cn].skill[skills::SK_STUN][5]) + TICKS * 8;
-            return true;
-        }
-
-        let very_high_mana = gs.characters[cn].a_mana > 75000;
-        if very_high_mana && driver::npc_try_spell(gs, cn, cn, skills::SK_BLESS) {
-            return true;
-        }
-        if driver::npc_try_spell(gs, cn, cn, skills::SK_PROTECT) {
-            return true;
-        }
-        if driver::npc_try_spell(gs, cn, cn, skills::SK_MSHIELD) {
-            return true;
-        }
-        if driver::npc_try_spell(gs, cn, cn, skills::SK_ENHANCE) {
-            return true;
-        }
-        if driver::npc_try_spell(gs, cn, cn, skills::SK_BLESS) {
-            return true;
-        }
-        if driver::npc_try_spell(gs, cn, co as usize, skills::SK_CURSE) {
-            return true;
-        }
-
-        let data_74 = gs.characters[cn].data[74];
-        if ticker > data_74 + TICKS * 10
-            && driver::npc_try_spell(gs, cn, co as usize, skills::SK_GHOST)
+        let losing = characters[cn].a_hp < i32::from(characters[cn].hp[5]) * 600;
+        if losing
+            && driver::npc_try_spell(
+                items,
+                characters,
+                effects,
+                cn,
+                co as usize,
+                skills::SK_BLAST,
+            )
         {
-            gs.characters[cn].data[74] = ticker;
             return true;
         }
 
-        let cannot_hurt = gs.characters[co as usize].armor + 5 > gs.characters[cn].weapon;
-        if cannot_hurt && driver::npc_try_spell(gs, cn, co as usize, skills::SK_BLAST) {
+        let ticker = globals.ticker;
+        let data_75 = characters[cn].data[75];
+        if ticker > data_75
+            && driver::npc_try_spell(items, characters, effects, cn, co as usize, skills::SK_STUN)
+        {
+            characters[cn].data[75] =
+                ticker + i32::from(characters[cn].skill[skills::SK_STUN][5]) + TICKS * 8;
+            return true;
+        }
+
+        let very_high_mana = characters[cn].a_mana > 75000;
+        if very_high_mana
+            && driver::npc_try_spell(items, characters, effects, cn, cn, skills::SK_BLESS)
+        {
+            return true;
+        }
+        if driver::npc_try_spell(items, characters, effects, cn, cn, skills::SK_PROTECT) {
+            return true;
+        }
+        if driver::npc_try_spell(items, characters, effects, cn, cn, skills::SK_MSHIELD) {
+            return true;
+        }
+        if driver::npc_try_spell(items, characters, effects, cn, cn, skills::SK_ENHANCE) {
+            return true;
+        }
+        if driver::npc_try_spell(items, characters, effects, cn, cn, skills::SK_BLESS) {
+            return true;
+        }
+        if driver::npc_try_spell(
+            items,
+            characters,
+            effects,
+            cn,
+            co as usize,
+            skills::SK_CURSE,
+        ) {
+            return true;
+        }
+
+        let data_74 = characters[cn].data[74];
+        if ticker > data_74 + TICKS * 10
+            && driver::npc_try_spell(
+                items,
+                characters,
+                effects,
+                cn,
+                co as usize,
+                skills::SK_GHOST,
+            )
+        {
+            characters[cn].data[74] = ticker;
+            return true;
+        }
+
+        let cannot_hurt = characters[co as usize].armor + 5 > characters[cn].weapon;
+        if cannot_hurt
+            && driver::npc_try_spell(
+                items,
+                characters,
+                effects,
+                cn,
+                co as usize,
+                skills::SK_BLAST,
+            )
+        {
             return true;
         }
     }
@@ -780,7 +1001,9 @@ pub fn npc_cityattack_high(gs: &mut GameState, cn: usize) -> bool {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state containing NPC movement state and map collision checks.
+/// * `map` - World map tiles.
+/// * `items` - Item table.
+/// * `characters` - Character table.
 /// * `cn` - NPC character index.
 /// * `x` - Target x coordinate.
 /// * `y` - Target y coordinate.
@@ -792,19 +1015,26 @@ pub fn npc_cityattack_high(gs: &mut GameState, cn: usize) -> bool {
 /// # Panics
 ///
 /// * Panics if `cn` is not a valid character index.
-pub fn npc_moveto(gs: &mut GameState, cn: usize, x: u16, y: u16) -> bool {
-    let (cn_x, cn_y) = (gs.characters[cn].x, gs.characters[cn].y);
+pub fn npc_moveto(
+    map: &[core::types::Map],
+    items: &[core::types::Item],
+    characters: &mut [core::types::Character],
+    cn: usize,
+    x: u16,
+    y: u16,
+) -> bool {
+    let (cn_x, cn_y) = (characters[cn].x, characters[cn].y);
 
     if (i32::from(cn_x) - i32::from(x)).abs() < 3 && (i32::from(cn_y) - i32::from(y)).abs() < 3 {
-        gs.characters[cn].data[1] = 0;
+        characters[cn].data[1] = 0;
         return true;
     }
 
-    let data_1 = gs.characters[cn].data[1];
-    if data_1 == 0 && driver::npc_check_target(gs, x as usize, y as usize) {
-        gs.characters[cn].data[1] += 1;
-        gs.characters[cn].goto_x = x;
-        gs.characters[cn].goto_y = y;
+    let data_1 = characters[cn].data[1];
+    if data_1 == 0 && driver::npc_check_target(map, items, x as usize, y as usize) {
+        characters[cn].data[1] += 1;
+        characters[cn].goto_x = x;
+        characters[cn].goto_y = y;
         return false;
     }
 
@@ -812,52 +1042,55 @@ pub fn npc_moveto(gs: &mut GameState, cn: usize, x: u16, y: u16) -> bool {
     for dx in 0..3 {
         for dy in 0..3 {
             try_count += 1;
-            let data_1 = gs.characters[cn].data[1];
+            let data_1 = characters[cn].data[1];
             if data_1 < try_count
-                && driver::npc_check_target(gs, (x + dx) as usize, (y + dy) as usize)
+                && driver::npc_check_target(map, items, (x + dx) as usize, (y + dy) as usize)
             {
-                gs.characters[cn].data[1] += 1;
-                gs.characters[cn].goto_x = x + dx;
-                gs.characters[cn].goto_y = y + dy;
+                characters[cn].data[1] += 1;
+                characters[cn].goto_x = x + dx;
+                characters[cn].goto_y = y + dy;
                 return false;
             }
             if data_1 < try_count
                 && x >= dx
-                && driver::npc_check_target(gs, (x - dx) as usize, (y + dy) as usize)
+                && driver::npc_check_target(map, items, (x - dx) as usize, (y + dy) as usize)
             {
-                gs.characters[cn].data[1] += 1;
-                gs.characters[cn].goto_x = x - dx;
-                gs.characters[cn].goto_y = y + dy;
+                characters[cn].data[1] += 1;
+                characters[cn].goto_x = x - dx;
+                characters[cn].goto_y = y + dy;
                 return false;
             }
             if data_1 < try_count
                 && y >= dy
-                && driver::npc_check_target(gs, (x + dx) as usize, (y - dy) as usize)
+                && driver::npc_check_target(map, items, (x + dx) as usize, (y - dy) as usize)
             {
-                gs.characters[cn].data[1] += 1;
-                gs.characters[cn].goto_x = x + dx;
-                gs.characters[cn].goto_y = y - dy;
+                characters[cn].data[1] += 1;
+                characters[cn].goto_x = x + dx;
+                characters[cn].goto_y = y - dy;
                 return false;
             }
             if data_1 < try_count
                 && x >= dx
                 && y >= dy
-                && driver::npc_check_target(gs, (x - dx) as usize, (y - dy) as usize)
+                && driver::npc_check_target(map, items, (x - dx) as usize, (y - dy) as usize)
             {
-                gs.characters[cn].data[1] += 1;
-                gs.characters[cn].goto_x = x - dx;
-                gs.characters[cn].goto_y = y - dy;
+                characters[cn].data[1] += 1;
+                characters[cn].goto_x = x - dx;
+                characters[cn].goto_y = y - dy;
                 return false;
             }
         }
     }
 
-    gs.characters[cn].data[1] = 0;
+    characters[cn].data[1] = 0;
     false
 }
 
-fn npc_cityattack_wait(gs: &GameState) -> bool {
-    let mdtime = gs.globals.mdtime;
+/// # Arguments
+///
+/// * `globals` - Global server state.
+fn npc_cityattack_wait(globals: &core::types::Global) -> bool {
+    let mdtime = globals.mdtime;
     (mdtime % 28800) < 20
 }
 
@@ -865,7 +1098,10 @@ fn npc_cityattack_wait(gs: &GameState) -> bool {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state containing NPC waypoint state.
+/// * `map` - World map tiles.
+/// * `items` - Item table.
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
 /// * `cn` - NPC character index.
 ///
 /// # Returns
@@ -875,25 +1111,31 @@ fn npc_cityattack_wait(gs: &GameState) -> bool {
 /// # Panics
 ///
 /// * Panics if `cn` is not a valid character index.
-pub fn npc_cityattack_low(gs: &mut GameState, cn: usize) -> bool {
-    let state = gs.characters[cn].data[0];
+pub fn npc_cityattack_low(
+    map: &[core::types::Map],
+    items: &[core::types::Item],
+    characters: &mut [core::types::Character],
+    globals: &core::types::Global,
+    cn: usize,
+) -> bool {
+    let state = characters[cn].data[0];
 
     let ret = match state {
-        0 => npc_moveto(gs, cn, 456, 356),
-        1 => npc_moveto(gs, cn, 447, 356),
-        2 => npc_moveto(gs, cn, 447, 362),
-        3 => npc_moveto(gs, cn, 474, 362),
-        4 => npc_cityattack_wait(gs),
-        5 => npc_moveto(gs, cn, 486, 362),
-        6 => npc_moveto(gs, cn, 509, 362),
-        7 => npc_moveto(gs, cn, 526, 362),
-        8 => npc_moveto(gs, cn, 531, 386),
-        9 => npc_moveto(gs, cn, 534, 403),
+        0 => npc_moveto(map, items, characters, cn, 456, 356),
+        1 => npc_moveto(map, items, characters, cn, 447, 356),
+        2 => npc_moveto(map, items, characters, cn, 447, 362),
+        3 => npc_moveto(map, items, characters, cn, 474, 362),
+        4 => npc_cityattack_wait(globals),
+        5 => npc_moveto(map, items, characters, cn, 486, 362),
+        6 => npc_moveto(map, items, characters, cn, 509, 362),
+        7 => npc_moveto(map, items, characters, cn, 526, 362),
+        8 => npc_moveto(map, items, characters, cn, 531, 386),
+        9 => npc_moveto(map, items, characters, cn, 534, 403),
         _ => false,
     };
 
     if ret {
-        gs.characters[cn].data[0] += 1;
+        characters[cn].data[0] += 1;
     }
 
     false
@@ -903,27 +1145,62 @@ fn npc_cityattack_gotattack(_cn: usize, _co: usize) -> bool {
     true
 }
 
-fn npc_cityattack_seeattack(gs: &mut GameState, cn: usize, cc: usize, co: usize) -> bool {
-    gs.do_char_can_see(cn, co);
-    gs.do_char_can_see(cn, cc);
+/// # Arguments
+///
+/// * `map` - World map tiles.
+/// * `items` - Item table.
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
+/// * `see_map` - Per-character visibility caches.
+/// * `vis` - Global visibility scratch state.
+fn npc_cityattack_seeattack(
+    map: &[core::types::Map],
+    items: &[core::types::Item],
+    characters: &[core::types::Character],
+    globals: &core::types::Global,
+    see_map: &mut [core::types::SeeMap],
+    vis: &mut crate::state::visibility::VisScratch,
+    cn: usize,
+    cc: usize,
+    co: usize,
+) -> bool {
+    do_char_can_see(map, items, characters, globals, see_map, vis, cn, co);
+    do_char_can_see(map, items, characters, globals, see_map, vis, cn, cc);
     true
 }
 
-fn npc_cityattack_see(gs: &mut GameState, cn: usize, co: usize) -> bool {
-    if gs.do_char_can_see(cn, co) == 0 {
+/// # Arguments
+///
+/// * `map` - World map tiles.
+/// * `items` - Item table.
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
+/// * `see_map` - Per-character visibility caches.
+/// * `vis` - Global visibility scratch state.
+fn npc_cityattack_see(
+    map: &[core::types::Map],
+    items: &[core::types::Item],
+    characters: &mut [core::types::Character],
+    globals: &core::types::Global,
+    see_map: &mut [core::types::SeeMap],
+    vis: &mut crate::state::visibility::VisScratch,
+    cn: usize,
+    co: usize,
+) -> bool {
+    if do_char_can_see(map, items, characters, globals, see_map, vis, cn, co) == 0 {
         return true;
     }
 
-    let cn_team = gs.characters[cn].data[42];
-    let co_team = gs.characters[co].data[42];
+    let cn_team = characters[cn].data[42];
+    let co_team = characters[co].data[42];
     if cn_team != co_team {
-        let cc = gs.characters[cn].attack_cn as usize;
+        let cc = characters[cn].attack_cn as usize;
         if cc == 0
-            || crate::driver::npc_dist(&gs.characters[cn], &gs.characters[co])
-                < crate::driver::npc_dist(&gs.characters[cn], &gs.characters[cc])
+            || crate::driver::npc_dist(&characters[cn], &characters[co])
+                < crate::driver::npc_dist(&characters[cn], &characters[cc])
         {
-            gs.characters[cn].attack_cn = co as u16;
-            gs.characters[cn].goto_x = 0;
+            characters[cn].attack_cn = co as u16;
+            characters[cn].goto_x = 0;
         }
     }
 
@@ -934,7 +1211,12 @@ fn npc_cityattack_see(gs: &mut GameState, cn: usize, co: usize) -> bool {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state containing NPC and target state.
+/// * `map` - World map tiles.
+/// * `items` - Item table.
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
+/// * `see_map` - Per-character visibility caches.
+/// * `vis` - Global visibility scratch state.
 /// * `cn` - NPC character index receiving the message.
 /// * `msg_type` - Message type constant.
 /// * `dat1` - First message payload value.
@@ -950,7 +1232,12 @@ fn npc_cityattack_see(gs: &mut GameState, cn: usize, co: usize) -> bool {
 ///
 /// * Panics if `cn` or a message payload interpreted as a character index is invalid.
 pub fn npc_cityattack_msg(
-    gs: &mut GameState,
+    map: &[core::types::Map],
+    items: &[core::types::Item],
+    characters: &mut [core::types::Character],
+    globals: &core::types::Global,
+    see_map: &mut [core::types::SeeMap],
+    vis: &mut crate::state::visibility::VisScratch,
     cn: usize,
     msg_type: i32,
     dat1: i32,
@@ -966,19 +1253,44 @@ pub fn npc_cityattack_msg(
         x if x == i32::from(NT_DIDKILL) => false,
         x if x == i32::from(NT_GOTEXP) => false,
         x if x == i32::from(NT_SEEKILL) => false,
-        x if x == i32::from(NT_SEEHIT) => {
-            npc_cityattack_seeattack(gs, cn, dat1 as usize, dat2 as usize)
-        }
-        x if x == i32::from(NT_SEEMISS) => {
-            npc_cityattack_seeattack(gs, cn, dat1 as usize, dat2 as usize)
-        }
+        x if x == i32::from(NT_SEEHIT) => npc_cityattack_seeattack(
+            map,
+            items,
+            characters,
+            globals,
+            see_map,
+            vis,
+            cn,
+            dat1 as usize,
+            dat2 as usize,
+        ),
+        x if x == i32::from(NT_SEEMISS) => npc_cityattack_seeattack(
+            map,
+            items,
+            characters,
+            globals,
+            see_map,
+            vis,
+            cn,
+            dat1 as usize,
+            dat2 as usize,
+        ),
         x if x == i32::from(NT_GIVE) => false,
-        x if x == i32::from(NT_SEE) => npc_cityattack_see(gs, cn, dat1 as usize),
+        x if x == i32::from(NT_SEE) => npc_cityattack_see(
+            map,
+            items,
+            characters,
+            globals,
+            see_map,
+            vis,
+            cn,
+            dat1 as usize,
+        ),
         x if x == i32::from(NT_DIED) => false,
         x if x == i32::from(NT_SHOUT) => false,
         x if x == i32::from(NT_HITME) => false,
         _ => {
-            let name = gs.characters[cn].get_name().to_owned();
+            let name = characters[cn].get_name().to_owned();
             log::warn!("Unknown NPC message for {} ({}): {}", cn, name, msg_type);
             false
         }
@@ -989,13 +1301,12 @@ pub fn npc_cityattack_msg(
 ///
 /// # Arguments
 ///
-/// * `_gs` - Active game state used by this function.
 /// * `_cn` - Zoetje character index.
 ///
 /// # Returns
 ///
 /// * Always `false`; Zoetje has no high-priority actions.
-pub fn npc_zoetje_high(_gs: &mut GameState, _cn: usize) -> bool {
+pub fn npc_zoetje_high(_cn: usize) -> bool {
     false
 }
 
@@ -1006,14 +1317,14 @@ pub fn npc_zoetje_high(_gs: &mut GameState, _cn: usize) -> bool {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used by this function.
+/// * `characters` - Character table.
 /// * `cn` - Zoetje character index.
 ///
 /// # Returns
 ///
 /// * `true` when a turn toward the resting direction was queued.
-pub fn npc_zoetje_low(gs: &mut GameState, cn: usize) -> bool {
-    npc_zoetje_face_resting_direction(gs, cn)
+pub fn npc_zoetje_low(characters: &mut [core::types::Character], cn: usize) -> bool {
+    npc_zoetje_face_resting_direction(characters, cn)
 }
 
 /// Queues a turn so Zoetje faces the resting direction from `data[30]`.
@@ -1024,15 +1335,15 @@ pub fn npc_zoetje_low(gs: &mut GameState, cn: usize) -> bool {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used by this function.
+/// * `characters` - Character table.
 /// * `cn` - Zoetje character index.
 ///
 /// # Returns
 ///
 /// * `true` when a `DR_TURN` action was queued, otherwise `false`.
-fn npc_zoetje_face_resting_direction(gs: &mut GameState, cn: usize) -> bool {
-    let wanted = gs.characters[cn].data[30];
-    if wanted == 0 || i32::from(gs.characters[cn].dir) == wanted {
+fn npc_zoetje_face_resting_direction(characters: &mut [core::types::Character], cn: usize) -> bool {
+    let wanted = characters[cn].data[30];
+    if wanted == 0 || i32::from(characters[cn].dir) == wanted {
         return false;
     }
 
@@ -1048,15 +1359,15 @@ fn npc_zoetje_face_resting_direction(gs: &mut GameState, cn: usize) -> bool {
         _ => return false,
     };
 
-    let target_x = i32::from(gs.characters[cn].x) + dx;
-    let target_y = i32::from(gs.characters[cn].y) + dy;
+    let target_x = i32::from(characters[cn].x) + dx;
+    let target_y = i32::from(characters[cn].y) + dy;
     if !(0..SERVER_MAPX).contains(&target_x) || !(0..SERVER_MAPY).contains(&target_y) {
         return false;
     }
 
-    gs.characters[cn].misc_action = DR_TURN as u16;
-    gs.characters[cn].misc_target1 = target_x as u16;
-    gs.characters[cn].misc_target2 = target_y as u16;
+    characters[cn].misc_action = DR_TURN as u16;
+    characters[cn].misc_target1 = target_x as u16;
+    characters[cn].misc_target2 = target_y as u16;
     true
 }
 
@@ -1219,7 +1530,8 @@ impl ZoetjeDialogue {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state containing the player.
+/// * `items` - Item table.
+/// * `characters` - Character table.
 /// * `player` - Character index being tutored.
 /// * `step` - Tutorial step the player is on.
 /// * `gate` - Gate guarding that step's line.
@@ -1227,12 +1539,18 @@ impl ZoetjeDialogue {
 /// # Returns
 ///
 /// * `true` when the line can be delivered immediately, otherwise `false`.
-fn zoetje_action_gate_just_cleared(gs: &GameState, player: usize, step: i32, gate: Gate) -> bool {
+fn zoetje_action_gate_just_cleared(
+    items: &[core::types::Item],
+    characters: &[core::types::Character],
+    player: usize,
+    step: i32,
+    gate: Gate,
+) -> bool {
     gate != Gate::Pause
-        && gate_satisfied(gs, player, gate)
+        && gate_satisfied(items, characters, player, gate)
         // A full inventory would otherwise repeat the "make room" nudge every notify.
         && (step != ZOETJE_FLASK_STEP
-            || gs.characters[player].get_next_inventory_slot().is_some())
+            || characters[player].get_next_inventory_slot().is_some())
 }
 
 /// Moves the player to a tutorial room, logging when no free tile is found.
@@ -1268,7 +1586,14 @@ fn zoetje_transfer_player(gs: &mut GameState, player: usize, (x, y): (usize, usi
 ///
 /// * The spawned character index, or `None` when it could not be created or placed.
 fn zoetje_spawn_practice_enemy(gs: &mut GameState, player: usize) -> Option<usize> {
-    let Some(cc) = God::create_char(gs, ZOETJE_PRACTICE_ENEMY_TEMPLATE, false) else {
+    let Some(cc) = God::create_char(
+        &mut gs.items,
+        &gs.item_templates,
+        &mut gs.characters,
+        &gs.character_templates,
+        ZOETJE_PRACTICE_ENEMY_TEMPLATE,
+        false,
+    ) else {
         log::error!(
             "Zoetje could not create practice enemy template {ZOETJE_PRACTICE_ENEMY_TEMPLATE}"
         );
@@ -1290,7 +1615,7 @@ fn zoetje_spawn_practice_enemy(gs: &mut GameState, player: usize) -> Option<usiz
     );
     if !God::drop_char_fuzzy(gs, cc, x, y) {
         log::warn!("Zoetje could not place a practice enemy near character {player}");
-        God::destroy_items(gs, cc);
+        God::destroy_items(&mut gs.items, &mut gs.characters, cc);
         gs.characters[cc].used = USE_EMPTY;
         return None;
     }
@@ -1308,9 +1633,15 @@ fn zoetje_spawn_practice_enemy(gs: &mut GameState, player: usize) -> Option<usiz
 /// * `player` - Character index being sent on.
 fn zoetje_send_to_aston(gs: &mut GameState, cn: usize, player: usize) {
     if cn != 0 {
-        tell(gs, cn, player, &ZOETJE.fallback);
+        tell(&gs.characters, &mut gs.outbox, cn, player, &ZOETJE.fallback);
     } else {
-        gs.do_character_log(player, core::types::FontColor::Yellow, &ZOETJE.fallback);
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
+            player,
+            core::types::FontColor::Yellow,
+            &ZOETJE.fallback,
+        );
     }
 
     let (x, y) = ZOETJE_FALLBACK_POS;
@@ -1331,16 +1662,16 @@ fn zoetje_send_to_aston(gs: &mut GameState, cn: usize, player: usize) {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state containing the player.
+/// * `characters` - Character table.
 /// * `player` - Character index to check.
 ///
 /// # Returns
 ///
 /// * `true` when the player is inside the practice room, otherwise `false`.
-fn zoetje_player_in_practice_room(gs: &GameState, player: usize) -> bool {
+fn zoetje_player_in_practice_room(characters: &[core::types::Character], player: usize) -> bool {
     let (x, y) = ZOETJE_PRACTICE_ROOM_POS;
-    (i32::from(gs.characters[player].x) - x as i32).abs() <= ZOETJE_PRACTICE_ROOM_RADIUS
-        && (i32::from(gs.characters[player].y) - y as i32).abs() <= ZOETJE_PRACTICE_ROOM_RADIUS
+    (i32::from(characters[player].x) - x as i32).abs() <= ZOETJE_PRACTICE_ROOM_RADIUS
+        && (i32::from(characters[player].y) - y as i32).abs() <= ZOETJE_PRACTICE_ROOM_RADIUS
 }
 
 /// Moves the player into the practice room and spawns their practice enemy.
@@ -1404,7 +1735,12 @@ pub fn zoetje_practice_enemy_killed(gs: &mut GameState, victim_temp: u16, killer
 ///
 /// * `true` when the flask reached the player's inventory, otherwise `false`.
 fn zoetje_give_flask(gs: &mut GameState, player: usize) -> bool {
-    let Some(flask) = God::create_item(gs, ZOETJE_FLASK_TEMPLATE) else {
+    let Some(flask) = God::create_item(
+        &mut gs.items,
+        &gs.item_templates,
+        &mut gs.characters,
+        ZOETJE_FLASK_TEMPLATE,
+    ) else {
         log::error!("Zoetje could not create flask template {ZOETJE_FLASK_TEMPLATE}");
         return false;
     };
@@ -1462,8 +1798,9 @@ fn npc_zoetje_advance_tutorial(
             ZOETJE_FLASK_STEP | ZOETJE_POTION_STEP | ZOETJE_SLAIN_STEP
         )
         && gate_at(step) == Some(Gate::Pause)
-        && gate_at(step + 1)
-            .is_some_and(|gate| gate != Gate::Pause && gate_satisfied(gs, player, gate))
+        && gate_at(step + 1).is_some_and(|gate| {
+            gate != Gate::Pause && gate_satisfied(&gs.items, &gs.characters, player, gate)
+        })
     {
         step += 1;
     }
@@ -1480,17 +1817,18 @@ fn npc_zoetje_advance_tutorial(
         None => false,
     };
 
-    if throttled && !zoetje_action_gate_just_cleared(gs, player, step, gate) {
+    if throttled && !zoetje_action_gate_just_cleared(&gs.items, &gs.characters, player, step, gate)
+    {
         return false;
     }
 
     let character = &gs.characters[player];
     let render =
         |text: &str| ZOETJE.render(text, character.get_name(), Class::from(character.kindred));
-    let blocked = !cleared_by_event && !gate_satisfied(gs, player, gate);
+    let blocked = !cleared_by_event && !gate_satisfied(&gs.items, &gs.characters, player, gate);
     if blocked || (step == ZOETJE_FLASK_STEP && character.get_next_inventory_slot().is_none()) {
         // Only retry the fight if the player left the room without a kill (death or relog).
-        if gate == Gate::Slain && zoetje_player_in_practice_room(gs, player) {
+        if gate == Gate::Slain && zoetje_player_in_practice_room(&gs.characters, player) {
             return false;
         }
         let reminder = if blocked {
@@ -1502,7 +1840,7 @@ fn npc_zoetje_advance_tutorial(
             gs.globals.ticker.saturating_add(
                 TICKS * line.reminder_seconds.expect("validated reminder interval") as i32,
             );
-        tell(gs, cn, player, &reminder);
+        tell(&gs.characters, &mut gs.outbox, cn, player, &reminder);
         if gate == Gate::Slain && !zoetje_start_practice_fight(gs, player) {
             zoetje_send_to_aston(gs, cn, player);
         }
@@ -1523,7 +1861,7 @@ fn npc_zoetje_advance_tutorial(
         .ticker
         .saturating_add(TICKS * line.delay_seconds.expect("validated delay") as i32);
 
-    tell_line(gs, cn, player, line, &message);
+    tell_line(&gs.characters, &mut gs.outbox, cn, player, line, &message);
 
     let room_ready = match step {
         ZOETJE_FLASK_STEP => zoetje_transfer_player(gs, player, ZOETJE_GARDEN_POS),
@@ -1593,13 +1931,12 @@ pub fn npc_zoetje_msg(
 ///
 /// # Arguments
 ///
-/// * `_gs` - Active game state, unused by this legacy hook.
 /// * `_character_id` - NPC character index, unused by this legacy hook.
 ///
 /// # Returns
 ///
 /// * Always `false`.
-pub fn npc_malte_high(_gs: &mut GameState, _character_id: usize) -> bool {
+pub fn npc_malte_high(_character_id: usize) -> bool {
     false
 }
 
@@ -1631,7 +1968,7 @@ pub fn npc_malte_low(gs: &mut GameState, cn: usize) -> bool {
         0 => {
             let co_name = gs.characters[co].get_name().to_owned();
             let message = format!("Thank you so much for saving me, {}!", co_name);
-            gs.do_sayx(cn, &message);
+            do_sayx(&gs.map, &mut gs.characters, &mut gs.outbox, cn, &message);
 
             gs.characters[cn].data[2] = ticker + TICKS * 8;
             gs.characters[cn].data[1] += 1;
@@ -1639,7 +1976,10 @@ pub fn npc_malte_low(gs: &mut GameState, cn: usize) -> bool {
             gs.characters[cn].misc_target1 = u16::from(DX_DOWN);
         }
         1 => {
-            gs.do_sayx(
+            do_sayx(
+                &gs.map,
+                &mut gs.characters,
+                &mut gs.outbox,
                 cn,
                 "Before the monsters caught me, I discovered that you need a coin to open certain doors down here.",
             );
@@ -1648,12 +1988,20 @@ pub fn npc_malte_low(gs: &mut GameState, cn: usize) -> bool {
             gs.characters[cn].data[1] += 1;
         }
         2 => {
-            gs.do_sayx(
+            do_sayx(
+                &gs.map,
+                &mut gs.characters,
+                &mut gs.outbox,
                 cn,
                 "I found this part of the coin, and I heard that Damor in Aston has another one. Ask him for the 'Black Stronghold Coin'.",
             );
 
-            if let Some(in_item) = crate::god::God::create_item(gs, 763) {
+            if let Some(in_item) = crate::god::God::create_item(
+                &mut gs.items,
+                &gs.item_templates,
+                &mut gs.characters,
+                763,
+            ) {
                 gs.characters[cn].citem = in_item as u32;
                 gs.characters[cn].data[2] = ticker + TICKS * 5;
                 gs.characters[cn].data[1] += 1;
@@ -1663,7 +2011,10 @@ pub fn npc_malte_low(gs: &mut GameState, cn: usize) -> bool {
             }
         }
         3 => {
-            gs.do_sayx(
+            do_sayx(
+                &gs.map,
+                &mut gs.characters,
+                &mut gs.outbox,
                 cn,
                 "Shiva, the mage who creates all the monsters, has the third part of it.",
             );
@@ -1672,25 +2023,58 @@ pub fn npc_malte_low(gs: &mut GameState, cn: usize) -> bool {
             gs.characters[cn].data[1] += 1;
         }
         4 => {
-            gs.do_sayx(cn, "I have no idea where the other parts are.");
+            do_sayx(
+                &gs.map,
+                &mut gs.characters,
+                &mut gs.outbox,
+                cn,
+                "I have no idea where the other parts are.",
+            );
 
             gs.characters[cn].data[2] = ticker + TICKS * 8;
             gs.characters[cn].data[1] += 1;
         }
         5 => {
-            gs.do_sayx(cn, "I will recall now. I have enough of this prison!");
+            do_sayx(
+                &gs.map,
+                &mut gs.characters,
+                &mut gs.outbox,
+                cn,
+                "I will recall now. I have enough of this prison!",
+            );
 
             let (cn_x, cn_y) = (gs.characters[cn].x, gs.characters[cn].y);
-            EffectManager::fx_add_effect(gs, 7, 0, i32::from(cn_x), i32::from(cn_y), 0);
+            EffectManager::fx_add_effect(
+                &mut gs.effects,
+                7,
+                0,
+                i32::from(cn_x),
+                i32::from(cn_y),
+                0,
+            );
 
             gs.characters[cn].data[2] = ticker + TICKS * 6;
             gs.characters[cn].data[1] += 1;
         }
         6 => {
-            gs.do_sayx(cn, "Good luck my friend. And thank you for freeing me!");
+            do_sayx(
+                &gs.map,
+                &mut gs.characters,
+                &mut gs.outbox,
+                cn,
+                "Good luck my friend. And thank you for freeing me!",
+            );
 
-            player::map::plr_map_remove(gs, cn);
-            God::destroy_items(gs, cn);
+            player::map::plr_map_remove(
+                &mut gs.map,
+                &mut gs.items,
+                &mut gs.characters,
+                &gs.globals,
+                &mut gs.see_map,
+                &mut gs.vis,
+                cn,
+            );
+            God::destroy_items(&mut gs.items, &mut gs.characters, cn);
             gs.characters[cn].used = USE_EMPTY;
         }
         _ => {}
@@ -1699,18 +2083,21 @@ pub fn npc_malte_low(gs: &mut GameState, cn: usize) -> bool {
     false
 }
 
-fn npc_malte_gotattack(gs: &mut GameState, cn: usize, co: usize) -> bool {
-    let cn_team = gs.characters[cn].data[42];
-    let co_team = gs.characters[co].data[42];
+/// # Arguments
+///
+/// * `characters` - Character table.
+fn npc_malte_gotattack(characters: &mut [core::types::Character], cn: usize, co: usize) -> bool {
+    let cn_team = characters[cn].data[42];
+    let co_team = characters[co].data[42];
 
     if cn_team != co_team {
-        let cc = gs.characters[cn].attack_cn as usize;
+        let cc = characters[cn].attack_cn as usize;
         if cc == 0
-            || crate::driver::npc_dist(&gs.characters[cn], &gs.characters[co])
-                < crate::driver::npc_dist(&gs.characters[cn], &gs.characters[cc])
+            || crate::driver::npc_dist(&characters[cn], &characters[co])
+                < crate::driver::npc_dist(&characters[cn], &characters[cc])
         {
-            gs.characters[cn].attack_cn = co as u16;
-            gs.characters[cn].goto_x = 0;
+            characters[cn].attack_cn = co as u16;
+            characters[cn].goto_x = 0;
         }
     }
 
@@ -1721,7 +2108,7 @@ fn npc_malte_gotattack(gs: &mut GameState, cn: usize, co: usize) -> bool {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state containing NPC and target state.
+/// * `characters` - Character table.
 /// * `cn` - Malte character index receiving the message.
 /// * `msg_type` - Message type constant.
 /// * `dat1` - First message payload value.
@@ -1737,7 +2124,7 @@ fn npc_malte_gotattack(gs: &mut GameState, cn: usize, co: usize) -> bool {
 ///
 /// * Panics if `cn` or a message payload interpreted as a character index is invalid.
 pub fn npc_malte_msg(
-    gs: &mut GameState,
+    characters: &mut [core::types::Character],
     cn: usize,
     msg_type: i32,
     dat1: i32,
@@ -1746,8 +2133,8 @@ pub fn npc_malte_msg(
     _dat4: i32,
 ) -> bool {
     match msg_type {
-        x if x == i32::from(NT_GOTHIT) => npc_malte_gotattack(gs, cn, dat1 as usize),
-        x if x == i32::from(NT_GOTMISS) => npc_malte_gotattack(gs, cn, dat1 as usize),
+        x if x == i32::from(NT_GOTHIT) => npc_malte_gotattack(characters, cn, dat1 as usize),
+        x if x == i32::from(NT_GOTMISS) => npc_malte_gotattack(characters, cn, dat1 as usize),
         x if x == i32::from(NT_DIDHIT) => false,
         x if x == i32::from(NT_DIDMISS) => false,
         x if x == i32::from(NT_DIDKILL) => false,
@@ -1761,7 +2148,7 @@ pub fn npc_malte_msg(
         x if x == i32::from(NT_SHOUT) => false,
         x if x == i32::from(NT_HITME) => false,
         _ => {
-            let name = gs.characters[cn].get_name().to_owned();
+            let name = characters[cn].get_name().to_owned();
             log::warn!("Unknown NPC message for {} ({}): {}", cn, name, msg_type);
             false
         }
@@ -1942,7 +2329,7 @@ mod tests {
                 0
             ));
 
-            assert!(zoetje_player_in_practice_room(gs, player));
+            assert!(zoetje_player_in_practice_room(&gs.characters, player));
             assert_eq!(
                 gs.characters[player].future3[ZOETJE_TUTORIAL_STEP_IDX],
                 ZOETJE_SLAIN_STEP
@@ -1961,13 +2348,28 @@ mod tests {
             gs.characters[player] = core::types::Character::default();
             gs.characters[player].used = USE_ACTIVE;
 
-            assert!(!gate_satisfied(gs, player, Gate::Equipped));
+            assert!(!gate_satisfied(
+                &gs.items,
+                &gs.characters,
+                player,
+                Gate::Equipped
+            ));
 
             gs.characters[player].worn[WN_BODY] = 10;
-            assert!(!gate_satisfied(gs, player, Gate::Equipped));
+            assert!(!gate_satisfied(
+                &gs.items,
+                &gs.characters,
+                player,
+                Gate::Equipped
+            ));
 
             gs.characters[player].worn[WN_RHAND] = 11;
-            assert!(gate_satisfied(gs, player, Gate::Equipped));
+            assert!(gate_satisfied(
+                &gs.items,
+                &gs.characters,
+                player,
+                Gate::Equipped
+            ));
         });
     }
 
@@ -1981,18 +2383,38 @@ mod tests {
             gs.items[21].temp = IT_FLASK as u16;
             gs.items[22].temp = IT_RED_FLOWER as u16;
 
-            assert!(!gate_satisfied(gs, player, Gate::Potion));
+            assert!(!gate_satisfied(
+                &gs.items,
+                &gs.characters,
+                player,
+                Gate::Potion
+            ));
 
             gs.characters[player].item[3] = 21;
             gs.characters[player].item[4] = 22;
-            assert!(!gate_satisfied(gs, player, Gate::Potion));
+            assert!(!gate_satisfied(
+                &gs.items,
+                &gs.characters,
+                player,
+                Gate::Potion
+            ));
 
             gs.characters[player].item[5] = 20;
-            assert!(gate_satisfied(gs, player, Gate::Potion));
+            assert!(gate_satisfied(
+                &gs.items,
+                &gs.characters,
+                player,
+                Gate::Potion
+            ));
 
             gs.characters[player].item[5] = 0;
             gs.characters[player].citem = 20;
-            assert!(gate_satisfied(gs, player, Gate::Potion));
+            assert!(gate_satisfied(
+                &gs.items,
+                &gs.characters,
+                player,
+                Gate::Potion
+            ));
         });
     }
 
@@ -2003,10 +2425,23 @@ mod tests {
             gs.characters[player] = core::types::Character::default();
             gs.characters[player].used = USE_ACTIVE;
 
-            assert!(!zoetje_action_gate_just_cleared(gs, player, 0, Gate::Pause));
-            assert!(!zoetje_action_gate_just_cleared(gs, player, 2, Gate::Look));
             assert!(!zoetje_action_gate_just_cleared(
-                gs,
+                &gs.items,
+                &gs.characters,
+                player,
+                0,
+                Gate::Pause
+            ));
+            assert!(!zoetje_action_gate_just_cleared(
+                &gs.items,
+                &gs.characters,
+                player,
+                2,
+                Gate::Look
+            ));
+            assert!(!zoetje_action_gate_just_cleared(
+                &gs.items,
+                &gs.characters,
                 player,
                 ZOETJE_FLASK_STEP,
                 Gate::Equipped
@@ -2015,7 +2450,8 @@ mod tests {
             gs.characters[player].worn[WN_BODY] = 10;
             gs.characters[player].worn[WN_RHAND] = 11;
             assert!(zoetje_action_gate_just_cleared(
-                gs,
+                &gs.items,
+                &gs.characters,
                 player,
                 ZOETJE_FLASK_STEP,
                 Gate::Equipped
@@ -2034,7 +2470,8 @@ mod tests {
             gs.characters[player].item.fill(30);
 
             assert!(!zoetje_action_gate_just_cleared(
-                gs,
+                &gs.items,
+                &gs.characters,
                 player,
                 ZOETJE_FLASK_STEP,
                 Gate::Equipped
@@ -2205,14 +2642,14 @@ mod tests {
             gs.characters[cn].misc_action = DR_IDLE as u16;
             gs.characters[cn].data[30] = i32::from(DX_UP);
 
-            assert!(npc_zoetje_low(gs, cn));
+            assert!(npc_zoetje_low(&mut gs.characters, cn));
             assert_eq!(gs.characters[cn].misc_action, DR_TURN as u16);
             assert_eq!(gs.characters[cn].misc_target1, 484);
             assert_eq!(gs.characters[cn].misc_target2, 127);
 
             gs.characters[cn].dir = DX_UP;
             gs.characters[cn].misc_action = DR_IDLE as u16;
-            assert!(!npc_zoetje_low(gs, cn));
+            assert!(!npc_zoetje_low(&mut gs.characters, cn));
             assert_eq!(gs.characters[cn].misc_action, DR_IDLE as u16);
         });
     }
@@ -2229,7 +2666,7 @@ mod tests {
             gs.characters[cn].misc_action = DR_IDLE as u16;
             gs.characters[cn].data[30] = 0;
 
-            assert!(!npc_zoetje_low(gs, cn));
+            assert!(!npc_zoetje_low(&mut gs.characters, cn));
             assert_eq!(gs.characters[cn].misc_action, DR_IDLE as u16);
         });
     }

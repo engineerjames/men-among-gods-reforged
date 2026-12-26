@@ -1,6 +1,9 @@
 use super::take_item_from_char;
 use crate::game_state::GameState;
 use crate::god::God;
+use crate::state::combat::may_attack_msg;
+use crate::state::logging::do_character_log;
+use crate::state::visibility::do_char_can_see;
 use crate::{chlog, driver, points};
 use core::constants::{MAXSKILL, USE_EMPTY};
 use core::skills::{self, attribute_name};
@@ -35,7 +38,9 @@ pub fn use_scroll(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     if current_val != 0 {
         if teaches_only {
             let name = skills::get_skill_name(skill_nr);
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Yellow,
                 &format!("You already know {}.\n", name),
@@ -45,7 +50,9 @@ pub fn use_scroll(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
 
         if current_val >= max_val {
             let name = skills::get_skill_name(skill_nr);
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Yellow,
                 &format!("You cannot raise skill {} any higher.\n", name),
@@ -54,7 +61,9 @@ pub fn use_scroll(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
         }
 
         let name = skills::get_skill_name(skill_nr);
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Green,
             &format!("Raised {} by one.\n", name),
@@ -77,7 +86,9 @@ pub fn use_scroll(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
         );
     } else if max_val == 0 {
         let name = skills::get_skill_name(skill_nr);
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Yellow,
             &format!("This scroll teaches {}, which you cannot learn.\n", name),
@@ -86,7 +97,9 @@ pub fn use_scroll(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     } else {
         gs.characters[cn].skill[skill_nr][0] = 1;
         let name = skills::get_skill_name(skill_nr);
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Green,
             &format!("You learned {}!\n", name),
@@ -95,7 +108,7 @@ pub fn use_scroll(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     }
 
     gs.items[item_idx].used = USE_EMPTY;
-    God::take_from_char(gs, item_idx, cn);
+    God::take_from_char(&mut gs.items, &mut gs.characters, item_idx, cn);
     gs.characters[cn].set_do_update_flags();
 
     true
@@ -123,7 +136,9 @@ pub fn use_scroll2(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     let difficulty = gs.characters[cn].attrib[attrib_nr][3];
 
     if current_val >= max_val {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Green,
             &format!(
@@ -139,7 +154,9 @@ pub fn use_scroll2(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     let diff = i32::from(difficulty);
     let pts = (v * v * v * diff) / 20;
 
-    gs.do_character_log(
+    do_character_log(
+        &gs.characters,
+        &mut gs.outbox,
         cn,
         core::types::FontColor::Yellow,
         &format!("Raised attribute {} by one.\n", attribute_name(attrib_nr)),
@@ -156,7 +173,7 @@ pub fn use_scroll2(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     gs.do_check_new_level(cn);
     gs.items[item_idx].used = USE_EMPTY;
 
-    take_item_from_char(gs, item_idx, cn);
+    take_item_from_char(&mut gs.items, &mut gs.characters, item_idx, cn);
     gs.characters[cn].set_do_update_flags();
 
     true
@@ -184,7 +201,9 @@ pub fn use_scroll3(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     let difficulty = gs.characters[cn].hp[3];
 
     if current_hp >= max_hp {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Green,
             "You cannot raise Hitpoints any higher.\n",
@@ -192,7 +211,9 @@ pub fn use_scroll3(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
         return false;
     }
 
-    gs.do_character_log(
+    do_character_log(
+        &gs.characters,
+        &mut gs.outbox,
         cn,
         core::types::FontColor::Yellow,
         &format!("Raised Hitpoints by {}.\n", amount),
@@ -212,7 +233,7 @@ pub fn use_scroll3(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     gs.do_check_new_level(cn);
     gs.items[item_idx].used = USE_EMPTY;
 
-    take_item_from_char(gs, item_idx, cn);
+    take_item_from_char(&mut gs.items, &mut gs.characters, item_idx, cn);
     gs.characters[cn].set_do_update_flags();
 
     true
@@ -240,7 +261,9 @@ pub fn use_scroll4(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     let difficulty = gs.characters[cn].end[3];
 
     if current_end >= max_end {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Green,
             "You cannot raise Endurance any higher.\n",
@@ -248,7 +271,9 @@ pub fn use_scroll4(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
         return false;
     }
 
-    gs.do_character_log(
+    do_character_log(
+        &gs.characters,
+        &mut gs.outbox,
         cn,
         core::types::FontColor::Yellow,
         &format!("Raised Endurance by {}.\n", amount),
@@ -268,7 +293,7 @@ pub fn use_scroll4(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     gs.do_check_new_level(cn);
     gs.items[item_idx].used = USE_EMPTY;
 
-    take_item_from_char(gs, item_idx, cn);
+    take_item_from_char(&mut gs.items, &mut gs.characters, item_idx, cn);
     gs.characters[cn].set_do_update_flags();
 
     true
@@ -296,7 +321,9 @@ pub fn use_scroll5(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     let difficulty = gs.characters[cn].mana[3];
 
     if current_mana >= max_mana {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Green,
             "You cannot raise Mana any higher.\n",
@@ -304,7 +331,9 @@ pub fn use_scroll5(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
         return false;
     }
 
-    gs.do_character_log(
+    do_character_log(
+        &gs.characters,
+        &mut gs.outbox,
         cn,
         core::types::FontColor::Yellow,
         &format!("Raised Mana by {}.\n", amount),
@@ -325,7 +354,7 @@ pub fn use_scroll5(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     gs.do_check_new_level(cn);
     gs.items[item_idx].used = USE_EMPTY;
 
-    take_item_from_char(gs, item_idx, cn);
+    take_item_from_char(&mut gs.items, &mut gs.characters, item_idx, cn);
     gs.characters[cn].set_do_update_flags();
 
     true
@@ -357,7 +386,13 @@ pub fn spell_scroll(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     };
 
     if charges == 0 {
-        gs.do_character_log(cn, core::types::FontColor::Yellow, "Nothing happened!\n");
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
+            cn,
+            core::types::FontColor::Yellow,
+            "Nothing happened!\n",
+        );
         return false;
     }
 
@@ -368,9 +403,20 @@ pub fn spell_scroll(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     }
 
     // Check if can see target
-    let can_see = gs.do_char_can_see(cn, co) != 0;
+    let can_see = do_char_can_see(
+        &gs.map,
+        &gs.items,
+        &gs.characters,
+        &gs.globals,
+        &mut gs.see_map,
+        &mut gs.vis,
+        cn,
+        co,
+    ) != 0;
     if !can_see {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Yellow,
             "You cannot see your target.\n",
@@ -380,7 +426,7 @@ pub fn spell_scroll(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
 
     // Check attack spells for may_attack
     if spell as usize == skills::SK_CURSE || spell as usize == skills::SK_STUN {
-        if !gs.may_attack_msg(cn, co, true) {
+        if !may_attack_msg(&gs.map, &gs.characters, &mut gs.outbox, cn, co, true) {
             log::info!("Prevented from attacking target {}", co);
             return false;
         }
@@ -415,7 +461,15 @@ pub fn spell_scroll(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
         }
         skills::SK_CURSE => {
             let target_resistance = gs.characters[co].skill[skills::SK_RESIST][5];
-            if driver::chance_base(gs, cn, power as i32, 10, i32::from(target_resistance)) != 0 {
+            if driver::chance_base(
+                &gs.characters,
+                &mut gs.outbox,
+                cn,
+                power as i32,
+                10,
+                i32::from(target_resistance),
+            ) != 0
+            {
                 true
             } else {
                 driver::spell_curse(gs, cn, co, power as i32)
@@ -423,7 +477,15 @@ pub fn spell_scroll(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
         }
         skills::SK_STUN => {
             let target_resistance = gs.characters[co].skill[skills::SK_RESIST][5];
-            if driver::chance_base(gs, cn, power as i32, 12, i32::from(target_resistance)) != 0 {
+            if driver::chance_base(
+                &gs.characters,
+                &mut gs.outbox,
+                cn,
+                power as i32,
+                12,
+                i32::from(target_resistance),
+            ) != 0
+            {
                 true
             } else {
                 driver::spell_stun(gs, cn, co, power as i32)

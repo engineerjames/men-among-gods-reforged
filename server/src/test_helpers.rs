@@ -145,7 +145,8 @@ pub(crate) fn logged_text(gs: &mut GameState, nr: usize) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-/// Collect the sound effects queued for a player since the last tick flush.
+/// Collect the sound effects queued for a player since the last tick flush,
+/// delivering any outbox entries first.
 ///
 /// # Arguments
 ///
@@ -155,7 +156,8 @@ pub(crate) fn logged_text(gs: &mut GameState, nr: usize) -> String {
 /// # Returns
 ///
 /// * The sound number of every queued `PlaySound` packet, in order.
-pub(crate) fn played_sounds(gs: &GameState, nr: usize) -> Vec<i32> {
+pub(crate) fn played_sounds(gs: &mut GameState, nr: usize) -> Vec<i32> {
+    gs.flush_outbox();
     queued_packets(gs, nr)
         .into_iter()
         .filter(|packet| packet[0] == ServerCommandType::PlaySound as u8 && packet.len() >= 5)

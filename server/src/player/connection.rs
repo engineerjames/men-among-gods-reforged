@@ -1,3 +1,7 @@
+use crate::state::combat::remove_enemy;
+use crate::state::logging::{do_announce, do_character_log};
+use crate::state::stats::do_update_char;
+use crate::state::visibility::do_add_light;
 use core::{
     constants::CharacterFlags,
     logout_reasons::LogoutReason,
@@ -163,7 +167,7 @@ fn plr_login_with_resolution(gs: &mut GameState, nr: usize) {
     let exempt = (gs.characters[cn].flags
         & (CharacterFlags::Golden.bits() | CharacterFlags::God.bits()))
         != 0;
-    if !exempt && God::is_banned(gs, banned as i32) {
+    if !exempt && God::is_banned(&gs.ban_list, banned as i32) {
         log::info!("{} is banned, sent away", cn);
         plr_logout(gs, 0, nr, LogoutReason::Kicked);
         return;
@@ -263,7 +267,9 @@ fn plr_login_with_resolution(gs: &mut GameState, nr: usize) {
             if is_recall {
                 gs.items[spell_idx].used = core::constants::USE_EMPTY;
                 gs.characters[cn].spell[i] = 0;
-                gs.do_character_log(
+                do_character_log(
+                    &gs.characters,
+                    &mut gs.outbox,
                     cn,
                     core::types::FontColor::Red,
                     "CHEATER: removed active teleport\n",
@@ -273,7 +279,7 @@ fn plr_login_with_resolution(gs: &mut GameState, nr: usize) {
     }
 
     // update client about char
-    gs.do_update_char(cn);
+    do_update_char(&mut gs.characters, cn);
 
     // Recompute derived stats (skills, attributes, light emission, etc.)
     // synchronously so the very first `plr_getmap_complete` call later this
@@ -301,12 +307,48 @@ fn plr_login_with_resolution(gs: &mut GameState, nr: usize) {
     let intro3 = "\n";
     let intro4 = "Use #help (or /help) to get a listing of the text commands.\n";
 
-    gs.do_character_log(cn, core::types::FontColor::Yellow, intro1);
-    gs.do_character_log(cn, core::types::FontColor::Yellow, intro3);
-    gs.do_character_log(cn, core::types::FontColor::Yellow, intro2);
-    gs.do_character_log(cn, core::types::FontColor::Yellow, intro3);
-    gs.do_character_log(cn, core::types::FontColor::Yellow, intro4);
-    gs.do_character_log(cn, core::types::FontColor::Yellow, intro3);
+    do_character_log(
+        &gs.characters,
+        &mut gs.outbox,
+        cn,
+        core::types::FontColor::Yellow,
+        intro1,
+    );
+    do_character_log(
+        &gs.characters,
+        &mut gs.outbox,
+        cn,
+        core::types::FontColor::Yellow,
+        intro3,
+    );
+    do_character_log(
+        &gs.characters,
+        &mut gs.outbox,
+        cn,
+        core::types::FontColor::Yellow,
+        intro2,
+    );
+    do_character_log(
+        &gs.characters,
+        &mut gs.outbox,
+        cn,
+        core::types::FontColor::Yellow,
+        intro3,
+    );
+    do_character_log(
+        &gs.characters,
+        &mut gs.outbox,
+        cn,
+        core::types::FontColor::Yellow,
+        intro4,
+    );
+    do_character_log(
+        &gs.characters,
+        &mut gs.outbox,
+        cn,
+        core::types::FontColor::Yellow,
+        intro3,
+    );
 
     crate::shutdown::notify_login(gs, nr, cn);
 
@@ -314,7 +356,9 @@ fn plr_login_with_resolution(gs: &mut GameState, nr: usize) {
     if (gs.characters[cn].flags & CharacterFlags::ComputerControlledPlayer.bits()) == 0
         && (gs.characters[cn].flags & CharacterFlags::God.bits()) != 0
     {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Blue,
             "Remember, you are invisible!\n",
@@ -323,7 +367,13 @@ fn plr_login_with_resolution(gs: &mut GameState, nr: usize) {
 
     // announce
     let name = gs.characters[cn].get_name().to_owned();
-    gs.do_announce(cn, 0, &format!("{} entered the game.\n", name));
+    do_announce(
+        &gs.characters,
+        &mut gs.outbox,
+        cn,
+        0,
+        &format!("{} entered the game.\n", name),
+    );
 }
 
 #[cfg(test)]
@@ -451,7 +501,14 @@ fn apply_api_login_character_record(
         }
         None => {
             let template_id = get_race_integer(character.sex == Sex::Male, character.class);
-            let maybe_cn = God::create_char(gs, template_id as usize, true);
+            let maybe_cn = God::create_char(
+                &mut gs.items,
+                &gs.item_templates,
+                &mut gs.characters,
+                &gs.character_templates,
+                template_id as usize,
+                true,
+            );
             let cn = match maybe_cn {
                 Some(value) => value as usize,
                 None => {
@@ -532,7 +589,7 @@ pub fn plr_logout(gs: &mut GameState, character_id: usize, player_id: usize, rea
     // Remove any active aura source so it stops pulsing after logout.
     if valid_character {
         crate::dialogue::leave(gs, character_id);
-        crate::aura::logic::remove_aura(gs, character_id);
+        crate::aura::logic::remove_aura(&mut gs.aura_states, character_id);
     }
 
     if valid_character {
@@ -600,14 +657,30 @@ pub fn plr_logout(gs: &mut GameState, character_id: usize, player_id: usize, rea
                     "You have been hit by a demon. You lost {} HP.\n",
                     (hp5 * 8 / 10)
                 );
-                gs.do_character_log(character_id, core::types::FontColor::Red, " \n");
-                gs.do_character_log(
+                do_character_log(
+                    &gs.characters,
+                    &mut gs.outbox,
+                    character_id,
+                    core::types::FontColor::Red,
+                    " \n",
+                );
+                do_character_log(
+                    &gs.characters,
+                    &mut gs.outbox,
                     character_id,
                     core::types::FontColor::Red,
                     "You are being punished for leaving the game without entering a tavern:\n",
                 );
-                gs.do_character_log(character_id, core::types::FontColor::Red, " \n");
-                gs.do_character_log(
+                do_character_log(
+                    &gs.characters,
+                    &mut gs.outbox,
+                    character_id,
+                    core::types::FontColor::Red,
+                    " \n",
+                );
+                do_character_log(
+                    &gs.characters,
+                    &mut gs.outbox,
                     character_id,
                     core::types::FontColor::Red,
                     damage_message.as_str(),
@@ -617,7 +690,9 @@ pub fn plr_logout(gs: &mut GameState, character_id: usize, player_id: usize, rea
                 let a_hp = gs.characters[character_id].a_hp;
 
                 if a_hp < 500 {
-                    gs.do_character_log(
+                    do_character_log(
+                        &gs.characters,
+                        &mut gs.outbox,
                         character_id,
                         core::types::FontColor::Red,
                         String::from("The demon killed you.\n \n").as_str(),
@@ -632,7 +707,9 @@ pub fn plr_logout(gs: &mut GameState, character_id: usize, player_id: usize, rea
                             gold_tenth % 100
                         );
 
-                        gs.do_character_log(
+                        do_character_log(
+                            &gs.characters,
+                            &mut gs.outbox,
                             character_id,
                             core::types::FontColor::Red,
                             money_stolen_message.as_str(),
@@ -642,7 +719,9 @@ pub fn plr_logout(gs: &mut GameState, character_id: usize, player_id: usize, rea
                         // In the original protocol, the high bit marks "money in hand".
                         let citem = gs.characters[character_id].citem;
                         if citem != 0 && (citem & 0x80000000) != 0 {
-                            gs.do_character_log(
+                            do_character_log(
+                                &gs.characters,
+                                &mut gs.outbox,
                                 character_id,
                                 core::types::FontColor::Red,
                                 "The demon also takes the money in your hand!\n",
@@ -668,7 +747,13 @@ pub fn plr_logout(gs: &mut GameState, character_id: usize, player_id: usize, rea
             if ch_was_here {
                 gs.map[map_index].ch = 0;
                 if light != 0 {
-                    gs.do_add_light(
+                    do_add_light(
+                        &mut gs.map,
+                        &gs.items,
+                        &gs.characters,
+                        &gs.globals,
+                        &mut gs.see_map,
+                        &mut gs.vis,
                         i32::from(character_x),
                         i32::from(character_y),
                         -i32::from(light),
@@ -680,7 +765,7 @@ pub fn plr_logout(gs: &mut GameState, character_id: usize, player_id: usize, rea
             }
 
             // Remove references to this character from other enemies lists.
-            gs.remove_enemy(character_id);
+            remove_enemy(&mut gs.characters, character_id);
 
             // Handle lag scroll
             if matches!(reason, LogoutReason::Unknown | LogoutReason::Crash) {
@@ -703,7 +788,12 @@ pub fn plr_logout(gs: &mut GameState, character_id: usize, player_id: usize, rea
                         reason,
                     );
 
-                    if let Some(item_id) = God::create_item(gs, core::constants::IT_LAGSCROLL) {
+                    if let Some(item_id) = God::create_item(
+                        &mut gs.items,
+                        &gs.item_templates,
+                        &mut gs.characters,
+                        core::constants::IT_LAGSCROLL,
+                    ) {
                         let (char_x, char_y) =
                             (gs.characters[character_id].x, gs.characters[character_id].y);
 
@@ -780,7 +870,13 @@ pub fn plr_logout(gs: &mut GameState, character_id: usize, player_id: usize, rea
                 character.flags |= CharacterFlags::SaveMe.bits();
             }
 
-            gs.do_announce(character_id, 0, &format!("{} left the game.\n", name));
+            do_announce(
+                &gs.characters,
+                &mut gs.outbox,
+                character_id,
+                0,
+                &format!("{} left the game.\n", name),
+            );
         }
     }
 
@@ -804,7 +900,7 @@ pub fn plr_logout(gs: &mut GameState, character_id: usize, player_id: usize, rea
             }
         }
 
-        player_exit(gs, player_id);
+        player_exit(&mut gs.characters, &gs.globals, &mut gs.players, player_id);
     }
 }
 
@@ -814,34 +910,39 @@ pub fn plr_logout(gs: &mut GameState, character_id: usize, player_id: usize, rea
 /// player's state, clears `ch.player`, and records the last tick.
 ///
 /// # Arguments
-/// * `gs` - Active game state used to clear character ownership.
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
+/// * `players` - Network player slots.
 /// * `player_id` - Player slot index
-pub fn player_exit(gs: &mut GameState, player_id: usize) {
+pub fn player_exit(
+    characters: &mut [core::types::Character],
+    globals: &core::types::Global,
+    players: &mut [crate::server::ServerPlayer],
+    player_id: usize,
+) {
     if player_id == 0 || player_id >= core::constants::MAXPLAYER {
         log::error!("player_exit: Invalid player id {}", player_id);
         return;
     }
 
-    let ticker = gs.globals.ticker as u32;
+    let ticker = globals.ticker as u32;
 
-    gs.players[player_id].state = core::constants::ST_EXIT;
-    gs.players[player_id].lasttick = ticker;
-    gs.players[player_id].login_session_generation = gs.players[player_id]
-        .login_session_generation
-        .wrapping_add(1);
-    gs.players[player_id].login_request_id = None;
-    gs.players[player_id].login_deadline_tick = 0;
-    gs.players[player_id].login_resolution = None;
-    gs.players[player_id].login_failure = None;
-    let previous_character_id = gs.players[player_id].usnr;
+    players[player_id].state = core::constants::ST_EXIT;
+    players[player_id].lasttick = ticker;
+    players[player_id].login_session_generation =
+        players[player_id].login_session_generation.wrapping_add(1);
+    players[player_id].login_request_id = None;
+    players[player_id].login_deadline_tick = 0;
+    players[player_id].login_resolution = None;
+    players[player_id].login_failure = None;
+    let previous_character_id = players[player_id].usnr;
     if previous_character_id != 0 {
         player_logging::unbind_player(previous_character_id);
     }
-    gs.players[player_id].api_account_id = 0;
-    gs.players[player_id].api_character_id = 0;
+    players[player_id].api_account_id = 0;
+    players[player_id].api_character_id = 0;
 
-    let maybe_char = gs
-        .characters
+    let maybe_char = characters
         .iter_mut()
         .find(|ch| ch.player as usize == player_id);
 
@@ -1260,7 +1361,7 @@ mod tests {
             let (cn, nr) = add_test_player(gs);
             gs.globals.ticker = 42;
 
-            player_exit(gs, nr);
+            player_exit(&mut gs.characters, &gs.globals, &mut gs.players, nr);
 
             assert_eq!(gs.players[nr].state, ST_EXIT);
             assert_eq!(gs.players[nr].lasttick, 42);

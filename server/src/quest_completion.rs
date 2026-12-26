@@ -2,6 +2,7 @@
 //! `Character.future3[1]`; three sticky masks track intermediate objectives.
 //! All four masks are sent to the client in `SetCompletionData`.
 
+use crate::state::logging::do_character_log;
 use core::constants::CharacterFlags;
 pub use core::quests::find_by_npc_temp;
 use core::quests::{LIGHT_AND_PROTECT, QUEST_DEFS, QUEST_SUBITEMS, SPEND_EXPERIENCE};
@@ -163,7 +164,9 @@ pub fn record_location_visited(gs: &mut GameState, cn: usize) {
             continue;
         }
         set_quest_bit(gs, cn, 1, quest.id);
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Green,
             &format!("Quest complete: {}.\n", quest.chain.name),

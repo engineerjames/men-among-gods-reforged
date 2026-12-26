@@ -3,6 +3,7 @@ use crate::chlog;
 use crate::game_state::GameState;
 use crate::god::God;
 use crate::helpers::{self};
+use crate::state::logging::do_character_log;
 use core::constants::{
     AT_STREN, IT_AGILITY_POTION, IT_BIG_EMERALD, IT_BIG_RUBY, IT_BIG_SAPPHIRE, IT_BLACK_POTION,
     IT_BLUE_AND_GREEN_POTION, IT_BLUE_FLOWER, IT_BLUE_POTION, IT_BLUE_RED_AND_GREEN_POTION,
@@ -54,7 +55,9 @@ pub fn use_mix_potion(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     let citem = gs.characters[cn].citem as usize;
 
     if citem == 0 || (citem & 0x80000000) != 0 {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Blue,
             "What do you want to do with it?",
@@ -64,7 +67,9 @@ pub fn use_mix_potion(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
 
     let carried = gs.items[item_idx].carried;
     if carried == 0 {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Blue,
             "Too difficult to do on the ground.\n",
@@ -214,12 +219,23 @@ pub fn use_mix_potion(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     let result_template = match result_template {
         Some(t) => t,
         None => {
-            gs.do_character_log(cn, core::types::FontColor::Blue, "Sorry?\n");
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
+                cn,
+                core::types::FontColor::Blue,
+                "Sorry?\n",
+            );
             return false;
         }
     };
 
-    let in3 = match God::create_item(gs, result_template) {
+    let in3 = match God::create_item(
+        &mut gs.items,
+        &gs.item_templates,
+        &mut gs.characters,
+        result_template,
+    ) {
         Some(id) => id,
         None => return false,
     };
@@ -229,7 +245,7 @@ pub fn use_mix_potion(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     gs.items[item_idx].used = USE_EMPTY;
     gs.characters[cn].citem = 0;
 
-    take_item_from_char(gs, item_idx, cn);
+    take_item_from_char(&mut gs.items, &mut gs.characters, item_idx, cn);
     God::give_character_item(gs, cn, in3);
 
     true
@@ -258,7 +274,9 @@ pub fn use_chain(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     let citem = gs.characters[cn].citem as usize;
 
     if citem == 0 || (citem & 0x80000000) != 0 {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Blue,
             "What do you want to do with it?\n",
@@ -268,7 +286,9 @@ pub fn use_chain(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
 
     let carried = gs.items[item_idx].carried;
     if carried == 0 {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Blue,
             "Too difficult to do on the ground.\n",
@@ -278,7 +298,13 @@ pub fn use_chain(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
 
     let citem_temp = gs.items[citem].temp;
     if citem_temp as usize != IT_LIZARDS_TOOTH_LAB2 {
-        gs.do_character_log(cn, core::types::FontColor::Blue, "Sorry?\n");
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
+            cn,
+            core::types::FontColor::Blue,
+            "Sorry?\n",
+        );
         return false;
     }
 
@@ -288,11 +314,22 @@ pub fn use_chain(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     );
 
     if current_temp as u32 >= max_data {
-        gs.do_character_log(cn, core::types::FontColor::Blue, "It won't fit anymore.\n");
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
+            cn,
+            core::types::FontColor::Blue,
+            "It won't fit anymore.\n",
+        );
         return false;
     }
 
-    let in3 = match God::create_item(gs, (current_temp + 1) as usize) {
+    let in3 = match God::create_item(
+        &mut gs.items,
+        &gs.item_templates,
+        &mut gs.characters,
+        (current_temp + 1) as usize,
+    ) {
         Some(id) => id,
         None => return false,
     };
@@ -302,7 +339,7 @@ pub fn use_chain(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     gs.items[item_idx].used = USE_EMPTY;
     gs.characters[cn].citem = 0;
 
-    take_item_from_char(gs, item_idx, cn);
+    take_item_from_char(&mut gs.items, &mut gs.characters, item_idx, cn);
     God::give_character_item(gs, cn, in3);
 
     true
@@ -351,7 +388,9 @@ pub fn stone_sword(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     let strength = gs.characters[cn].attrib[AT_STREN as usize][5];
 
     if strength < 100 {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Blue,
             "You're not strong enough.\n",
@@ -359,7 +398,12 @@ pub fn stone_sword(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
         return false;
     }
 
-    let in2 = match God::create_item(gs, template_id) {
+    let in2 = match God::create_item(
+        &mut gs.items,
+        &gs.item_templates,
+        &mut gs.characters,
+        template_id,
+    ) {
         Some(id) => id,
         None => return false,
     };
@@ -367,7 +411,9 @@ pub fn stone_sword(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     God::give_character_item(gs, cn, in2);
 
     let item_ref = c_string_to_str(&gs.items[in2].reference).to_owned();
-    gs.do_character_log(
+    do_character_log(
+        &gs.characters,
+        &mut gs.outbox,
         cn,
         core::types::FontColor::Green,
         &format!("You got a {}.\n", item_ref),
@@ -399,7 +445,9 @@ pub fn rat_eye(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     let citem = gs.characters[cn].citem;
 
     if citem == 0 || (citem & 0x80000000) != 0 {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Green,
             "What do you want to do with it?\n",
@@ -410,7 +458,9 @@ pub fn rat_eye(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     // Check if rat eye is carried (not on ground)
     let carried = gs.items[item_idx].carried;
     if carried == 0 {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Green,
             "Too difficult to do on the ground.\n",
@@ -433,7 +483,13 @@ pub fn rat_eye(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     let slot = match slot {
         Some(s) => s,
         None => {
-            gs.do_character_log(cn, core::types::FontColor::Green, "This doesnt fit.\n");
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
+                cn,
+                core::types::FontColor::Green,
+                "This doesnt fit.\n",
+            );
             return false;
         }
     };
@@ -458,7 +514,12 @@ pub fn rat_eye(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
         // Create the final item from data[9]
         let result_template = gs.items[item_idx].data[9] as usize;
 
-        let in3 = match God::create_item(gs, result_template) {
+        let in3 = match God::create_item(
+            &mut gs.items,
+            &gs.item_templates,
+            &mut gs.characters,
+            result_template,
+        ) {
             Some(id) => id,
             None => return true,
         };
@@ -466,7 +527,7 @@ pub fn rat_eye(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
         gs.items[in3].flags |= ItemFlags::IF_UPDATE.bits();
 
         // Remove the rat eye item
-        take_item_from_char(gs, item_idx, cn);
+        take_item_from_char(&mut gs.items, &mut gs.characters, item_idx, cn);
 
         gs.items[item_idx].used = USE_EMPTY;
 
@@ -543,7 +604,9 @@ pub fn build_ring(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
             IT_BIG_SAPPHIRE => IT_SILVER_BIG_SAPPHIRE_RING,
             IT_HUGE_RUBY..=IT_HUGE_SAPPHIRE => {
                 // Huge gems too powerful for silver
-                gs.do_character_log(
+                do_character_log(
+                    &gs.characters,
+                    &mut gs.outbox,
                     cn,
                     core::types::FontColor::Green,
                     "This stone is too powerful for a silver ring.\n",
@@ -557,7 +620,7 @@ pub fn build_ring(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     };
 
     // Create result item
-    if let Some(in3) = God::create_item(gs, r) {
+    if let Some(in3) = God::create_item(&mut gs.items, &gs.item_templates, &mut gs.characters, r) {
         gs.items[in3].flags |= ItemFlags::IF_UPDATE.bits();
 
         // Remove gem if used
@@ -567,7 +630,7 @@ pub fn build_ring(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
         }
 
         // Remove ring base
-        take_item_from_char(gs, item_idx, cn);
+        take_item_from_char(&mut gs.items, &mut gs.characters, item_idx, cn);
         gs.items[item_idx].used = USE_EMPTY;
 
         // Give result to character
@@ -602,7 +665,13 @@ pub fn build_amulet(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     let in2 = gs.characters[cn].citem as usize;
 
     if in2 == 0 || (in2 & 0x80000000) != 0 {
-        gs.do_character_log(cn, core::types::FontColor::Yellow, "Nothing happens.\n");
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
+            cn,
+            core::types::FontColor::Yellow,
+            "Nothing happens.\n",
+        );
         return false;
     }
 
@@ -630,19 +699,25 @@ pub fn build_amulet(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     {
         IT_LAB5_AMULET_COMPLETED
     } else {
-        gs.do_character_log(cn, core::types::FontColor::Yellow, "That doesn't fit.\n");
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
+            cn,
+            core::types::FontColor::Yellow,
+            "That doesn't fit.\n",
+        );
         return false;
     };
 
     // Create result item
-    if let Some(in3) = God::create_item(gs, r) {
+    if let Some(in3) = God::create_item(&mut gs.items, &gs.item_templates, &mut gs.characters, r) {
         gs.items[in3].flags |= ItemFlags::IF_UPDATE.bits();
 
         // Remove components
         gs.characters[cn].citem = 0;
         gs.items[in2].used = USE_EMPTY;
 
-        take_item_from_char(gs, item_idx, cn);
+        take_item_from_char(&mut gs.items, &mut gs.characters, item_idx, cn);
         gs.items[item_idx].used = USE_EMPTY;
 
         // Give result to character
@@ -679,7 +754,9 @@ pub fn use_soulstone(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
 
     let citem = gs.characters[cn].citem;
     if citem == 0 {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Blue,
             "Try using something with the soulstone. That is, click on the stone with an item under your cursor.",
@@ -712,14 +789,16 @@ pub fn use_soulstone(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
         gs.items[item_idx].description[..len].copy_from_slice(&bytes[..len]);
 
         if rank > 20 {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Blue,
                 "That's as high as they go.",
             );
         }
 
-        soul_destroy(gs, cn, in2);
+        soul_destroy(&mut gs.items, &mut gs.characters, cn, in2);
         return true;
     }
 
@@ -743,7 +822,14 @@ pub fn use_soulstone(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
         }
         IT_TORCH => {
             // Torch -> repair
-            let torch = soul_repair(gs, cn, item_idx, in2);
+            let torch = soul_repair(
+                &mut gs.items,
+                &gs.item_templates,
+                &mut gs.characters,
+                cn,
+                item_idx,
+                in2,
+            );
             gs.items[torch].max_age[1] *= 4;
             true
         }
@@ -752,13 +838,13 @@ pub fn use_soulstone(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
             true
         }
         IT_HEALING_POTION => {
-            soul_destroy(gs, cn, item_idx);
+            soul_destroy(&mut gs.items, &mut gs.characters, cn, item_idx);
             gs.items[in2].hp[0] += 10;
 
             true
         }
         IT_MANA_POTION => {
-            soul_destroy(gs, cn, item_idx);
+            soul_destroy(&mut gs.items, &mut gs.characters, cn, item_idx);
             gs.items[in2].mana[0] += 10;
 
             true
@@ -776,11 +862,17 @@ pub fn use_soulstone(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
         | IT_TITANIUM_DAGGER..=IT_TITANIUM_SWORD
         | IT_ICE_TWO_HANDED
         | IT_EMERALD_HELMET..=IT_EMERALD_BOOTS => {
-            soul_trans_equipment(gs, cn, item_idx, in2);
+            soul_trans_equipment(&mut gs.items, &mut gs.characters, cn, item_idx, in2);
             true
         }
         _ => {
-            gs.do_character_log(cn, core::types::FontColor::Blue, "Nothing happened.\n");
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
+                cn,
+                core::types::FontColor::Blue,
+                "Nothing happened.\n",
+            );
             false
         }
     }
@@ -794,13 +886,18 @@ fn soul_transform(
     item_idx: usize,
     new_temp: usize,
 ) -> usize {
-    God::take_from_char(gs, soulstone_idx, cn);
-    God::take_from_char(gs, item_idx, cn);
+    God::take_from_char(&mut gs.items, &mut gs.characters, soulstone_idx, cn);
+    God::take_from_char(&mut gs.items, &mut gs.characters, item_idx, cn);
 
     gs.items[soulstone_idx].used = core::constants::USE_EMPTY;
     gs.items[item_idx].used = core::constants::USE_EMPTY;
 
-    let new_item = God::create_item(gs, new_temp);
+    let new_item = God::create_item(
+        &mut gs.items,
+        &gs.item_templates,
+        &mut gs.characters,
+        new_temp,
+    );
     if let Some(new_item_idx) = new_item {
         God::give_character_item(gs, cn, new_item_idx);
         new_item_idx
@@ -810,31 +907,65 @@ fn soul_transform(
 }
 
 /// Repair an item using soulstone
-fn soul_repair(gs: &mut GameState, cn: usize, soulstone_idx: usize, item_idx: usize) -> usize {
-    God::take_from_char(gs, soulstone_idx, cn);
-    gs.items[soulstone_idx].used = core::constants::USE_EMPTY;
+///
+/// # Arguments
+///
+/// * `items` - Item table.
+/// * `item_templates` - Item template table.
+/// * `characters` - Character table.
+fn soul_repair(
+    items: &mut [core::types::Item],
+    item_templates: &[core::types::Item],
+    characters: &mut [core::types::Character],
+    cn: usize,
+    soulstone_idx: usize,
+    item_idx: usize,
+) -> usize {
+    God::take_from_char(items, characters, soulstone_idx, cn);
+    items[soulstone_idx].used = core::constants::USE_EMPTY;
 
-    let item_temp = gs.items[item_idx].temp as usize;
-    gs.items[item_idx] = gs.item_templates[item_temp];
-    gs.items[item_idx].carried = cn as u16;
-    gs.items[item_idx].flags |= core::constants::ItemFlags::IF_UPDATE.bits();
-    gs.items[item_idx].temp = 0;
+    let item_temp = items[item_idx].temp as usize;
+    items[item_idx] = item_templates[item_temp];
+    items[item_idx].carried = cn as u16;
+    items[item_idx].flags |= core::constants::ItemFlags::IF_UPDATE.bits();
+    items[item_idx].temp = 0;
 
     item_idx
 }
 
 /// Destroy an item and remove it from character
-fn soul_destroy(gs: &mut GameState, cn: usize, item_idx: usize) {
-    God::take_from_char(gs, item_idx, cn);
-    gs.items[item_idx].used = core::constants::USE_EMPTY;
+///
+/// # Arguments
+///
+/// * `items` - Item table.
+/// * `characters` - Character table.
+fn soul_destroy(
+    items: &mut [core::types::Item],
+    characters: &mut [core::types::Character],
+    cn: usize,
+    item_idx: usize,
+) {
+    God::take_from_char(items, characters, item_idx, cn);
+    items[item_idx].used = core::constants::USE_EMPTY;
 }
 
 /// Transfer soulstone power to equipment
-fn soul_trans_equipment(gs: &mut GameState, cn: usize, soulstone_idx: usize, item_idx: usize) {
-    let mut rank = gs.items[soulstone_idx].data[0];
+///
+/// # Arguments
+///
+/// * `items` - Item table.
+/// * `characters` - Character table.
+fn soul_trans_equipment(
+    items: &mut [core::types::Item],
+    characters: &mut [core::types::Character],
+    cn: usize,
+    soulstone_idx: usize,
+    item_idx: usize,
+) {
+    let mut rank = items[soulstone_idx].data[0];
 
     let is_weapon =
-        { (gs.items[soulstone_idx].flags & core::constants::ItemFlags::IF_WEAPON.bits()) != 0 };
+        { (items[soulstone_idx].flags & core::constants::ItemFlags::IF_WEAPON.bits()) != 0 };
 
     while rank > 0 {
         let stren = helpers::random_mod(rank.saturating_add(1));
@@ -846,7 +977,7 @@ fn soul_trans_equipment(gs: &mut GameState, cn: usize, soulstone_idx: usize, ite
             helpers::random_mod_usize(26)
         };
 
-        let item = &mut gs.items[item_idx];
+        let item = &mut items[item_idx];
 
         match ran {
             0 => {
@@ -978,33 +1109,33 @@ fn soul_trans_equipment(gs: &mut GameState, cn: usize, soulstone_idx: usize, ite
     }
 
     // Finalize the enhancement
-    let soulstone_rank = gs.items[soulstone_idx].data[0];
-    gs.items[item_idx].temp = 0;
-    gs.items[item_idx].flags |= core::constants::ItemFlags::IF_UPDATE.bits()
+    let soulstone_rank = items[soulstone_idx].data[0];
+    items[item_idx].temp = 0;
+    items[item_idx].flags |= core::constants::ItemFlags::IF_UPDATE.bits()
         | core::constants::ItemFlags::IF_IDENTIFIED.bits()
         | core::constants::ItemFlags::IF_NOREPAIR.bits()
         | core::constants::ItemFlags::IF_SOULSTONE.bits();
 
-    gs.items[item_idx].min_rank = std::cmp::max(soulstone_rank as i8, gs.items[item_idx].min_rank);
+    items[item_idx].min_rank = std::cmp::max(soulstone_rank as i8, items[item_idx].min_rank);
 
-    if gs.items[item_idx].max_damage == 0 {
-        gs.items[item_idx].max_damage = 60000;
+    if items[item_idx].max_damage == 0 {
+        items[item_idx].max_damage = 60000;
     }
 
     // Get item name before destruction
-    let item_name = gs.items[item_idx].get_name().to_owned();
+    let item_name = items[item_idx].get_name().to_owned();
 
     // Update description
     let description = format!(
         "A {} enhanced by a rank {} soulstone.",
         item_name, soulstone_rank
     );
-    gs.items[item_idx].description.fill(0);
+    items[item_idx].description.fill(0);
     let bytes = description.as_bytes();
     let len = bytes.len().min(199);
-    gs.items[item_idx].description[..len].copy_from_slice(&bytes[..len]);
+    items[item_idx].description[..len].copy_from_slice(&bytes[..len]);
 
-    soul_destroy(gs, cn, soulstone_idx);
+    soul_destroy(items, characters, cn, soulstone_idx);
 }
 
 #[cfg(test)]

@@ -3,6 +3,9 @@ use crate::game_state::GameState;
 use crate::god::God;
 use crate::helpers::{self};
 use crate::populate::pop_create_char;
+use crate::state::logging::do_character_log;
+use crate::state::stats::do_update_char;
+use crate::state::visibility::do_add_light;
 use crate::{driver, player, populate};
 use core::constants::{CharacterFlags, ItemFlags, NT_HITME, SERVER_MAPX, SERVER_MAPY, USE_EMPTY};
 use core::traits;
@@ -25,7 +28,9 @@ pub fn trap1(gs: &mut GameState, cn: usize, item_idx: usize) {
         if in2 != 0 {
             let (active, data0) = (gs.items[in2].active, gs.items[in2].data[0]);
             if active != 0 || data0 != 0 {
-                gs.do_character_log(
+                do_character_log(
+                    &gs.characters,
+                    &mut gs.outbox,
                     cn,
                     core::types::FontColor::Red,
                     "You stepped on a trap, but nothing happened!",
@@ -40,7 +45,9 @@ pub fn trap1(gs: &mut GameState, cn: usize, item_idx: usize) {
 
     if in_worn != 0 {
         let item_name = gs.items[in_worn as usize].get_name().to_owned();
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Red,
             &format!(
@@ -56,9 +63,11 @@ pub fn trap1(gs: &mut GameState, cn: usize, item_idx: usize) {
 
         gs.items[in_worn as usize].used = USE_EMPTY;
         gs.characters[cn].worn[slot] = 0;
-        gs.do_update_char(cn);
+        do_update_char(&mut gs.characters, cn);
     } else {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Red,
             "You triggered an acid attack, but it hit only your skin.",
@@ -94,7 +103,7 @@ pub fn trap2(gs: &mut GameState, cn: usize, tmp: usize) {
     }
 
     gs.characters[cc].attack_cn = cn as u16;
-    gs.do_update_char(cc);
+    do_update_char(&mut gs.characters, cc);
 }
 
 /// Handles the legacy `start_trap` item-use hook.
@@ -118,7 +127,13 @@ pub fn start_trap(gs: &mut GameState, cn: usize, item_idx: usize) {
         gs.items[item_idx].active = duration;
 
         if light0 != light1 && x > 0 {
-            gs.do_add_light(
+            do_add_light(
+                &mut gs.map,
+                &gs.items,
+                &gs.characters,
+                &gs.globals,
+                &mut gs.see_map,
+                &mut gs.vis,
                 i32::from(x),
                 i32::from(y),
                 i32::from(light1) - i32::from(light0),
@@ -131,12 +146,20 @@ pub fn start_trap(gs: &mut GameState, cn: usize, item_idx: usize) {
     match trap_type {
         0 => {
             log::info!("Character {} stepped on Arrow Trap", cn);
-            gs.do_character_log(cn, core::types::FontColor::Red, "You feel a sudden pain!\n");
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
+                cn,
+                core::types::FontColor::Red,
+                "You feel a sudden pain!\n",
+            );
             gs.do_hurt(0, cn, 250, 0);
         }
         1 => {
             log::info!("Character {} stepped on Attack Trigger Trap", cn);
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Yellow,
                 "You hear a loud croaking noise!",
@@ -157,7 +180,9 @@ pub fn start_trap(gs: &mut GameState, cn: usize, item_idx: usize) {
         3 => trap2(gs, cn, 323),
         4 => trap2(gs, cn, 324),
         _ => {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Yellow,
                 "Phew. Must be your lucky day today.",
@@ -187,7 +212,9 @@ fn step_trap(gs: &mut GameState, cn: usize, item_idx: usize) -> i32 {
     if is_player {
         start_trap(gs, cn, item_idx);
     } else {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Green,
             "You stepped on a trap. Fortunately, nothing happened.",
@@ -201,24 +228,44 @@ fn step_trap(gs: &mut GameState, cn: usize, item_idx: usize) -> i32 {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used by this legacy driver hook.
+/// * `map` - World map tiles.
+/// * `items` - Item table.
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
+/// * `see_map` - Per-character visibility caches.
+/// * `vis` - Global visibility scratch state.
 /// * `_cn` - Character index reserved for this legacy driver hook.
 /// * `item_idx` - Value passed through to the legacy `step_trap_remove` hook.
 ///
 /// # Panics
 ///
 /// * Panics if any legacy id or index parameter used by `step_trap_remove` is outside the corresponding game-state collection.
-fn step_trap_remove(gs: &mut GameState, _cn: usize, item_idx: usize) {
+fn step_trap_remove(
+    map: &mut [core::types::Map],
+    items: &mut [core::types::Item],
+    characters: &[core::types::Character],
+    globals: &core::types::Global,
+    see_map: &mut [core::types::SeeMap],
+    vis: &mut crate::state::visibility::VisScratch,
+    _cn: usize,
+    item_idx: usize,
+) {
     let (active, light0, light1, x, y) = {
-        let item = &gs.items[item_idx];
+        let item = &items[item_idx];
         (item.active, item.light[0], item.light[1], item.x, item.y)
     };
 
     if active != 0 {
-        gs.items[item_idx].active = 0;
+        items[item_idx].active = 0;
 
         if light0 != light1 && x > 0 {
-            gs.do_add_light(
+            do_add_light(
+                map,
+                items,
+                characters,
+                globals,
+                see_map,
+                vis,
                 i32::from(x),
                 i32::from(y),
                 i32::from(light0) - i32::from(light1),
@@ -231,7 +278,9 @@ fn step_trap_remove(gs: &mut GameState, _cn: usize, item_idx: usize) {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used by this legacy driver hook.
+/// * `items` - Item table.
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
 /// * `cn` - Character index executing this legacy driver hook.
 /// * `_item_idx` - Value passed through to the legacy `step_portal1_lab13` hook.
 ///
@@ -242,16 +291,24 @@ fn step_trap_remove(gs: &mut GameState, _cn: usize, item_idx: usize) {
 /// # Panics
 ///
 /// * Panics if any legacy id or index parameter used by `step_portal1_lab13` is outside the corresponding game-state collection.
-fn step_portal1_lab13(gs: &mut GameState, cn: usize, _item_idx: usize) -> i32 {
+fn step_portal1_lab13(
+    items: &mut [core::types::Item],
+    characters: &mut [core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+    _item_idx: usize,
+) -> i32 {
     // Check kindred
-    let kindred = gs.characters[cn].kindred as u32;
+    let kindred = characters[cn].kindred as u32;
     if (kindred & traits::KIN_HARAKIM) == 0
         && (kindred & traits::KIN_TEMPLAR) == 0
         && (kindred & traits::KIN_MERCENARY) == 0
         && (kindred & traits::KIN_SORCERER) == 0
         && (kindred & traits::KIN_WARRIOR) == 0
     {
-        gs.do_character_log(
+        do_character_log(
+            characters,
+            outbox,
             cn,
             core::types::FontColor::Red,
             "This portal opens only for Harakim, Templars, Mercenaries, Warrior and Sorcerers.",
@@ -262,14 +319,14 @@ fn step_portal1_lab13(gs: &mut GameState, cn: usize, _item_idx: usize) -> i32 {
     // Check for items
     let mut has_items = false;
 
-    let citem = gs.characters[cn].citem;
+    let citem = characters[cn].citem;
     if citem != 0 {
         has_items = true;
     }
 
     if !has_items {
         for n in 0..40 {
-            let item_id = gs.characters[cn].item[n];
+            let item_id = characters[cn].item[n];
             if item_id != 0 {
                 has_items = true;
                 break;
@@ -279,7 +336,7 @@ fn step_portal1_lab13(gs: &mut GameState, cn: usize, _item_idx: usize) -> i32 {
 
     if !has_items {
         for n in 0..20 {
-            let worn_id = gs.characters[cn].worn[n];
+            let worn_id = characters[cn].worn[n];
             if worn_id != 0 {
                 has_items = true;
                 break;
@@ -288,7 +345,9 @@ fn step_portal1_lab13(gs: &mut GameState, cn: usize, _item_idx: usize) -> i32 {
     }
 
     if has_items {
-        gs.do_character_log(
+        do_character_log(
+            characters,
+            outbox,
             cn,
             core::types::FontColor::Red,
             "You may not pass unless you leave all your items behind.",
@@ -298,14 +357,14 @@ fn step_portal1_lab13(gs: &mut GameState, cn: usize, _item_idx: usize) -> i32 {
 
     // Remove all spells
     for n in 0..20 {
-        let spell_id = gs.characters[cn].spell[n];
+        let spell_id = characters[cn].spell[n];
         if spell_id != 0 {
-            gs.items[spell_id as usize].used = USE_EMPTY;
-            gs.characters[cn].spell[n] = 0;
+            items[spell_id as usize].used = USE_EMPTY;
+            characters[cn].spell[n] = 0;
         }
     }
 
-    gs.do_update_char(cn);
+    do_update_char(characters, cn);
 
     1
 }
@@ -314,7 +373,10 @@ fn step_portal1_lab13(gs: &mut GameState, cn: usize, _item_idx: usize) -> i32 {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used by this legacy driver hook.
+/// * `map` - World map tiles.
+/// * `items` - Item table.
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
 /// * `cn` - Character index executing this legacy driver hook.
 /// * `_item_idx` - Value passed through to the legacy `step_portal2_lab13` hook.
 ///
@@ -325,8 +387,15 @@ fn step_portal1_lab13(gs: &mut GameState, cn: usize, _item_idx: usize) -> i32 {
 /// # Panics
 ///
 /// * Panics if any legacy id or index parameter used by `step_portal2_lab13` is outside the corresponding game-state collection.
-fn step_portal2_lab13(gs: &mut GameState, cn: usize, _item_idx: usize) -> i32 {
-    let is_player = gs.characters[cn].flags & CharacterFlags::Player.bits() != 0;
+fn step_portal2_lab13(
+    map: &[core::types::Map],
+    items: &mut [core::types::Item],
+    characters: &mut [core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+    _item_idx: usize,
+) -> i32 {
+    let is_player = characters[cn].flags & CharacterFlags::Player.bits() != 0;
     if !is_player {
         return -1;
     }
@@ -336,18 +405,18 @@ fn step_portal2_lab13(gs: &mut GameState, cn: usize, _item_idx: usize) -> i32 {
     for x in 48..=80 {
         for y in 594..=608 {
             let m = x + y * SERVER_MAPX as usize;
-            let co = gs.map[m].ch;
+            let co = map[m].ch;
             if co != 0 && co != cn as u32 {
                 let is_other_player =
-                    gs.characters[co as usize].flags & CharacterFlags::Player.bits() != 0;
+                    characters[co as usize].flags & CharacterFlags::Player.bits() != 0;
                 if is_other_player {
                     flag = 1;
                 }
             }
 
-            let in2 = gs.map[m].it;
+            let in2 = map[m].it;
             if in2 != 0 {
-                let temp = gs.items[in2 as usize].temp;
+                let temp = items[in2 as usize].temp;
                 if temp == 664 || temp == 170 {
                     flag = 2;
                     break;
@@ -371,18 +440,18 @@ fn step_portal2_lab13(gs: &mut GameState, cn: usize, _item_idx: usize) -> i32 {
         for x in 38..=48 {
             for y in 593..=602 {
                 let m = x + y * SERVER_MAPX as usize;
-                let co = gs.map[m].ch;
+                let co = map[m].ch;
                 if co != 0 && co != cn as u32 {
                     let is_other_player =
-                        gs.characters[co as usize].flags & CharacterFlags::Player.bits() != 0;
+                        characters[co as usize].flags & CharacterFlags::Player.bits() != 0;
                     if is_other_player {
                         flag = 1;
                     }
                 }
 
-                let in2 = gs.map[m].it;
+                let in2 = map[m].it;
                 if in2 != 0 {
-                    let temp = gs.items[in2 as usize].temp;
+                    let temp = items[in2 as usize].temp;
                     if temp == 664 || temp == 170 {
                         flag = 2;
                         break;
@@ -400,7 +469,9 @@ fn step_portal2_lab13(gs: &mut GameState, cn: usize, _item_idx: usize) -> i32 {
     }
 
     if flag == 2 {
-        gs.do_character_log(
+        do_character_log(
+            characters,
+            outbox,
             cn,
             core::types::FontColor::Red,
             "The Final Test is waiting for a certain item to expire, please try again later.",
@@ -409,7 +480,9 @@ fn step_portal2_lab13(gs: &mut GameState, cn: usize, _item_idx: usize) -> i32 {
     }
 
     if flag == 1 {
-        gs.do_character_log(
+        do_character_log(
+            characters,
+            outbox,
             cn,
             core::types::FontColor::Red,
             "You may not pass while another player is inside.",
@@ -422,13 +495,13 @@ fn step_portal2_lab13(gs: &mut GameState, cn: usize, _item_idx: usize) -> i32 {
     for n in 0..core::constants::MAXCHARS {
         let (used, flags, temp, a_hp, hp5, a_mana, mana5) = {
             (
-                gs.characters[n].used,
-                gs.characters[n].flags,
-                gs.characters[n].temp,
-                gs.characters[n].a_hp,
-                gs.characters[n].hp[5],
-                gs.characters[n].a_mana,
-                gs.characters[n].mana[5],
+                characters[n].used,
+                characters[n].flags,
+                characters[n].temp,
+                characters[n].a_hp,
+                characters[n].hp[5],
+                characters[n].a_mana,
+                characters[n].mana[5],
             )
         };
 
@@ -445,7 +518,9 @@ fn step_portal2_lab13(gs: &mut GameState, cn: usize, _item_idx: usize) -> i32 {
     }
 
     if flag == 0 {
-        gs.do_character_log(
+        do_character_log(
+            characters,
+            outbox,
             cn,
             core::types::FontColor::Red,
             "The Gatekeeper is currently busy. Please try again in a few minutes.",
@@ -454,9 +529,11 @@ fn step_portal2_lab13(gs: &mut GameState, cn: usize, _item_idx: usize) -> i32 {
     }
 
     // Check if doors are closed (item 15220)
-    let door_data = gs.items[15220].data[1];
+    let door_data = items[15220].data[1];
     if door_data == 0 {
-        gs.do_character_log(
+        do_character_log(
+            characters,
+            outbox,
             cn,
             core::types::FontColor::Red,
             "The doors aren't closed again yet. Please try again in a few minutes.",
@@ -466,34 +543,34 @@ fn step_portal2_lab13(gs: &mut GameState, cn: usize, _item_idx: usize) -> i32 {
 
     // Remove all spells
     for n in 0..20 {
-        let spell_id = gs.characters[cn].spell[n];
+        let spell_id = characters[cn].spell[n];
         if spell_id != 0 {
-            gs.items[spell_id as usize].used = USE_EMPTY;
-            gs.characters[cn].spell[n] = 0;
+            items[spell_id as usize].used = USE_EMPTY;
+            characters[cn].spell[n] = 0;
         }
     }
 
     // Remove items with temp 664
     for n in 0..40 {
-        let item_id = gs.characters[cn].item[n];
+        let item_id = characters[cn].item[n];
         if item_id != 0 {
-            let temp = gs.items[item_id as usize].temp;
+            let temp = items[item_id as usize].temp;
             if temp == 664 {
-                gs.characters[cn].item[n] = 0;
-                gs.items[item_id as usize].used = USE_EMPTY;
+                characters[cn].item[n] = 0;
+                items[item_id as usize].used = USE_EMPTY;
             }
         }
     }
 
-    let citem = gs.characters[cn].citem;
+    let citem = characters[cn].citem;
     if citem != 0 && (citem & 0x80000000) == 0 {
-        let temp = gs.items[citem as usize].temp;
+        let temp = items[citem as usize].temp;
         if temp == 664 {
-            gs.characters[cn].citem = 0;
-            gs.items[citem as usize].used = USE_EMPTY;
+            characters[cn].citem = 0;
+            items[citem as usize].used = USE_EMPTY;
         }
     }
-    gs.do_update_char(cn);
+    do_update_char(characters, cn);
 
     1
 }
@@ -542,7 +619,9 @@ fn step_portal_arena(gs: &mut GameState, cn: usize, item_idx: usize) -> i32 {
     }
 
     if flag == 1 {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Yellow,
             "A winner! You gain one arena-rank!",
@@ -558,7 +637,9 @@ fn step_portal_arena(gs: &mut GameState, cn: usize, item_idx: usize) -> i32 {
     let nr = gs.characters[cn].data[22] as usize;
     let nr = nr + 364;
     if nr > 381 {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Yellow,
             "Please tell the gods to add more potent monsters to the arena.",
@@ -581,7 +662,9 @@ fn step_portal_arena(gs: &mut GameState, cn: usize, item_idx: usize) -> i32 {
         )
     };
     if frx >= xs && frx <= xe && fry >= ys && fry <= ye {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Yellow,
             "You forfeit this fight.",
@@ -595,7 +678,9 @@ fn step_portal_arena(gs: &mut GameState, cn: usize, item_idx: usize) -> i32 {
             let m = x + y * SERVER_MAPX as usize;
             let occupied = gs.map[m].ch != 0;
             if occupied {
-                gs.do_character_log(
+                do_character_log(
+                    &gs.characters,
+                    &mut gs.outbox,
                     cn,
                     core::types::FontColor::Yellow,
                     "The arena is busy. Please come back later.",
@@ -609,7 +694,9 @@ fn step_portal_arena(gs: &mut GameState, cn: usize, item_idx: usize) -> i32 {
     let co = match populate::pop_create_char(gs, nr, false) {
         Some(co) => co,
         None => {
-            gs.do_character_log(
+            do_character_log(
+                &gs.characters,
+                &mut gs.outbox,
                 cn,
                 core::types::FontColor::Red,
                 "Please tell the gods that the arena isn't working.",
@@ -623,7 +710,9 @@ fn step_portal_arena(gs: &mut GameState, cn: usize, item_idx: usize) -> i32 {
     let drop_y = (data0 as usize) / SERVER_MAPX as usize;
 
     if !God::drop_char_fuzzy(gs, co, drop_x, drop_y) {
-        gs.do_character_log(
+        do_character_log(
+            &gs.characters,
+            &mut gs.outbox,
             cn,
             core::types::FontColor::Red,
             "Please tell the gods that the arena isn't working.",
@@ -634,7 +723,8 @@ fn step_portal_arena(gs: &mut GameState, cn: usize, item_idx: usize) -> i32 {
     gs.characters[co].data[64] = gs.globals.ticker + (core::constants::TICKS * 60 * 5);
 
     // Create arena token
-    if let Some(in2) = God::create_item(gs, 687) {
+    if let Some(in2) = God::create_item(&mut gs.items, &gs.item_templates, &mut gs.characters, 687)
+    {
         God::give_character_item(gs, co, in2);
     }
 
@@ -726,7 +816,7 @@ fn step_teleport(gs: &mut GameState, cn: usize, item_idx: usize) -> i32 {
 
     // Add departure effect
     EffectManager::fx_add_effect(
-        gs,
+        &mut gs.effects,
         6,
         0,
         i32::from(gs.characters[cn].x),
@@ -734,7 +824,15 @@ fn step_teleport(gs: &mut GameState, cn: usize, item_idx: usize) -> i32 {
         0,
     );
 
-    player::map::plr_map_remove(gs, cn);
+    player::map::plr_map_remove(
+        &mut gs.map,
+        &mut gs.items,
+        &mut gs.characters,
+        &gs.globals,
+        &mut gs.see_map,
+        &mut gs.vis,
+        cn,
+    );
 
     // Update character position
     gs.characters[cn].status = 0;
@@ -764,7 +862,7 @@ fn step_teleport(gs: &mut GameState, cn: usize, item_idx: usize) -> i32 {
 
     // Add arrival effect
     EffectManager::fx_add_effect(
-        gs,
+        &mut gs.effects,
         6,
         0,
         i32::from(gs.characters[cn].x),
@@ -779,7 +877,11 @@ fn step_teleport(gs: &mut GameState, cn: usize, item_idx: usize) -> i32 {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used by this legacy driver hook.
+/// * `map` - World map tiles.
+/// * `items` - Item table.
+/// * `item_templates` - Item template table.
+/// * `characters` - Character table.
+/// * `outbox` - Queue for outgoing player chat and sounds.
 /// * `cn` - Character index executing this legacy driver hook.
 /// * `item_idx` - Value passed through to the legacy `step_firefloor` hook.
 ///
@@ -790,29 +892,43 @@ fn step_teleport(gs: &mut GameState, cn: usize, item_idx: usize) -> i32 {
 /// # Panics
 ///
 /// * Panics if any legacy id or index parameter used by `step_firefloor` is outside the corresponding game-state collection.
-fn step_firefloor(gs: &mut GameState, cn: usize, item_idx: usize) -> i32 {
-    gs.do_character_log(cn, core::types::FontColor::Red, "Outch!\n");
+fn step_firefloor(
+    map: &[core::types::Map],
+    items: &mut [core::types::Item],
+    item_templates: &[core::types::Item],
+    characters: &mut [core::types::Character],
+    outbox: &mut crate::outbox::Outbox,
+    cn: usize,
+    item_idx: usize,
+) -> i32 {
+    do_character_log(
+        characters,
+        outbox,
+        cn,
+        core::types::FontColor::Red,
+        "Outch!\n",
+    );
 
-    let in2 = match God::create_item(gs, 1) {
+    let in2 = match God::create_item(items, item_templates, characters, 1) {
         Some(idx) => idx,
         None => return 0,
     };
 
-    gs.items[in2].name[..4].copy_from_slice(b"Fire");
-    gs.items[in2].reference[..4].copy_from_slice(b"fire");
-    gs.items[in2].description[..5].copy_from_slice(b"Fire.");
+    items[in2].name[..4].copy_from_slice(b"Fire");
+    items[in2].reference[..4].copy_from_slice(b"fire");
+    items[in2].description[..5].copy_from_slice(b"Fire.");
     // Permanent-spell drains apply every tick; legacy was -5 HP per 18 TPS tick.
-    gs.items[in2].hp[0] = (-5000 * core::constants::LEGACY_TICKS / core::constants::TICKS) as i16;
-    gs.items[in2].active = 1;
-    gs.items[in2].duration = 1;
-    gs.items[in2].flags = ItemFlags::IF_SPELL.bits() | ItemFlags::IF_PERMSPELL.bits();
+    items[in2].hp[0] = (-5000 * core::constants::LEGACY_TICKS / core::constants::TICKS) as i16;
+    items[in2].active = 1;
+    items[in2].duration = 1;
+    items[in2].flags = ItemFlags::IF_SPELL.bits() | ItemFlags::IF_PERMSPELL.bits();
 
-    let (temp, sprite1) = (gs.items[item_idx].temp, gs.items[item_idx].sprite[1]);
+    let (temp, sprite1) = (items[item_idx].temp, items[item_idx].sprite[1]);
 
-    gs.items[in2].temp = temp;
-    gs.items[in2].sprite[1] = sprite1;
+    items[in2].temp = temp;
+    items[in2].sprite[1] = sprite1;
 
-    driver::add_spell(gs, cn, in2);
+    driver::add_spell(map, items, characters, cn, in2);
 
     0
 }
@@ -821,23 +937,29 @@ fn step_firefloor(gs: &mut GameState, cn: usize, item_idx: usize) -> i32 {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used by this legacy driver hook.
+/// * `items` - Item table.
+/// * `characters` - Character table.
 /// * `cn` - Character index executing this legacy driver hook.
 /// * `item_idx` - Value passed through to the legacy `step_firefloor_remove` hook.
 ///
 /// # Panics
 ///
 /// * Panics if any legacy id or index parameter used by `step_firefloor_remove` is outside the corresponding game-state collection.
-fn step_firefloor_remove(gs: &mut GameState, cn: usize, item_idx: usize) {
-    let temp = gs.items[item_idx].temp;
+fn step_firefloor_remove(
+    items: &mut [core::types::Item],
+    characters: &mut [core::types::Character],
+    cn: usize,
+    item_idx: usize,
+) {
+    let temp = items[item_idx].temp;
 
     for n in 0..20 {
-        let in2 = gs.characters[cn].spell[n];
+        let in2 = characters[cn].spell[n];
         if in2 != 0 {
-            let spell_temp = gs.items[in2 as usize].temp;
+            let spell_temp = items[in2 as usize].temp;
             if spell_temp == temp {
-                gs.items[in2 as usize].used = USE_EMPTY;
-                gs.characters[cn].spell[n] = 0;
+                items[in2 as usize].used = USE_EMPTY;
+                characters[cn].spell[n] = 0;
 
                 return;
             }
@@ -864,12 +986,33 @@ pub fn step_driver(gs: &mut GameState, cn: usize, item_idx: usize) -> i32 {
     let driver = gs.items[item_idx].driver;
 
     match driver {
-        36 => step_portal1_lab13(gs, cn, item_idx),
+        36 => step_portal1_lab13(
+            &mut gs.items,
+            &mut gs.characters,
+            &mut gs.outbox,
+            cn,
+            item_idx,
+        ),
         37 => step_trap(gs, cn, item_idx),
-        38 => step_portal2_lab13(gs, cn, item_idx),
+        38 => step_portal2_lab13(
+            &gs.map,
+            &mut gs.items,
+            &mut gs.characters,
+            &mut gs.outbox,
+            cn,
+            item_idx,
+        ),
         47 => step_portal_arena(gs, cn, item_idx),
         62 => step_teleport(gs, cn, item_idx),
-        69 => step_firefloor(gs, cn, item_idx),
+        69 => step_firefloor(
+            &gs.map,
+            &mut gs.items,
+            &gs.item_templates,
+            &mut gs.characters,
+            &mut gs.outbox,
+            cn,
+            item_idx,
+        ),
         _ => {
             log::error!(
                 "unknown step driver {} for item {} ({})",
@@ -887,28 +1030,42 @@ pub fn step_driver(gs: &mut GameState, cn: usize, item_idx: usize) -> i32 {
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used by this legacy driver hook.
+/// * `map` - World map tiles.
+/// * `items` - Item table.
+/// * `characters` - Character table.
+/// * `globals` - Global server state.
+/// * `see_map` - Per-character visibility caches.
+/// * `vis` - Global visibility scratch state.
 /// * `cn` - Character index executing this legacy driver hook.
 /// * `item_idx` - Value passed through to the legacy `step_driver_remove` hook.
 ///
 /// # Panics
 ///
 /// * Panics if any legacy id or index parameter used by `step_driver_remove` is outside the corresponding game-state collection.
-pub fn step_driver_remove(gs: &mut GameState, cn: usize, item_idx: usize) {
-    let driver = gs.items[item_idx].driver;
+pub fn step_driver_remove(
+    map: &mut [core::types::Map],
+    items: &mut [core::types::Item],
+    characters: &mut [core::types::Character],
+    globals: &core::types::Global,
+    see_map: &mut [core::types::SeeMap],
+    vis: &mut crate::state::visibility::VisScratch,
+    cn: usize,
+    item_idx: usize,
+) {
+    let driver = items[item_idx].driver;
 
     match driver {
         36 => {}
-        37 => step_trap_remove(gs, cn, item_idx),
+        37 => step_trap_remove(map, items, characters, globals, see_map, vis, cn, item_idx),
         38 => {}
         47 => {}
         62 => {}
-        69 => step_firefloor_remove(gs, cn, item_idx),
+        69 => step_firefloor_remove(items, characters, cn, item_idx),
         _ => {
             log::error!(
                 "unknown step driver {} for item {} ({})",
-                gs.items[item_idx].driver,
-                gs.items[item_idx].get_name(),
+                items[item_idx].driver,
+                items[item_idx].get_name(),
                 item_idx
             );
         }
@@ -968,7 +1125,16 @@ mod tests {
             // -5 HP per legacy tick = -2.5 HP per 36 TPS tick.
             assert_eq!(gs.items[spell_idx].hp[0], -2500);
 
-            step_driver_remove(gs, cn, item_idx);
+            step_driver_remove(
+                &mut gs.map,
+                &mut gs.items,
+                &mut gs.characters,
+                &gs.globals,
+                &mut gs.see_map,
+                &mut gs.vis,
+                cn,
+                item_idx,
+            );
 
             assert_eq!(gs.items[spell_idx].used, USE_EMPTY);
             assert!(!gs.characters[cn].spell.iter().any(|spell| *spell != 0));
@@ -991,7 +1157,16 @@ mod tests {
             assert_eq!(gs.items[item_idx].active, 12);
             assert_eq!(gs.map[m].light, 2);
 
-            step_driver_remove(gs, cn, item_idx);
+            step_driver_remove(
+                &mut gs.map,
+                &mut gs.items,
+                &mut gs.characters,
+                &gs.globals,
+                &mut gs.see_map,
+                &mut gs.vis,
+                cn,
+                item_idx,
+            );
 
             assert_eq!(gs.items[item_idx].active, 0);
             assert_eq!(gs.map[m].light, 0);

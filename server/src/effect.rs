@@ -1,3 +1,4 @@
+use crate::state::visibility::reset_go;
 use core::{
     constants::{
         CharacterFlags, DX_RIGHTUP, MAXEFFECT, MF_DEATHTRAP, MF_GFX_CMAGIC, MF_GFX_DEATH,
@@ -24,8 +25,12 @@ impl EffectManager {
 
     /// Port of `can_drop(int m)` from `svr_effect.cpp`
     /// Checks if an item can be dropped at the given map index
-    fn can_drop(gs: &mut GameState, map_index: usize) -> bool {
-        let m = &gs.map[map_index];
+    ///
+    /// # Arguments
+    ///
+    /// * `map` - World map tiles.
+    fn can_drop(map: &[core::types::Map], map_index: usize) -> bool {
+        let m = &map[map_index];
         !(m.ch != 0
             || m.to_ch != 0
             || m.it != 0
@@ -36,8 +41,12 @@ impl EffectManager {
 
     /// Port of `is_beam(int in)` from `svr_effect.cpp`
     /// Checks if an item is an active beam (template 453)
-    fn is_beam(gs: &mut GameState, item_id: usize) -> bool {
-        item_id != 0 && gs.items[item_id].temp == 453 && gs.items[item_id].active != 0
+    ///
+    /// # Arguments
+    ///
+    /// * `items` - Item table.
+    fn is_beam(items: &[core::types::Item], item_id: usize) -> bool {
+        item_id != 0 && items[item_id].temp == 453 && items[item_id].active != 0
     }
 
     /// Port of `effect_tick(void)` from `svr_effect.cpp`
@@ -63,18 +72,18 @@ impl EffectManager {
             }
 
             match effect_type {
-                1 => Self::handle_effect_type_1(gs, n),
-                2 => Self::handle_effect_type_2(gs, n),
+                1 => Self::handle_effect_type_1(&mut gs.map, &mut gs.effects, n),
+                2 => Self::handle_effect_type_2(&mut gs.map, &gs.items, &mut gs.effects, n),
                 3 => Self::handle_effect_type_3(gs, n),
                 4 => Self::handle_effect_type_4(gs, n),
-                5 => Self::handle_effect_type_5(gs, n),
-                6 => Self::handle_effect_type_6(gs, n),
-                7 => Self::handle_effect_type_7(gs, n),
+                5 => Self::handle_effect_type_5(&mut gs.map, &mut gs.effects, n),
+                6 => Self::handle_effect_type_6(&mut gs.map, &mut gs.effects, n),
+                7 => Self::handle_effect_type_7(&mut gs.map, &mut gs.effects, n),
                 8 => Self::handle_effect_type_8(gs, n),
                 9 => Self::handle_effect_type_9(gs, n),
                 10 => Self::handle_effect_type_10(gs, n),
-                11 => Self::handle_effect_type_11(gs, n),
-                12 => Self::handle_effect_type_12(gs, n),
+                11 => Self::handle_effect_type_11(&mut gs.characters, &mut gs.effects, n),
+                12 => Self::handle_effect_type_12(&mut gs.map, &mut gs.effects, n),
                 _ => {}
             }
         }
@@ -87,16 +96,25 @@ impl EffectManager {
     ///
     /// Internal helper invoked by `effect_tick` when processing effects of
     /// type 1. Decrements duration and clears map injury flags when expired.
-    fn handle_effect_type_1(gs: &mut GameState, n: usize) {
-        gs.effects[n].duration -= 1;
+    ///
+    /// # Arguments
+    ///
+    /// * `map` - World map tiles.
+    /// * `effects` - Effect table.
+    fn handle_effect_type_1(
+        map: &mut [core::types::Map],
+        effects: &mut [core::types::Effect],
+        n: usize,
+    ) {
+        effects[n].duration -= 1;
 
-        if gs.effects[n].duration == 0 {
-            gs.effects[n].used = USE_EMPTY;
+        if effects[n].duration == 0 {
+            effects[n].used = USE_EMPTY;
 
-            let map_index = gs.effects[n].data[0] as usize
-                + gs.effects[n].data[1] as usize * SERVER_MAPX as usize;
+            let map_index =
+                effects[n].data[0] as usize + effects[n].data[1] as usize * SERVER_MAPX as usize;
 
-            gs.map[map_index].flags &= !(MF_GFX_INJURED | MF_GFX_INJURED1 | MF_GFX_INJURED2);
+            map[map_index].flags &= !(MF_GFX_INJURED | MF_GFX_INJURED1 | MF_GFX_INJURED2);
         }
     }
 
@@ -106,19 +124,30 @@ impl EffectManager {
     /// Internal helper for timed respawn effects. When the timer reaches
     /// zero, it attempts to reserve the map tile and transitions the effect
     /// to type 8 (respawn mist) if successful.
-    fn handle_effect_type_2(gs: &mut GameState, n: usize) {
-        if gs.effects[n].duration > 0 {
-            gs.effects[n].duration -= 1;
+    ///
+    /// # Arguments
+    ///
+    /// * `map` - World map tiles.
+    /// * `items` - Item table.
+    /// * `effects` - Effect table.
+    fn handle_effect_type_2(
+        map: &mut [core::types::Map],
+        items: &[core::types::Item],
+        effects: &mut [core::types::Effect],
+        n: usize,
+    ) {
+        if effects[n].duration > 0 {
+            effects[n].duration -= 1;
         }
-        let duration = gs.effects[n].duration;
+        let duration = effects[n].duration;
         let map_index =
-            gs.effects[n].data[0] as usize + gs.effects[n].data[1] as usize * SERVER_MAPX as usize;
+            effects[n].data[0] as usize + effects[n].data[1] as usize * SERVER_MAPX as usize;
 
         if duration == 0 {
             // Check if target position is clear
-            if player::commands::plr_check_target(gs, map_index) {
-                gs.map[map_index].flags |= u64::from(MF_MOVEBLOCK);
-                gs.effects[n].effect_type = 8;
+            if player::commands::plr_check_target(map, items, map_index) {
+                map[map_index].flags |= u64::from(MF_MOVEBLOCK);
+                effects[n].effect_type = 8;
             }
         }
     }
@@ -167,16 +196,24 @@ impl EffectManager {
         co: usize,
         killer: i32,
     ) {
-        player::map::plr_map_remove(gs, co);
+        player::map::plr_map_remove(
+            &mut gs.map,
+            &mut gs.items,
+            &mut gs.characters,
+            &gs.globals,
+            &mut gs.see_map,
+            &mut gs.vis,
+            co,
+        );
 
-        let m = Self::find_drop_position(gs, map_index);
+        let m = Self::find_drop_position(&gs.map, map_index);
 
         if m == 0 {
             let temp = gs.characters[co].temp as usize;
 
             log::info!("Character {} could not drop grave", co);
 
-            God::destroy_items(gs, co);
+            God::destroy_items(&mut gs.items, &mut gs.characters, co);
 
             gs.characters[co].used = USE_EMPTY;
 
@@ -185,7 +222,7 @@ impl EffectManager {
                 let tx = i32::from(gs.character_templates[temp].x);
                 let ty = i32::from(gs.character_templates[temp].y);
                 Self::fx_add_effect(
-                    gs,
+                    &mut gs.effects,
                     2,
                     (TICKS as u32 * 60 * 5 + helpers::random_mod(TICKS as u32 * 60 * 10)) as i32,
                     tx,
@@ -194,7 +231,16 @@ impl EffectManager {
                 );
             }
         } else {
-            Self::handle_grave_creation(gs, m, co, killer);
+            Self::handle_grave_creation(
+                &mut gs.map,
+                &mut gs.items,
+                &mut gs.characters,
+                &gs.character_templates,
+                &mut gs.effects,
+                m,
+                co,
+                killer,
+            );
         }
     }
 
@@ -217,16 +263,35 @@ impl EffectManager {
             gs.map[map_index].flags &= !MF_GFX_TOMB;
             gs.map[map_index].flags &= !u64::from(MF_MOVEBLOCK);
 
-            let in_id = God::create_item(gs, 170);
+            let in_id =
+                God::create_item(&mut gs.items, &gs.item_templates, &mut gs.characters, 170);
             if let Some(in_id) = in_id {
                 gs.items[in_id].data[0] = co as u32;
-                Self::finalize_tombstone_item(gs, in_id, co, killer, drop_x, drop_y);
+                Self::finalize_tombstone_item(
+                    &mut gs.map,
+                    &mut gs.items,
+                    &mut gs.characters,
+                    &gs.globals,
+                    &mut gs.see_map,
+                    &mut gs.vis,
+                    in_id,
+                    co,
+                    killer,
+                    drop_x,
+                    drop_y,
+                );
             } else {
                 log::warn!(
                     "handle_effect_type_4: item table full, could not create tombstone for corpse {}; destroying items instead",
                     co
                 );
-                Self::finalize_corpse_without_grave(gs, co);
+                Self::finalize_corpse_without_grave(
+                    &mut gs.items,
+                    &mut gs.characters,
+                    &gs.character_templates,
+                    &mut gs.effects,
+                    co,
+                );
             }
         } else {
             gs.map[map_index].flags &= !MF_GFX_TOMB;
@@ -238,27 +303,37 @@ impl EffectManager {
     ///
     /// # Arguments
     ///
-    /// * `gs` - Active game state used by this function.
+    /// * `map` - World map tiles.
+    /// * `items` - Item table.
+    /// * `characters` - Character table.
+    /// * `globals` - Global server state.
+    /// * `see_map` - Per-character visibility caches.
+    /// * `vis` - Global visibility scratch state.
     /// * `in_id` - Newly created tombstone item id.
     /// * `co` - Corpse character id.
     /// * `killer` - Killer character id, or `0` if unknown.
     /// * `drop_x` - Map x coordinate to drop the tombstone at.
     /// * `drop_y` - Map y coordinate to drop the tombstone at.
     fn finalize_tombstone_item(
-        gs: &mut GameState,
+        map: &mut [core::types::Map],
+        items: &mut [core::types::Item],
+        characters: &mut [core::types::Character],
+        globals: &core::types::Global,
+        see_map: &mut [core::types::SeeMap],
+        vis: &mut crate::state::visibility::VisScratch,
         in_id: usize,
         co: usize,
         killer: usize,
         drop_x: usize,
         drop_y: usize,
     ) {
-        let char_data99 = gs.characters[co].data[99];
+        let char_data99 = characters[co].data[99];
         if char_data99 != 0 {
-            gs.items[in_id].max_age[0] *= 4;
+            items[in_id].max_age[0] *= 4;
         }
 
         let description_string = {
-            let day_suffix = match gs.globals.mdday {
+            let day_suffix = match globals.mdday {
                 1 => "st",
                 2 => "nd",
                 3 => "rd",
@@ -266,16 +341,16 @@ impl EffectManager {
             };
 
             let killer_name = if killer != 0 {
-                c_string_to_str(&gs.characters[killer].reference).to_owned()
+                c_string_to_str(&characters[killer].reference).to_owned()
             } else {
                 "unknown causes".to_owned()
             };
 
-            let character_name = c_string_to_str(&gs.characters[co].reference).to_owned();
+            let character_name = c_string_to_str(&characters[co].reference).to_owned();
 
             format!(
                 "Here rests {}, killed by {} on the {}{} day of the Year {}.",
-                character_name, killer_name, gs.globals.mdday, day_suffix, gs.globals.mdyear
+                character_name, killer_name, globals.mdday, day_suffix, globals.mdyear
             )
         };
 
@@ -283,14 +358,16 @@ impl EffectManager {
         let bytes_to_copy = description_string.len().min(199);
         desc_bytes[..bytes_to_copy]
             .copy_from_slice(&description_string.as_bytes()[..bytes_to_copy]);
-        gs.items[in_id].description = desc_bytes;
+        items[in_id].description = desc_bytes;
 
-        God::drop_item(gs, in_id, drop_x, drop_y);
+        God::drop_item(
+            map, items, characters, globals, see_map, vis, in_id, drop_x, drop_y,
+        );
 
-        let item_x = gs.items[in_id].x;
-        let item_y = gs.items[in_id].y;
-        gs.characters[co].x = item_x as i16;
-        gs.characters[co].y = item_y as i16;
+        let item_x = items[in_id].x;
+        let item_y = items[in_id].y;
+        characters[co].x = item_x as i16;
+        characters[co].y = item_y as i16;
 
         log::info!("Grave done for character {}", co);
     }
@@ -300,19 +377,28 @@ impl EffectManager {
     ///
     /// Updates evil-magic graphic flags and expires the effect after the
     /// configured duration.
-    fn handle_effect_type_5(gs: &mut GameState, n: usize) {
-        gs.effects[n].duration += 1;
+    ///
+    /// # Arguments
+    ///
+    /// * `map` - World map tiles.
+    /// * `effects` - Effect table.
+    fn handle_effect_type_5(
+        map: &mut [core::types::Map],
+        effects: &mut [core::types::Effect],
+        n: usize,
+    ) {
+        effects[n].duration += 1;
 
         let map_index =
-            gs.effects[n].data[0] as usize + gs.effects[n].data[1] as usize * SERVER_MAPX as usize;
+            effects[n].data[0] as usize + effects[n].data[1] as usize * SERVER_MAPX as usize;
 
-        if gs.effects[n].duration == Self::EFFECT_MAGIC_DURATION {
-            gs.effects[n].used = USE_EMPTY;
-            gs.map[map_index].flags &= !MF_GFX_EMAGIC;
+        if effects[n].duration == Self::EFFECT_MAGIC_DURATION {
+            effects[n].used = USE_EMPTY;
+            map[map_index].flags &= !MF_GFX_EMAGIC;
         } else {
-            let duration = gs.effects[n].duration;
-            gs.map[map_index].flags &= !MF_GFX_EMAGIC;
-            gs.map[map_index].flags |= u64::from(duration / 2) << 45;
+            let duration = effects[n].duration;
+            map[map_index].flags &= !MF_GFX_EMAGIC;
+            map[map_index].flags |= u64::from(duration / 2) << 45;
         }
     }
 
@@ -321,19 +407,28 @@ impl EffectManager {
     ///
     /// Updates good-magic graphic flags and expires the effect after the
     /// configured duration.
-    fn handle_effect_type_6(gs: &mut GameState, n: usize) {
-        gs.effects[n].duration += 1;
+    ///
+    /// # Arguments
+    ///
+    /// * `map` - World map tiles.
+    /// * `effects` - Effect table.
+    fn handle_effect_type_6(
+        map: &mut [core::types::Map],
+        effects: &mut [core::types::Effect],
+        n: usize,
+    ) {
+        effects[n].duration += 1;
 
         let map_index =
-            gs.effects[n].data[0] as usize + gs.effects[n].data[1] as usize * SERVER_MAPX as usize;
+            effects[n].data[0] as usize + effects[n].data[1] as usize * SERVER_MAPX as usize;
 
-        if gs.effects[n].duration == Self::EFFECT_MAGIC_DURATION {
-            gs.effects[n].used = USE_EMPTY;
-            gs.map[map_index].flags &= !MF_GFX_GMAGIC;
+        if effects[n].duration == Self::EFFECT_MAGIC_DURATION {
+            effects[n].used = USE_EMPTY;
+            map[map_index].flags &= !MF_GFX_GMAGIC;
         } else {
-            let duration = gs.effects[n].duration;
-            gs.map[map_index].flags &= !MF_GFX_GMAGIC;
-            gs.map[map_index].flags |= u64::from(duration / 2) << 48;
+            let duration = effects[n].duration;
+            map[map_index].flags &= !MF_GFX_GMAGIC;
+            map[map_index].flags |= u64::from(duration / 2) << 48;
         }
     }
 
@@ -342,19 +437,28 @@ impl EffectManager {
     ///
     /// Updates caster-magic graphic flags and expires the effect after the
     /// configured duration.
-    fn handle_effect_type_7(gs: &mut GameState, n: usize) {
-        gs.effects[n].duration += 1;
+    ///
+    /// # Arguments
+    ///
+    /// * `map` - World map tiles.
+    /// * `effects` - Effect table.
+    fn handle_effect_type_7(
+        map: &mut [core::types::Map],
+        effects: &mut [core::types::Effect],
+        n: usize,
+    ) {
+        effects[n].duration += 1;
 
         let map_index =
-            gs.effects[n].data[0] as usize + gs.effects[n].data[1] as usize * SERVER_MAPX as usize;
+            effects[n].data[0] as usize + effects[n].data[1] as usize * SERVER_MAPX as usize;
 
-        if gs.effects[n].duration == Self::EFFECT_MAGIC_DURATION {
-            gs.effects[n].used = USE_EMPTY;
-            gs.map[map_index].flags &= !MF_GFX_CMAGIC;
+        if effects[n].duration == Self::EFFECT_MAGIC_DURATION {
+            effects[n].used = USE_EMPTY;
+            map[map_index].flags &= !MF_GFX_CMAGIC;
         } else {
-            let duration = gs.effects[n].duration;
-            gs.map[map_index].flags &= !MF_GFX_CMAGIC;
-            gs.map[map_index].flags |= u64::from(duration / 2) << 51;
+            let duration = effects[n].duration;
+            map[map_index].flags &= !MF_GFX_CMAGIC;
+            map[map_index].flags |= u64::from(duration / 2) << 51;
         }
     }
 
@@ -446,7 +550,7 @@ impl EffectManager {
                 if let Some(cn) = populate::pop_create_char(gs, spawn_template as usize, false) {
                     God::drop_char(gs, cn, x as usize, y as usize);
                     gs.characters[cn].dir = DX_RIGHTUP;
-                    player::commands::plr_reset_status(gs, cn);
+                    player::commands::plr_reset_status(&mut gs.characters, cn);
                 } else {
                     log::warn!(
                         "handle_effect_type_9: failed to spawn monster (template {}) at ({},{})",
@@ -493,7 +597,7 @@ impl EffectManager {
             }
 
             // Check if object isn't allowed to respawn (supporting beams for mine)
-            if Self::check_surrounding_beams(gs, map_index) {
+            if Self::check_surrounding_beams(&gs.map, &gs.items, map_index) {
                 gs.effects[n].data[3] = retry_count + 1;
                 gs.effects[n].duration = (TICKS * 60 * 15) as u32;
                 return;
@@ -502,10 +606,25 @@ impl EffectManager {
             let in2 = gs.map[map_index].it;
             gs.map[map_index].it = 0;
 
-            let in_id = God::create_item(gs, item_template);
+            let in_id = God::create_item(
+                &mut gs.items,
+                &gs.item_templates,
+                &mut gs.characters,
+                item_template,
+            );
 
             if let Some(in_id) = in_id {
-                let drop_success = God::drop_item(gs, in_id, drop_x, drop_y);
+                let drop_success = God::drop_item(
+                    &mut gs.map,
+                    &mut gs.items,
+                    &gs.characters,
+                    &gs.globals,
+                    &mut gs.see_map,
+                    &mut gs.vis,
+                    in_id,
+                    drop_x,
+                    drop_y,
+                );
 
                 if !drop_success {
                     gs.effects[n].data[3] = retry_count + 1;
@@ -517,7 +636,13 @@ impl EffectManager {
                     if in2 != 0 {
                         gs.items[in2 as usize].used = USE_EMPTY;
                     }
-                    gs.reset_go(drop_x as i32, drop_y as i32);
+                    reset_go(
+                        &gs.map,
+                        &mut gs.see_map,
+                        &mut gs.vis,
+                        drop_x as i32,
+                        drop_y as i32,
+                    );
                 }
             } else {
                 log::warn!(
@@ -539,15 +664,24 @@ impl EffectManager {
     ///
     /// Clears queued-spell flags on the target character when the effect
     /// duration elapses.
-    fn handle_effect_type_11(gs: &mut GameState, n: usize) {
-        gs.effects[n].duration -= 1;
+    ///
+    /// # Arguments
+    ///
+    /// * `characters` - Character table.
+    /// * `effects` - Effect table.
+    fn handle_effect_type_11(
+        characters: &mut [core::types::Character],
+        effects: &mut [core::types::Effect],
+        n: usize,
+    ) {
+        effects[n].duration -= 1;
 
-        if gs.effects[n].duration < 1 {
-            gs.effects[n].used = USE_EMPTY;
+        if effects[n].duration < 1 {
+            effects[n].used = USE_EMPTY;
 
-            let co = gs.effects[n].data[0] as usize;
-            let mask = !gs.effects[n].data[1];
-            gs.characters[co].data[96] &= mask as i32;
+            let co = effects[n].data[0] as usize;
+            let mask = !effects[n].data[1];
+            characters[co].data[96] &= mask as i32;
         }
     }
 
@@ -556,19 +690,28 @@ impl EffectManager {
     ///
     /// Similar to type 3 but used for alternative death-mist sequences; it
     /// increments the animation and clears map flags on completion.
-    fn handle_effect_type_12(gs: &mut GameState, n: usize) {
-        gs.effects[n].duration += 1;
+    ///
+    /// # Arguments
+    ///
+    /// * `map` - World map tiles.
+    /// * `effects` - Effect table.
+    fn handle_effect_type_12(
+        map: &mut [core::types::Map],
+        effects: &mut [core::types::Effect],
+        n: usize,
+    ) {
+        effects[n].duration += 1;
 
         let map_index =
-            gs.effects[n].data[0] as usize + gs.effects[n].data[1] as usize * SERVER_MAPX as usize;
+            effects[n].data[0] as usize + effects[n].data[1] as usize * SERVER_MAPX as usize;
 
-        if gs.effects[n].duration == Self::EFFECT_DEATH_MIST_DURATION {
-            gs.effects[n].used = USE_EMPTY;
-            gs.map[map_index].flags &= !MF_GFX_DEATH;
+        if effects[n].duration == Self::EFFECT_DEATH_MIST_DURATION {
+            effects[n].used = USE_EMPTY;
+            map[map_index].flags &= !MF_GFX_DEATH;
         } else {
-            let duration = gs.effects[n].duration;
-            gs.map[map_index].flags &= !MF_GFX_DEATH;
-            gs.map[map_index].flags |= u64::from(duration / 2) << 40;
+            let duration = effects[n].duration;
+            map[map_index].flags &= !MF_GFX_DEATH;
+            map[map_index].flags |= u64::from(duration / 2) << 40;
         }
     }
 
@@ -576,7 +719,7 @@ impl EffectManager {
     ///
     /// # Arguments
     ///
-    /// * `gs` - Active game state used by this function.
+    /// * `effects` - Effect table.
     /// * `effect_type` - Value passed to `fx_add_effect`.
     /// * `duration` - Value passed to `fx_add_effect`.
     /// * `d1` - Value passed to `fx_add_effect`.
@@ -587,14 +730,13 @@ impl EffectManager {
     ///
     /// * `Some` value when `fx_add_effect` produces one, otherwise `None`.
     pub fn fx_add_effect(
-        gs: &mut GameState,
+        effects: &mut [core::types::Effect],
         effect_type: i32,
         duration: i32,
         d1: i32,
         d2: i32,
         d3: i32,
     ) -> Option<usize> {
-        let effects = &mut gs.effects;
         for (i, effect) in effects[1..MAXEFFECT].iter_mut().enumerate() {
             if effect.used == USE_EMPTY {
                 effect.used = USE_ACTIVE;
@@ -619,7 +761,11 @@ impl EffectManager {
     ///
     /// Scans a set of offsets around `base_map_index` returning the first
     /// index where `can_drop` returns true. Returns `0` when none found.
-    fn find_drop_position(gs: &mut GameState, base_map_index: usize) -> usize {
+    ///
+    /// # Arguments
+    ///
+    /// * `map` - World map tiles.
+    fn find_drop_position(map: &[core::types::Map], base_map_index: usize) -> usize {
         let offsets = [
             0,
             1,
@@ -650,7 +796,7 @@ impl EffectManager {
 
         for offset in offsets.iter() {
             let m = (base_map_index as i32 + offset) as usize;
-            if Self::can_drop(gs, m) {
+            if Self::can_drop(map, m) {
                 return m;
             }
         }
@@ -663,8 +809,25 @@ impl EffectManager {
     /// If the character has items or gold the tile is reserved and an effect
     /// is added to create a tombstone. Otherwise items are destroyed and the
     /// character slot may be freed or scheduled for respawn.
-    fn handle_grave_creation(gs: &mut GameState, map_index: usize, co: usize, killer_cn: i32) {
-        let ch = gs.characters[co];
+    ///
+    /// # Arguments
+    ///
+    /// * `map` - World map tiles.
+    /// * `items` - Item table.
+    /// * `characters` - Character table.
+    /// * `character_templates` - Character template table.
+    /// * `effects` - Effect table.
+    fn handle_grave_creation(
+        map: &mut [core::types::Map],
+        items: &mut [core::types::Item],
+        characters: &mut [core::types::Character],
+        character_templates: &[core::types::Character],
+        effects: &mut [core::types::Effect],
+        map_index: usize,
+        co: usize,
+        killer_cn: i32,
+    ) {
+        let ch = characters[co];
         let mut has_items = false;
 
         for z in 0..40 {
@@ -691,7 +854,7 @@ impl EffectManager {
 
         if has_items || has_gold {
             let fn_idx = Self::fx_add_effect(
-                gs,
+                effects,
                 4,
                 0,
                 (map_index % SERVER_MAPX as usize) as i32,
@@ -702,17 +865,29 @@ impl EffectManager {
             if let Some(fn_idx) = fn_idx {
                 // Only block the tile once the tombstone effect that will
                 // eventually clear it has actually been scheduled.
-                gs.map[map_index].flags |= u64::from(MF_MOVEBLOCK);
-                gs.effects[fn_idx].data[3] = killer_cn as u32;
+                map[map_index].flags |= u64::from(MF_MOVEBLOCK);
+                effects[fn_idx].data[3] = killer_cn as u32;
             } else {
                 log::warn!(
                     "handle_grave_creation: effect table full, could not schedule tombstone for corpse {}; destroying items instead",
                     co
                 );
-                Self::finalize_corpse_without_grave(gs, co);
+                Self::finalize_corpse_without_grave(
+                    items,
+                    characters,
+                    character_templates,
+                    effects,
+                    co,
+                );
             }
         } else {
-            Self::finalize_corpse_without_grave(gs, co);
+            Self::finalize_corpse_without_grave(
+                items,
+                characters,
+                character_templates,
+                effects,
+                co,
+            );
         }
     }
 
@@ -723,25 +898,34 @@ impl EffectManager {
     ///
     /// # Arguments
     ///
-    /// * `gs` - Active game state used by this function.
+    /// * `items` - Item table.
+    /// * `characters` - Character table.
+    /// * `character_templates` - Character template table.
+    /// * `effects` - Effect table.
     /// * `co` - Corpse character id.
-    fn finalize_corpse_without_grave(gs: &mut GameState, co: usize) {
-        let temp = gs.characters[co].temp as usize;
+    fn finalize_corpse_without_grave(
+        items: &mut [core::types::Item],
+        characters: &mut [core::types::Character],
+        character_templates: &[core::types::Character],
+        effects: &mut [core::types::Effect],
+        co: usize,
+    ) {
+        let temp = characters[co].temp as usize;
 
-        God::destroy_items(gs, co);
+        God::destroy_items(items, characters, co);
 
-        gs.characters[co].used = USE_EMPTY;
+        characters[co].used = USE_EMPTY;
 
-        let co_flags = gs.characters[co].flags;
-        let co_name = gs.characters[co].get_name().to_owned();
+        let co_flags = characters[co].flags;
+        let co_name = characters[co].get_name().to_owned();
 
         if temp != 0 && (co_flags & CharacterFlags::Respawn.bits()) != 0 {
-            let tx = i32::from(gs.character_templates[temp].x);
-            let ty = i32::from(gs.character_templates[temp].y);
+            let tx = i32::from(character_templates[temp].x);
+            let ty = i32::from(character_templates[temp].y);
 
             if temp == 189 || temp == 561 {
                 Self::fx_add_effect(
-                    gs,
+                    effects,
                     2,
                     (TICKS as u32 * 60 * 20 + helpers::random_mod(TICKS as u32 * 60 * 5)) as i32,
                     tx,
@@ -750,7 +934,7 @@ impl EffectManager {
                 );
             } else {
                 Self::fx_add_effect(
-                    gs,
+                    effects,
                     2,
                     (TICKS as u32 * 60 * 4 + helpers::random_mod(TICKS as u32 * 60)) as i32,
                     tx,
@@ -769,7 +953,16 @@ impl EffectManager {
     ///
     /// Returns `true` if any nearby tile contains an active beam item (used
     /// to prevent object respawn in beam-protected areas).
-    fn check_surrounding_beams(gs: &mut GameState, map_index: usize) -> bool {
+    ///
+    /// # Arguments
+    ///
+    /// * `map` - World map tiles.
+    /// * `items` - Item table.
+    fn check_surrounding_beams(
+        map: &[core::types::Map],
+        items: &[core::types::Item],
+        map_index: usize,
+    ) -> bool {
         let offsets = [
             0,
             -1,
@@ -798,12 +991,12 @@ impl EffectManager {
             2 - 2 * SERVER_MAPX,
         ];
 
-        let map_len = gs.map.len();
+        let map_len = map.len();
         for offset in offsets.iter() {
             let m = (map_index as i32 + offset) as usize;
             if m < map_len {
-                let it = gs.map[m].it;
-                if Self::is_beam(gs, it as usize) {
+                let it = map[m].it;
+                if Self::is_beam(items, it as usize) {
                     return true;
                 }
             }
@@ -824,8 +1017,9 @@ mod tests {
             let x = 10;
             let y = 10;
             let map_index = x + y * SERVER_MAPX as usize;
-            let effect_id = EffectManager::fx_add_effect(gs, 3, 0, x as i32, y as i32, 0)
-                .expect("death mist effect slot");
+            let effect_id =
+                EffectManager::fx_add_effect(&mut gs.effects, 3, 0, x as i32, y as i32, 0)
+                    .expect("death mist effect slot");
 
             gs.effects[effect_id].duration = EffectManager::EFFECT_DEATH_MIST_MIDPOINT - 1;
             EffectManager::handle_effect_type_3(gs, effect_id);
@@ -861,8 +1055,9 @@ mod tests {
             gs.characters[co].gold = 100;
             gs.map[map_index].ch = co as u32;
 
-            let effect_id = EffectManager::fx_add_effect(gs, 3, 0, x as i32, y as i32, co as i32)
-                .expect("death mist effect slot");
+            let effect_id =
+                EffectManager::fx_add_effect(&mut gs.effects, 3, 0, x as i32, y as i32, co as i32)
+                    .expect("death mist effect slot");
             gs.effects[effect_id].duration = EffectManager::EFFECT_DEATH_MIST_MIDPOINT - 1;
 
             EffectManager::handle_effect_type_3(gs, effect_id);
@@ -892,7 +1087,16 @@ mod tests {
                 effect.used = USE_ACTIVE;
             }
 
-            EffectManager::handle_grave_creation(gs, map_index, co, 0);
+            EffectManager::handle_grave_creation(
+                &mut gs.map,
+                &mut gs.items,
+                &mut gs.characters,
+                &gs.character_templates,
+                &mut gs.effects,
+                map_index,
+                co,
+                0,
+            );
 
             assert_eq!(gs.map[map_index].flags & u64::from(MF_MOVEBLOCK), 0);
             assert_eq!(gs.characters[co].used, USE_EMPTY);
@@ -917,7 +1121,7 @@ mod tests {
                 item.used = USE_ACTIVE;
             }
 
-            let effect_id = EffectManager::fx_add_effect(gs, 4, 0, x, y, co as i32)
+            let effect_id = EffectManager::fx_add_effect(&mut gs.effects, 4, 0, x, y, co as i32)
                 .expect("tombstone effect slot");
             gs.effects[effect_id].duration = EffectManager::EFFECT_TOMBSTONE_DURATION - 1;
 
@@ -942,8 +1146,9 @@ mod tests {
                 character.used = USE_ACTIVE;
             }
 
-            let effect_id = EffectManager::fx_add_effect(gs, 8, 0, 10, 10, template_idx as i32)
-                .expect("respawn mist effect slot");
+            let effect_id =
+                EffectManager::fx_add_effect(&mut gs.effects, 8, 0, 10, 10, template_idx as i32)
+                    .expect("respawn mist effect slot");
             gs.effects[effect_id].data[3] = EffectManager::MAX_RESPAWN_RETRIES;
             gs.effects[effect_id].duration = EffectManager::EFFECT_DEATH_MIST_MIDPOINT - 1;
 
@@ -959,7 +1164,7 @@ mod tests {
     #[test]
     fn respawn_object_gives_up_after_max_retries() {
         with_test_gs(|gs| {
-            let effect_id = EffectManager::fx_add_effect(gs, 10, 0, 10, 10, 999)
+            let effect_id = EffectManager::fx_add_effect(&mut gs.effects, 10, 0, 10, 10, 999)
                 .expect("respawn object effect slot");
             gs.effects[effect_id].data[3] = EffectManager::MAX_RESPAWN_RETRIES;
             gs.effects[effect_id].duration = 0;
@@ -976,12 +1181,13 @@ mod tests {
     #[test]
     fn fx_add_effect_clears_stale_data_from_recycled_slot() {
         with_test_gs(|gs| {
-            let effect_id = EffectManager::fx_add_effect(gs, 3, 0, 1, 2, 3).expect("effect slot");
+            let effect_id =
+                EffectManager::fx_add_effect(&mut gs.effects, 3, 0, 1, 2, 3).expect("effect slot");
             gs.effects[effect_id].data[3] = 4000;
             gs.effects[effect_id].used = USE_EMPTY;
 
-            let reused =
-                EffectManager::fx_add_effect(gs, 10, 100, 10, 10, 332).expect("effect slot");
+            let reused = EffectManager::fx_add_effect(&mut gs.effects, 10, 100, 10, 10, 332)
+                .expect("effect slot");
 
             assert_eq!(reused, effect_id);
             assert_eq!(gs.effects[reused].data, [10, 10, 332, 0, 0, 0, 0, 0, 0, 0]);

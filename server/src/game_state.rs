@@ -124,19 +124,8 @@ pub struct GameState {
     pub item_tick_expire_budget: i32,
 
     // -- Visibility state (formerly State) --
-    /// Scratch visibility buffer (underscore prefix preserved from original).
-    pub _visi: [i8; core::constants::VISI_BUFFER_LEN],
-    /// Whether `_visi`/`ox`/`oy` hold a reusable global see/go map; cleared
-    /// by per-character lookups to keep the legacy invalidation.
-    pub vis_is_global: bool,
-    /// Cache miss counter for visibility lookups.
-    pub see_miss: u64,
-    /// Cache hit counter for visibility lookups.
-    pub see_hit: u64,
-    /// Current visibility origin X.
-    pub ox: i32,
-    /// Current visibility origin Y.
-    pub oy: i32,
+    /// Global see/go scratch buffer, its origin, and visibility cache counters.
+    pub vis: crate::state::visibility::VisScratch,
     /// Number of pentagram items needed for a quest completion.
     pub penta_needed: usize,
 
@@ -231,12 +220,7 @@ impl GameState {
             item_tick_expire_counter: 0,
             item_tick_expire_budget: 0,
             // Visibility state
-            _visi: [0; core::constants::VISI_BUFFER_LEN],
-            vis_is_global: true,
-            see_miss: 0,
-            see_hit: 0,
-            ox: 0,
-            oy: 0,
+            vis: crate::state::visibility::VisScratch::default(),
             penta_needed: 5,
             talent_primary_hit_counts: vec![0; core::constants::MAXCHARS],
             talent_runtime: vec![TalentRuntimeBonuses::default(); core::constants::MAXCHARS],
@@ -258,16 +242,6 @@ impl GameState {
             pending_shutdown: None,
             tick_valkey_client: None,
         }
-    }
-
-    /// Removes expired Element Switching state entries.
-    ///
-    /// # Arguments
-    ///
-    /// * `current_tick` - Current server tick used as the expiry threshold.
-    pub(crate) fn tick_element_switch_states(&mut self, current_tick: i32) {
-        self.element_switch_states
-            .retain(|_, state| state.expires_at_tick > current_tick);
     }
 
     /// Initialize a new `GameState` by loading all data from Valkey.
@@ -299,8 +273,8 @@ impl GameState {
         let mut con = valkey::connect()?;
         let mut data = store::load_all(&mut con)?;
 
-        self.migrate_legacy_timer_data_once(&mut con, &mut data)?;
-        self.migrate_completion_scratch_once(&mut con, &mut data)?;
+        migrate_legacy_timer_data_once(&mut con, &mut data)?;
+        migrate_completion_scratch_once(&mut con, &mut data)?;
         Self::migrate_quest_progress_scratch_once(
             &mut con,
             &mut data,
@@ -327,7 +301,7 @@ impl GameState {
         self.bad_names = data.bad_names;
         self.bad_words = data.bad_words;
 
-        self.mark_talent_characters_for_stat_recompute();
+        mark_talent_characters_for_stat_recompute(&mut self.characters);
 
         log::info!(
             "Globals data: dirty={}, character_cnt={}, ticker={}, fullmoon={}, newmoon={}, unique={}, cap={}",
@@ -338,97 +312,6 @@ impl GameState {
             self.globals.newmoon,
             self.globals.unique,
             self.globals.cap
-        );
-
-        Ok(())
-    }
-
-    /// Performs a one-time migration that rescales persisted legacy spell/item
-    /// countdown timers from 18 TPS units to current TPS units.
-    ///
-    /// # Arguments
-    ///
-    /// * `con` - Open Valkey connection used to read/write migration marker.
-    /// * `data` - Loaded snapshot data that may need timer normalization.
-    ///
-    /// # Returns
-    ///
-    /// * `Ok(())` if migration is complete or already applied.
-    /// * `Err(String)` if marker read/write fails.
-    fn migrate_legacy_timer_data_once(
-        &self,
-        con: &mut redis::Connection,
-        data: &mut store::GameData,
-    ) -> Result<(), String> {
-        let already_migrated: bool = con
-            .exists(Self::TIMER_MIGRATION_KEY)
-            .map_err(|e| format!("Valkey EXISTS {}: {e}", Self::TIMER_MIGRATION_KEY))?;
-
-        if already_migrated {
-            return Ok(());
-        }
-
-        // TODO: We will eventually want to take this migration out once we are updating the templates
-        let runtime_count = Self::normalize_legacy_runtime_item_timers(&mut data.items);
-        let template_count = Self::normalize_legacy_spell_template_timers(&mut data.item_templates);
-
-        con.set::<_, _, ()>(Self::TIMER_MIGRATION_KEY, 1)
-            .map_err(|e| format!("Valkey SET {}: {e}", Self::TIMER_MIGRATION_KEY))?;
-
-        log::info!(
-            "Applied timer migration v1: normalized {} runtime items and {} item templates",
-            runtime_count,
-            template_count
-        );
-
-        Ok(())
-    }
-
-    /// Performs a one-time migration that zeroes `Character::future3[0]` and
-    /// `future3[1]`, the two slots newly repurposed for Journal completion
-    /// tracking (pentagram solve count / quest completion bitset).
-    ///
-    /// `future3` was undocumented legacy expansion space in the original C
-    /// server and was never guaranteed to contain zeroed bytes for
-    /// already-persisted characters, so existing saves can carry meaningless
-    /// leftover values in these slots. This migration clears them exactly
-    /// once so completion tracking starts from a known-good baseline.
-    ///
-    /// # Arguments
-    ///
-    /// * `con` - Open Valkey connection used to read/write migration marker.
-    /// * `data` - Loaded snapshot data that may need scratch-slot clearing.
-    ///
-    /// # Returns
-    ///
-    /// * `Ok(())` if migration is complete or already applied.
-    /// * `Err(String)` if marker read/write fails.
-    fn migrate_completion_scratch_once(
-        &self,
-        con: &mut redis::Connection,
-        data: &mut store::GameData,
-    ) -> Result<(), String> {
-        let already_migrated: bool =
-            con.exists(Self::COMPLETION_SCRATCH_MIGRATION_KEY)
-                .map_err(|e| {
-                    format!(
-                        "Valkey EXISTS {}: {e}",
-                        Self::COMPLETION_SCRATCH_MIGRATION_KEY
-                    )
-                })?;
-
-        if already_migrated {
-            return Ok(());
-        }
-
-        let changed = Self::clear_completion_scratch_slots(&mut data.characters);
-
-        con.set::<_, _, ()>(Self::COMPLETION_SCRATCH_MIGRATION_KEY, 1)
-            .map_err(|e| format!("Valkey SET {}: {e}", Self::COMPLETION_SCRATCH_MIGRATION_KEY))?;
-
-        log::info!(
-            "Applied completion-scratch migration v1: cleared future3[0..2] on {} characters",
-            changed
         );
 
         Ok(())
@@ -599,56 +482,6 @@ impl GameState {
         changed
     }
 
-    /// Mark loaded characters with learned talents for one stat recompute.
-    ///
-    /// Talent effects are derived from the persisted talent bitset. Setting the
-    /// update flag after loading ensures a clean server restart recalculates
-    /// those bonuses from current base stats even if the saved total fields are
-    /// stale. This intentionally does not set `SaveMe`; the recompute itself
-    /// will decide whether normal runtime state needs persistence later.
-    fn mark_talent_characters_for_stat_recompute(&mut self) {
-        for character in &mut self.characters {
-            if character.used == USE_EMPTY {
-                continue;
-            }
-            if total_points_spent(&character.future1) > 0 {
-                character.flags |= CharacterFlags::Update.bits();
-            }
-        }
-    }
-
-    /// Save mutable runtime game data to Valkey.
-    ///
-    /// Bad names, bad words, and MOTD are externally-managed content and are
-    /// intentionally excluded from runtime saves.  Use `world-snapshot import`
-    /// to update them.
-    ///
-    /// # Returns
-    ///
-    /// * `Ok(())` on success.
-    /// * `Err(String)` if the Valkey connection or save fails.
-    pub fn save(&mut self) -> Result<(), String> {
-        self.save_to_valkey()
-    }
-
-    /// Save all mutable runtime game data to Valkey.
-    ///
-    /// # Returns
-    ///
-    /// * `Ok(())` on success.
-    /// * `Err(String)` if the Valkey connection or save fails.
-    fn save_to_valkey(&self) -> Result<(), String> {
-        let mut con = valkey::connect()?;
-        store::save_runtime_data(
-            &mut con,
-            &self.map,
-            &self.items,
-            &self.characters,
-            &self.effects,
-            &self.globals,
-        )
-    }
-
     /// Mirror an online character's selection metadata into its API-side record.
     ///
     /// The character-selection screen renders class, sex, portrait sprite, and
@@ -776,13 +609,204 @@ impl GameState {
     /// and saving all data to Valkey.
     pub fn shutdown(&mut self) {
         self.globals.set_dirty(false);
-        if let Err(e) = self.save() {
+        if let Err(e) = save(
+            &self.map,
+            &self.items,
+            &self.characters,
+            &self.effects,
+            &self.globals,
+        ) {
             log::error!("Failed to save game state during shutdown: {}", e);
         } else {
             self.saved_cleanly = true;
             log::info!("GameState saved cleanly in shutdown()");
         }
     }
+}
+/// Removes expired Element Switching state entries.
+///
+/// # Arguments
+///
+/// * `element_switch_states` - Per-character element switch state.
+/// * `current_tick` - Current server tick used as the expiry threshold.
+pub(crate) fn tick_element_switch_states(
+    element_switch_states: &mut std::collections::HashMap<
+        usize,
+        crate::game_state::ElementSwitchState,
+    >,
+    current_tick: i32,
+) {
+    element_switch_states.retain(|_, state| state.expires_at_tick > current_tick);
+}
+
+/// Performs a one-time migration that rescales persisted legacy spell/item
+/// countdown timers from 18 TPS units to current TPS units.
+///
+/// # Arguments
+///
+/// * `con` - Open Valkey connection used to read/write migration marker.
+/// * `data` - Loaded snapshot data that may need timer normalization.
+///
+/// # Returns
+///
+/// * `Ok(())` if migration is complete or already applied.
+/// * `Err(String)` if marker read/write fails.
+fn migrate_legacy_timer_data_once(
+    con: &mut redis::Connection,
+    data: &mut store::GameData,
+) -> Result<(), String> {
+    let already_migrated: bool = con
+        .exists(GameState::TIMER_MIGRATION_KEY)
+        .map_err(|e| format!("Valkey EXISTS {}: {e}", GameState::TIMER_MIGRATION_KEY))?;
+
+    if already_migrated {
+        return Ok(());
+    }
+
+    // TODO: We will eventually want to take this migration out once we are updating the templates
+    let runtime_count = GameState::normalize_legacy_runtime_item_timers(&mut data.items);
+    let template_count =
+        GameState::normalize_legacy_spell_template_timers(&mut data.item_templates);
+
+    con.set::<_, _, ()>(GameState::TIMER_MIGRATION_KEY, 1)
+        .map_err(|e| format!("Valkey SET {}: {e}", GameState::TIMER_MIGRATION_KEY))?;
+
+    log::info!(
+        "Applied timer migration v1: normalized {} runtime items and {} item templates",
+        runtime_count,
+        template_count
+    );
+
+    Ok(())
+}
+
+/// Performs a one-time migration that zeroes `Character::future3[0]` and
+/// `future3[1]`, the two slots newly repurposed for Journal completion
+/// tracking (pentagram solve count / quest completion bitset).
+///
+/// `future3` was undocumented legacy expansion space in the original C
+/// server and was never guaranteed to contain zeroed bytes for
+/// already-persisted characters, so existing saves can carry meaningless
+/// leftover values in these slots. This migration clears them exactly
+/// once so completion tracking starts from a known-good baseline.
+///
+/// # Arguments
+///
+/// * `con` - Open Valkey connection used to read/write migration marker.
+/// * `data` - Loaded snapshot data that may need scratch-slot clearing.
+///
+/// # Returns
+///
+/// * `Ok(())` if migration is complete or already applied.
+/// * `Err(String)` if marker read/write fails.
+fn migrate_completion_scratch_once(
+    con: &mut redis::Connection,
+    data: &mut store::GameData,
+) -> Result<(), String> {
+    let already_migrated: bool = con
+        .exists(GameState::COMPLETION_SCRATCH_MIGRATION_KEY)
+        .map_err(|e| {
+            format!(
+                "Valkey EXISTS {}: {e}",
+                GameState::COMPLETION_SCRATCH_MIGRATION_KEY
+            )
+        })?;
+
+    if already_migrated {
+        return Ok(());
+    }
+
+    let changed = GameState::clear_completion_scratch_slots(&mut data.characters);
+
+    con.set::<_, _, ()>(GameState::COMPLETION_SCRATCH_MIGRATION_KEY, 1)
+        .map_err(|e| {
+            format!(
+                "Valkey SET {}: {e}",
+                GameState::COMPLETION_SCRATCH_MIGRATION_KEY
+            )
+        })?;
+
+    log::info!(
+        "Applied completion-scratch migration v1: cleared future3[0..2] on {} characters",
+        changed
+    );
+
+    Ok(())
+}
+
+/// Mark loaded characters with learned talents for one stat recompute.
+///
+/// Talent effects are derived from the persisted talent bitset. Setting the
+/// update flag after loading ensures a clean server restart recalculates
+/// those bonuses from current base stats even if the saved total fields are
+/// stale. This intentionally does not set `SaveMe`; the recompute itself
+/// will decide whether normal runtime state needs persistence later.
+///
+/// # Arguments
+///
+/// * `characters` - Character table.
+fn mark_talent_characters_for_stat_recompute(characters: &mut [core::types::Character]) {
+    for character in characters.iter_mut() {
+        if character.used == USE_EMPTY {
+            continue;
+        }
+        if total_points_spent(&character.future1) > 0 {
+            character.flags |= CharacterFlags::Update.bits();
+        }
+    }
+}
+
+/// Save mutable runtime game data to Valkey.
+///
+/// Bad names, bad words, and MOTD are externally-managed content and are
+/// intentionally excluded from runtime saves.  Use `world-snapshot import`
+/// to update them.
+///
+/// # Arguments
+///
+/// * `map` - World map tiles.
+/// * `items` - Item table.
+/// * `characters` - Character table.
+/// * `effects` - Effect table.
+/// * `globals` - Global server state.
+///
+/// # Returns
+///
+/// * `Ok(())` on success.
+/// * `Err(String)` if the Valkey connection or save fails.
+pub fn save(
+    map: &[core::types::Map],
+    items: &[core::types::Item],
+    characters: &[core::types::Character],
+    effects: &[core::types::Effect],
+    globals: &core::types::Global,
+) -> Result<(), String> {
+    save_to_valkey(map, items, characters, effects, globals)
+}
+
+/// Save all mutable runtime game data to Valkey.
+///
+/// # Arguments
+///
+/// * `map` - World map tiles.
+/// * `items` - Item table.
+/// * `characters` - Character table.
+/// * `effects` - Effect table.
+/// * `globals` - Global server state.
+///
+/// # Returns
+///
+/// * `Ok(())` on success.
+/// * `Err(String)` if the Valkey connection or save fails.
+fn save_to_valkey(
+    map: &[core::types::Map],
+    items: &[core::types::Item],
+    characters: &[core::types::Character],
+    effects: &[core::types::Effect],
+    globals: &core::types::Global,
+) -> Result<(), String> {
+    let mut con = valkey::connect()?;
+    store::save_runtime_data(&mut con, map, items, characters, effects, globals)
 }
 
 impl Drop for GameState {
@@ -798,7 +822,13 @@ impl Drop for GameState {
         }
 
         self.globals.set_dirty(false);
-        if let Err(e) = self.save() {
+        if let Err(e) = save(
+            &self.map,
+            &self.items,
+            &self.characters,
+            &self.effects,
+            &self.globals,
+        ) {
             log::error!("Failed to save game state on drop: {}", e);
         } else {
             self.saved_cleanly = true;
