@@ -543,7 +543,7 @@ pub(crate) mod tests {
     #[test]
     fn seed_world_only_stores_template_stack_limits() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/world_seed.wsnap");
-        let seed = server::keydb::snapshot::WorldSnapshot::from_file(&path).unwrap();
+        let seed = server::valkey::snapshot::WorldSnapshot::from_file(&path).unwrap();
         for (i, item) in seed.items.iter().enumerate() {
             assert!(
                 item.future == [0; 3] && item.future3 == [0; 9],
