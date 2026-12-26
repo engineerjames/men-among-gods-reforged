@@ -15,8 +15,11 @@ use crate::font_cache;
 use crate::ui::RenderContext;
 use crate::ui::widget::{Bounds, UiEvent};
 
-/// Bitmap font index used for all MOTD text.
+/// Bitmap font index used for the panel title (matches the login form).
 const FONT: usize = 1;
+
+/// Bitmap font used for MOTD body text; white so markup colours render exactly.
+const TEXT_FONT: usize = font_cache::BITMAP_FONT_WHITE;
 
 /// Horizontal gap between the anchor (login form) and the panel, and between
 /// the panel and the screen edge.
@@ -507,9 +510,17 @@ impl MotdPanel {
             };
             for run in &row.runs {
                 let style = font_cache::TextStyle::tinted(run.color);
-                font_cache::draw_text(ctx.canvas, ctx.gfx, FONT, &run.text, x, y, style)?;
+                font_cache::draw_text(ctx.canvas, ctx.gfx, TEXT_FONT, &run.text, x, y, style)?;
                 if run.bold {
-                    font_cache::draw_text(ctx.canvas, ctx.gfx, FONT, &run.text, x + 1, y, style)?;
+                    font_cache::draw_text(
+                        ctx.canvas,
+                        ctx.gfx,
+                        TEXT_FONT,
+                        &run.text,
+                        x + 1,
+                        y,
+                        style,
+                    )?;
                 }
                 x += run.text.chars().count() as i32 * advance;
             }

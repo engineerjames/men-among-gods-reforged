@@ -449,6 +449,20 @@ mod tests {
     }
 
     #[test]
+    fn color_after_closed_bold_on_bullet_line() {
+        let lines = parse("- **Change 1**: {cyan}text{/}");
+        assert_eq!(lines[0].kind, MotdLineKind::Bullet);
+        assert_eq!(
+            lines[0].spans,
+            vec![
+                span("Change 1", true, None),
+                span(": ", false, None),
+                span("text", false, parse_color("cyan")),
+            ]
+        );
+    }
+
+    #[test]
     fn styles_reset_at_end_of_line() {
         let lines = parse("{red}**open\nnext");
         assert_eq!(lines[1].spans, vec![span("next", false, None)]);

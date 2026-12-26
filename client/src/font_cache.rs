@@ -33,6 +33,12 @@ pub const BITMAP_FONT_FIRST_SPRITE_ID: usize = 700;
 /// Number of bitmap font sprite sheets (fonts 0–3 maps to sprites 700–703).
 pub const BITMAP_FONT_COUNT: usize = 4;
 
+/// Pseudo font index for a white copy of the bitmap font.
+///
+/// The four sprite sheets are pre-coloured, so tinting them multiplies into
+/// muddy colours; tint this font instead when the exact colour matters.
+pub const BITMAP_FONT_WHITE: usize = BITMAP_FONT_COUNT;
+
 /// Width in pixels of each glyph cell in the font sprite sheet.
 pub const BITMAP_GLYPH_W: u32 = 6;
 
@@ -285,14 +291,12 @@ fn draw_text_impl(
     tint: Option<sdl2::pixels::Color>,
     alpha: Option<u8>,
 ) -> Result<(), String> {
-    let sprite_id = BITMAP_FONT_FIRST_SPRITE_ID + (font % BITMAP_FONT_COUNT);
-
     if let Some(color) = tint {
-        let texture = gfx_cache.get_texture(sprite_id);
+        let texture = font_texture(gfx_cache, font);
         texture.set_color_mod(color.r, color.g, color.b);
     }
     if let Some(a) = alpha {
-        let texture = gfx_cache.get_texture(sprite_id);
+        let texture = font_texture(gfx_cache, font);
         texture.set_alpha_mod(a);
     }
 
@@ -306,7 +310,7 @@ fn draw_text_impl(
         }
 
         // Re-fetch each iteration to avoid holding a reference across the `copy` call.
-        let texture = gfx_cache.get_texture(sprite_id);
+        let texture = font_texture(gfx_cache, font);
         let src = sdl2::rect::Rect::new(
             glyph * BITMAP_GLYPH_W as i32,
             BITMAP_GLYPH_Y_OFFSET,
@@ -323,11 +327,11 @@ fn draw_text_impl(
     }
 
     if tint.is_some() {
-        let texture = gfx_cache.get_texture(sprite_id);
+        let texture = font_texture(gfx_cache, font);
         texture.set_color_mod(255, 255, 255);
     }
     if alpha.is_some() {
-        let texture = gfx_cache.get_texture(sprite_id);
+        let texture = font_texture(gfx_cache, font);
         texture.set_alpha_mod(255);
     }
 
@@ -336,6 +340,27 @@ fn draw_text_impl(
     }
 
     Ok(())
+}
+
+/// Returns the sprite-sheet texture backing a bitmap font index.
+///
+/// # Arguments
+///
+/// * `gfx_cache` - Graphics cache holding font textures.
+/// * `font` - Bitmap font index (0–3, or [`BITMAP_FONT_WHITE`]).
+///
+/// # Returns
+///
+/// * The font texture; [`BITMAP_FONT_WHITE`] maps to a greyscale copy of font 1.
+fn font_texture<'a, 'tc>(
+    gfx_cache: &'a mut crate::gfx_cache::GraphicsCache<'tc>,
+    font: usize,
+) -> &'a mut Texture<'tc> {
+    if font == BITMAP_FONT_WHITE {
+        gfx_cache.get_white_texture(BITMAP_FONT_FIRST_SPRITE_ID + 1)
+    } else {
+        gfx_cache.get_texture(BITMAP_FONT_FIRST_SPRITE_ID + (font % BITMAP_FONT_COUNT))
+    }
 }
 
 /// Returns the pixel width of the given text string when rendered with the bitmap font.
