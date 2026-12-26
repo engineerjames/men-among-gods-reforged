@@ -8,6 +8,7 @@ use mag_core::traits::{Class, Sex};
 use reqwest::StatusCode;
 
 use crate::cert_trust;
+use crate::server_status::ServerLiveStatus;
 
 pub use mag_core::types::api::CharacterSummary;
 use mag_core::types::api::{
@@ -37,19 +38,30 @@ pub fn is_unauthorized(error: &str) -> bool {
 /// Checks whether the game server behind `base_url` is live.
 ///
 /// Uses the public `/world/time` endpoint, which answers `503` once the game
-/// server stops refreshing its short-TTL live-status snapshot. Any transport
-/// error or non-success status is treated as down.
+/// server stops refreshing its short-TTL live-status snapshot. A TLS failure
+/// caused by a changed certificate fingerprint is reported separately so the
+/// UI can offer to trust the new certificate; any other transport error or
+/// non-success status is treated as down.
 ///
 /// # Arguments
 /// * `base_url` - API base URL.
 ///
 /// # Returns
-/// * `true` if the API reports the game server as live.
-pub fn server_is_live(base_url: &str) -> bool {
+/// * The game server's [`ServerLiveStatus`].
+pub fn check_server_status(base_url: &str) -> ServerLiveStatus {
     let url = format!("{}/world/time", base_url.trim_end_matches('/'));
-    cert_trust::build_reqwest_client_with_timeout(Duration::from_secs(5))
-        .and_then(|client| client.get(&url).send().map_err(|e| e.to_string()))
-        .is_ok_and(|resp| resp.status().is_success())
+    let client = match cert_trust::build_reqwest_client_with_timeout(Duration::from_secs(5)) {
+        Ok(client) => client,
+        Err(_) => return ServerLiveStatus::Down,
+    };
+    match client.get(&url).send() {
+        Ok(resp) if resp.status().is_success() => ServerLiveStatus::Live,
+        Ok(_) => ServerLiveStatus::Down,
+        Err(_) => match cert_trust::take_last_fingerprint_mismatch() {
+            Some(mismatch) => ServerLiveStatus::CertMismatch(mismatch),
+            None => ServerLiveStatus::Down,
+        },
+    }
 }
 
 /// Hashes a password into Argon2 PHC format using a deterministic salt.

@@ -12,7 +12,7 @@
 - API (`:5554`) stores account/character metadata in Valkey via keys like `account:*`, `character:*`.
 - Server (`:5555`) loads gameplay state into memory from Valkey. A background saver thread writes data back on a rotating ~12 minute schedule for crash resilience.
 - Integration bridge is login tickets: API writes one-time `game_login_ticket:{ticket}` keys; server consumes them atomically (`server/src/valkey/connection.rs`).
-- Game server liveness: the server publishes `game:live:status` with a 60s TTL; the API's public `/world/*` routes (e.g. `GET /world/time`) return `503 server_offline` when it has expired. The client uses this for the pre-game server status (`account_api::server_is_live`).
+- Game server liveness: the server publishes `game:live:status` with a 60s TTL; the API's public `/world/*` routes (e.g. `GET /world/time`) return `503 server_offline` when it has expired. The client uses this for the pre-game server status (`account_api::check_server_status`).
 - Character ownership/management is enforced in API routes; game world state persistence is via `server/src/valkey/store.rs`.
 
 ## Required runtime assumptions
