@@ -700,7 +700,7 @@ pub fn skill_contagion(gs: &mut GameState, cn: usize) {
 }
 
 /// Active melee skill: a sweeping flurry of strikes that hits every adjacent
-/// hostile target for 6x the standard Surround Hit damage, scaled by the
+/// hostile target for 4.5x the standard Surround Hit damage, scaled by the
 /// Blade Dance skill (see [`weapon_skill_scale_pct`]). Costs endurance and
 /// goes on a short cooldown afterwards.
 ///
@@ -712,11 +712,11 @@ pub fn skill_blade_dance(gs: &mut GameState, cn: usize) {
     if skill_on_cooldown(gs, cn, SK_BLADE_DANCE as u16) {
         return;
     }
-    if gs.characters[cn].a_end < 100 * 1000 {
+    if gs.characters[cn].a_end < 50 * 1000 {
         gs.do_character_log(cn, FontColor::Red, "You're too exhausted!\n");
         return;
     }
-    gs.characters[cn].a_end -= 100 * 1000;
+    gs.characters[cn].a_end -= 50 * 1000;
 
     let weapon = i32::from(gs.characters[cn].weapon).max(1);
     let caster_x = i32::from(gs.characters[cn].x);
@@ -734,9 +734,8 @@ pub fn skill_blade_dance(gs: &mut GameState, cn: usize) {
             continue;
         }
         let base_dam = weapon + helpers::random_mod_i32(weapon.max(1));
-        // Mirror Surround Hit's reduction (3/4 of base) then 6x it for Blade
-        // Dance, scaled by skill.
-        let sdam = (base_dam - base_dam / 4) * 6 * scale_pct / 100;
+        // Apply the 4.5x multiplier before rounding to whole damage points.
+        let sdam = (i64::from(base_dam - base_dam / 4) * 9 * i64::from(scale_pct) / 200) as i32;
         gs.remember_pvp(cn, co);
         let applied = gs.do_hurt(cn, co, sdam, 0);
         if applied > 0 {
@@ -1231,11 +1230,11 @@ mod tests {
         with_test_gs(|gs| {
             let (cn, _nr) = add_test_player(gs);
             gs.item_templates[1].used = USE_ACTIVE;
-            gs.characters[cn].a_end = 99_999;
+            gs.characters[cn].a_end = 49_999;
 
             skill_blade_dance(gs, cn);
 
-            assert_eq!(gs.characters[cn].a_end, 99_999);
+            assert_eq!(gs.characters[cn].a_end, 49_999);
             assert!(active_spell_item(gs, cn, SK_BLADE_DANCE).is_none());
         });
     }
@@ -1245,15 +1244,32 @@ mod tests {
         with_test_gs(|gs| {
             let (cn, _nr) = add_test_player(gs);
             gs.item_templates[1].used = USE_ACTIVE;
-            gs.characters[cn].a_end = 250_000;
+            gs.characters[cn].a_end = 50_000;
 
             skill_blade_dance(gs, cn);
-            assert_eq!(gs.characters[cn].a_end, 150_000);
+            assert_eq!(gs.characters[cn].a_end, 0);
             let cooldown = active_spell_item(gs, cn, SK_BLADE_DANCE).expect("cooldown added");
             assert_eq!(gs.items[cooldown].active, (TICKS * 30) as u32);
 
+            gs.characters[cn].a_end = 50_000;
             skill_blade_dance(gs, cn);
-            assert_eq!(gs.characters[cn].a_end, 150_000);
+            assert_eq!(gs.characters[cn].a_end, 50_000);
+        });
+    }
+
+    #[test]
+    fn blade_dance_active_damage_uses_reduced_multiplier() {
+        with_test_gs(|gs| {
+            let (cn, co) = caster_and_target(gs);
+            gs.characters[cn].a_end = 50_000;
+            gs.characters[cn].weapon = 1;
+            gs.characters[cn].skill[SK_BLADE_DANCE][5] = 300;
+            gs.characters[co].a_hp = 100_000;
+
+            skill_blade_dance(gs, cn);
+
+            // Base damage is 1, skill scaling is 150%, and melee mitigation is 1/4.
+            assert_eq!(gs.characters[co].a_hp, 100_000 - 6 * 250);
         });
     }
 }

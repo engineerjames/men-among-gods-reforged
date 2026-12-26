@@ -47,7 +47,7 @@ pub const SK_DELIVER_DEATH: usize = 39;
 pub const SK_DISARM: usize = 40;
 /// Contagion: upgraded Curse with longer duration and a DoT that spreads on the target's death.
 pub const SK_CONTAGION: usize = 41;
-/// Blade Dance: (has active component too) passive amplifier that multiplies Surround Hit secondary damage by 6x.
+/// Blade Dance: active melee sweep and passive 3x Surround Hit secondary damage.
 pub const SK_BLADE_DANCE: usize = 42;
 
 // ---- Templar talent-granted skills (reserved slots 43..=48) ----
@@ -695,7 +695,7 @@ pub static SKILLTAB: [SkillTab; MAX_SKILLS] = [
         42,
         SkillCategory::General,
         "Blade Dance",
-        "Passive: Surround Hit secondary strikes deal 6x damage.",
+        "Active: Sweep nearby enemies (Cost: 50 Endurance). Passive: Surround Hit secondary strikes deal 3x damage.",
         0,
         3,
         4,
