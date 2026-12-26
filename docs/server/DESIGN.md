@@ -367,7 +367,7 @@ file backend has been removed.
 | `game:global` | bincode `Global` | 1 |
 | `game:badnames` | bincode `Vec<String>` | 1 |
 | `game:badwords` | bincode `Vec<String>` | 1 |
-| `game:motd` | UTF-8 string | 1 |
+| `game:motd` | UTF-8 MOTD markup (`core::motd`) shown on the client title screen via `GET /world/motd`; set with `set-motd` / `PUT /admin/text/motd`. Not read by the game server. | 0–1 |
 | `game:meta:version` | integer | 1 |
 | `game:live:status` | bincode `LiveStatus` (who list + in-game time; republished every 360 ticks, TTL 60s) | 0–1 |
 | `game:map:patch_queue` | bincode `MapPatch` list (RPUSH) | dynamic |

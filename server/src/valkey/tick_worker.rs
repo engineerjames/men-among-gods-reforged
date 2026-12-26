@@ -35,8 +35,6 @@ pub struct LoginResolution {
     /// API character id recorded as owner of `character.server_id`, when the
     /// slot is linked and the reverse link exists (`None` for legacy records).
     pub slot_owner: Option<u64>,
-    /// Latest MOTD when available; `None` means the cached server value should be used.
-    pub motd: Option<String>,
 }
 
 /// Reason a login resolution failed in the worker.
@@ -805,19 +803,10 @@ fn resolve_login(request: &LoginRequest) -> Result<LoginResolution, LoginFailure
         }
     }
 
-    let motd = match connection::load_message_of_the_day() {
-        Ok(value) => Some(value),
-        Err(error) => {
-            log::warn!("Valkey MOTD read failed during login resolution: {error}");
-            None
-        }
-    };
-
     Ok(LoginResolution {
         ticket,
         character,
         slot_owner,
-        motd,
     })
 }
 

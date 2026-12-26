@@ -223,6 +223,51 @@ cargo run --package server-utils --bin template-sync -- --file my_templates.wsna
 A typical template change is `template-search ... --write` to edit the
 snapshot, then `template-sync --dry-run` to review and `template-sync` to apply.
 
+### Set MOTD
+
+Sets the message of the day shown in the client title screen's
+"Message of the Day" panel. The text is linted locally, then stored through
+the admin API (`PUT /admin/text/motd`), so it uses the same
+`MAG_API_BASE_URL` / `MAG_ADMIN_API_TOKEN` settings as `mag-admin` (`.env` is
+loaded automatically). Running clients pick up changes within ~5 minutes.
+
+**Usage:**
+```bash
+# Lint and preview a file without uploading
+cargo run --package server-utils --bin set-motd -- --check server/utils/scripts/motd_example.txt
+
+# Upload it
+cargo run --package server-utils --bin set-motd -- server/utils/scripts/motd_example.txt
+
+# Print the current markup / remove the MOTD
+cargo run --package server-utils --bin set-motd -- --show
+cargo run --package server-utils --bin set-motd -- --clear
+```
+
+**Optional args:**
+- `--api <url>` / `--admin-token <token>` (override the environment)
+- `--force` (upload even if the linter reports issues)
+- `-` as the file reads the markup from stdin
+
+**Markup** (line-oriented, defined in `core/src/motd.rs`; max 8 KiB):
+
+| Syntax | Meaning |
+|---|---|
+| `# Text` | Centered gold heading |
+| `## Text` | Centered orange subheading |
+| `- Text` or `* Text` | Bullet item with a hanging indent |
+| `---` | Horizontal divider |
+| blank line | Vertical spacer |
+| `**bold**` | Bold (gold-tinted unless colored) |
+| `{red}text{/}` | Colored text; named color or `{#rrggbb}` |
+| `\*`, `\{`, `\}`, `\\` | Literal `*`, `{`, `}`, `\` |
+
+Named colors: `white`, `grey`/`gray`, `red`, `green`, `blue`, `yellow`,
+`gold`, `orange`, `purple`, `cyan`, `pink`. Styles nest
+(`{red}**hot**{/}`) and end at the end of each line. The title-screen font
+only draws ASCII, so the linter flags other characters. The panel fits about
+40 characters per line and scrolls with the mouse wheel.
+
 ## Local Development Workflow
 
 Run the services in Docker, but run the viewers natively on the host:

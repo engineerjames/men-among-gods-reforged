@@ -455,7 +455,7 @@ pub fn load_all(con: &mut Connection) -> Result<GameData, String> {
     let bad_names: Vec<String> = load_entity(con, "game:badnames")?;
     let bad_words: Vec<String> = load_entity(con, "game:badwords")?;
     let message_of_the_day: String = con
-        .get("game:motd")
+        .get(core::motd::MOTD_KEY)
         .map_err(|e| format!("Valkey GET game:motd: {e}"))?;
     log::info!(
         "  Loaded {} bad names, {} bad words, motd ({} chars).",
@@ -750,7 +750,7 @@ pub fn save_text_data(
     con.set::<_, _, ()>("game:badwords", bad_words_bytes)
         .map_err(|e| format!("Valkey SET game:badwords: {e}"))?;
 
-    con.set::<_, _, ()>("game:motd", message_of_the_day)
+    con.set::<_, _, ()>(core::motd::MOTD_KEY, message_of_the_day)
         .map_err(|e| format!("Valkey SET game:motd: {e}"))?;
 
     log::info!("  Text data saved.");
