@@ -438,9 +438,9 @@ pub fn skill_ghost(gs: &mut GameState, cn: usize) {
         let cn_name = gs.characters[cn].get_name().to_owned();
         if rank < 6 {
             // GC not yet Master Sergeant
-            gs.do_sayx(cc, &format!("I shall defend you and obey your commands, {}. I will WAIT, FOLLOW , be QUIET or ATTACK for you and tell you WHAT TIME. You may also command me to TRANSFER my experience to you, though I'd rather you didn't.\n", cn_name));
+            gs.do_sayx(cc, &format!("I shall defend you and obey your commands, {}. I will WAIT, FOLLOW , be QUIET or ATTACK for you and tell you WHAT TIME. You may also command me to TRANSFER my experience to you, though I'd rather you didn't.", cn_name));
         } else {
-            gs.do_sayx(cc, &format!("Thank you for creating me, {}!\n", cn_name));
+            gs.do_sayx(cc, &format!("Thank you for creating me, {}!", cn_name));
         }
     }
 
