@@ -55,6 +55,12 @@ pub struct LoginScene {
     /// [`cert_trust::trust_generation`] seen last; a change means a new
     /// certificate was trusted and a TOFU-failed MOTD fetch can be retried.
     trust_generation: u64,
+    /// Last server option seen from `login_form`, so `app_state.api.base_url`
+    /// is only overwritten when the user actually switches servers (preserving
+    /// explicit `MAG_API_URL` / `MAG_BASE_URL` overrides at startup).
+    last_selected_server_ip: String,
+    /// Whether the user has switched the server dropdown since startup.
+    server_ip_changed: bool,
     /// "Message of the Day" panel drawn right of the login form.
     motd_panel: MotdPanel,
 }
@@ -82,6 +88,7 @@ impl LoginScene {
             &preferences::load_last_username().unwrap_or_default(),
         );
 
+        let initial_server_ip = login_form.server_ip().to_owned();
         let mut scene = Self {
             login_form,
             cert_dialog: None,
@@ -95,6 +102,8 @@ impl LoginScene {
             keyboard: OnScreenKeyboard::new(),
             motd_feed: MotdFeed::new(),
             trust_generation: cert_trust::trust_generation(),
+            last_selected_server_ip: initial_server_ip,
+            server_ip_changed: false,
             motd_panel: MotdPanel::new(),
         };
         scene.refresh_saved_password();
@@ -194,13 +203,20 @@ impl LoginScene {
             return;
         }
 
-        let api_base_url = match crate::hosts::build_api_base_url(entered_host) {
-            Some(url) => url,
-            None => {
-                self.login_form.set_error(Some(
-                    "Server URL must use https:// (TLS required)".to_owned(),
-                ));
-                return;
+        let api_base_url = if !self.server_ip_changed
+            && entered_host == self.last_selected_server_ip
+            && !app_state.api.base_url.trim().is_empty()
+        {
+            app_state.api.base_url.clone()
+        } else {
+            match crate::hosts::build_api_base_url(entered_host) {
+                Some(url) => url,
+                None => {
+                    self.login_form.set_error(Some(
+                        "Server URL must use https:// (TLS required)".to_owned(),
+                    ));
+                    return;
+                }
             }
         };
 
@@ -390,7 +406,9 @@ impl Scene for LoginScene {
                 LoginFormAction::CreateAccount => {
                     log::info!("Create new account clicked");
                     let ip = self.login_form.server_ip().to_owned();
-                    if let Some(base_url) = crate::hosts::build_api_base_url(&ip) {
+                    if (self.server_ip_changed || app_state.api.base_url.trim().is_empty())
+                        && let Some(base_url) = crate::hosts::build_api_base_url(&ip)
+                    {
                         app_state.api.base_url = base_url;
                     }
                     return Some(SceneType::NewAccount);
@@ -422,12 +440,16 @@ impl Scene for LoginScene {
             self.refresh_saved_password();
         }
         self.login_form.update(dt);
-        // Keep the API URL tracking the server combo box so the pre-game
-        // server status (and any non-login flow) targets the selected host.
-        if let Some(url) = crate::hosts::build_api_base_url(self.login_form.server_ip())
-            && url != app_state.api.base_url
-        {
-            app_state.api.base_url = url;
+        // Keep the API URL tracking the server combo box whenever the user
+        // picks a different host, without clobbering an explicit MAG_API_URL /
+        // MAG_BASE_URL override on startup.
+        let selected_server_ip = self.login_form.server_ip();
+        if selected_server_ip != self.last_selected_server_ip {
+            self.last_selected_server_ip = selected_server_ip.to_owned();
+            self.server_ip_changed = true;
+            if let Some(url) = crate::hosts::build_api_base_url(selected_server_ip) {
+                app_state.api.base_url = url;
+            }
         }
         let trust_generation = cert_trust::trust_generation();
         if trust_generation != self.trust_generation {

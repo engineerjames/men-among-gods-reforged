@@ -319,6 +319,9 @@ pub struct Server {
     /// Background saver handle (only present when using Valkey backend).
     background_saver: Option<BackgroundSaver>,
 
+    /// Dedicated background publisher for `game:live:status` snapshots.
+    live_status_publisher: Option<crate::live_status::LiveStatusPublisher>,
+
     /// Unified background watcher that polls Valkey for admin reloads,
     /// live patches, world actions, and live ban actions.
     admin_watcher: Option<AdminWatcher>,
@@ -374,6 +377,7 @@ impl Server {
             net_io_perf_stats: StatisticsBuffer::new(100),
             measurement_interval: 20,
             background_saver: None,
+            live_status_publisher: None,
             admin_watcher: None,
             save_tick_counter: 0,
             live_status_tick_counter: 0,
@@ -543,6 +547,11 @@ impl Server {
         // Always spawn the background Valkey saver.
         log::info!("Starting background Valkey saver thread...");
         self.background_saver = Some(background_saver::spawn());
+
+        // Spawn the dedicated live-status publisher and publish on tick 1 so
+        // `/world/time` reports LIVE immediately after startup.
+        self.live_status_publisher = Some(crate::live_status::LiveStatusPublisher::spawn());
+        self.live_status_tick_counter = core::live_status_store::LIVE_STATUS_INTERVAL_TICKS;
 
         let (world_action_save_tx, world_action_save_rx) = mpsc::channel();
         self.world_action_save_tx = Some(world_action_save_tx);
@@ -1609,7 +1618,7 @@ impl Server {
     ///
     /// * `gs` - Reference to the unified game state (read-only).
     fn maybe_publish_live_status(&mut self, gs: &GameState) {
-        let Some(saver) = &self.background_saver else {
+        let Some(publisher) = &self.live_status_publisher else {
             return;
         };
         self.live_status_tick_counter += 1;
@@ -1617,7 +1626,7 @@ impl Server {
             return;
         }
         self.live_status_tick_counter = 0;
-        saver.send(SaveJob::LiveStatus(crate::live_status::build(gs)));
+        publisher.publish(crate::live_status::build(gs));
     }
 
     /// Clone and enqueue the data for a single save-rotation cycle.
@@ -2025,6 +2034,10 @@ impl Server {
     ///
     /// Call this during server shutdown, after the game loop has exited.
     pub fn shutdown_background_saver(&mut self) {
+        if let Some(mut publisher) = self.live_status_publisher.take() {
+            log::info!("Stopping live-status publisher...");
+            publisher.shutdown();
+        }
         if let Some(mut worker) = self.tick_valkey_worker.take() {
             log::info!("Stopping tick-loop Valkey worker...");
             worker.shutdown();
@@ -2893,6 +2906,50 @@ mod tests {
             assert_ne!((sx, sy), (10, 10), "stray should be relocated");
             assert_eq!(gs.map[tile(sx as usize, sy as usize)].ch, stray as u32);
             assert_eq!(phantom_tiles(gs), Vec::<String>::new());
+        });
+    }
+
+    #[test]
+    fn maybe_publish_live_status_publishes_on_first_tick_and_then_on_interval() {
+        crate::test_helpers::with_test_gs(|gs| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let publisher = crate::live_status::LiveStatusPublisher::spawn_with_hooks::<(), _, _>(
+                move |(), status| {
+                    let _ = tx.send(status.uptime_ticks);
+                },
+                |()| {},
+            );
+
+            let mut server = Server::new();
+            server.live_status_publisher = Some(publisher);
+            // Match `Server::initialize`: start at interval so tick 1 publishes immediately.
+            server.live_status_tick_counter = core::live_status_store::LIVE_STATUS_INTERVAL_TICKS;
+
+            gs.globals.uptime = 1;
+            server.maybe_publish_live_status(gs);
+            assert_eq!(
+                rx.recv_timeout(Duration::from_secs(2))
+                    .expect("tick 1 should publish live status immediately"),
+                1
+            );
+
+            // Subsequent ticks before the interval elapses must not publish.
+            for tick in 2..=core::live_status_store::LIVE_STATUS_INTERVAL_TICKS {
+                gs.globals.uptime = i64::from(tick);
+                server.maybe_publish_live_status(gs);
+            }
+            assert!(rx.try_recv().is_err());
+
+            // The tick completing the interval publishes again.
+            gs.globals.uptime = i64::from(core::live_status_store::LIVE_STATUS_INTERVAL_TICKS + 1);
+            server.maybe_publish_live_status(gs);
+            assert_eq!(
+                rx.recv_timeout(Duration::from_secs(2))
+                    .expect("interval tick should publish live status"),
+                i64::from(core::live_status_store::LIVE_STATUS_INTERVAL_TICKS + 1)
+            );
+
+            server.shutdown_background_saver();
         });
     }
 }

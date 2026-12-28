@@ -39,7 +39,15 @@ pub fn build_api_base_url(host: &str) -> Option<String> {
         return None;
     }
 
-    Some(format!("https://{}:5554", host))
+    let trimmed = host.trim_end_matches('/');
+    if reqwest::Url::parse(&format!("https://{trimmed}"))
+        .ok()
+        .is_some_and(|url| url.port().is_some())
+    {
+        return Some(format!("https://{trimmed}"));
+    }
+
+    Some(format!("https://{trimmed}:5554"))
 }
 
 /// Extracts the hostname from an API base URL.
@@ -134,4 +142,27 @@ pub fn server_ip_options() -> Vec<String> {
     }
 
     options
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn build_api_base_url_handles_hosts_ports_and_schemes() {
+        assert_eq!(
+            build_api_base_url("127.0.0.1"),
+            Some("https://127.0.0.1:5554".to_owned())
+        );
+        assert_eq!(
+            build_api_base_url("127.0.0.1:8443"),
+            Some("https://127.0.0.1:8443".to_owned())
+        );
+        assert_eq!(
+            build_api_base_url("https://example.com:8443/"),
+            Some("https://example.com:8443".to_owned())
+        );
+        assert_eq!(build_api_base_url("http://127.0.0.1:5554"), None);
+        assert_eq!(build_api_base_url("   "), None);
+    }
 }

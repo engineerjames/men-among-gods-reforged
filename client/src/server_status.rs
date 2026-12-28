@@ -5,8 +5,12 @@ use std::time::{Duration, Instant};
 
 use crate::cert_trust::FingerprintMismatch;
 
-/// How often the status is re-checked while the API URL stays the same.
-const REFRESH_INTERVAL: Duration = Duration::from_secs(30);
+/// How often the status is re-checked after a `Live` or `CertMismatch` result.
+const LIVE_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
+
+/// How soon a `Down` result is retried so the UI recovers promptly once the
+/// server comes online.
+const DOWN_RETRY_INTERVAL: Duration = Duration::from_secs(3);
 
 /// Result of a single game server status check.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,6 +36,10 @@ pub struct ServerStatus {
     pending: Option<Receiver<ServerLiveStatus>>,
     /// Earliest time the next check may start.
     next_check: Instant,
+    /// Poll interval used after a `Live` or `CertMismatch` check completes.
+    refresh_interval: Duration,
+    /// Poll interval used after a `Down` check completes.
+    retry_interval: Duration,
 }
 
 impl Default for ServerStatus {
@@ -47,11 +55,27 @@ impl ServerStatus {
     ///
     /// * A tracker with unknown status.
     pub fn new() -> Self {
+        Self::with_intervals(LIVE_REFRESH_INTERVAL, DOWN_RETRY_INTERVAL)
+    }
+
+    /// Creates a tracker with custom refresh and down-retry intervals.
+    ///
+    /// # Arguments
+    ///
+    /// * `refresh_interval` - Wait time after a `Live` or `CertMismatch` check.
+    /// * `retry_interval` - Wait time after a `Down` check.
+    ///
+    /// # Returns
+    ///
+    /// * A tracker configured with the given polling intervals.
+    fn with_intervals(refresh_interval: Duration, retry_interval: Duration) -> Self {
         Self {
             base_url: String::new(),
             status: None,
             pending: None,
             next_check: Instant::now(),
+            refresh_interval,
+            retry_interval,
         }
     }
 
@@ -73,8 +97,29 @@ impl ServerStatus {
         self.next_check = Instant::now();
     }
 
+    /// Requests an immediate check on the next [`ServerStatus::update`] while
+    /// keeping the current status visible until the new result arrives.
+    ///
+    /// If a check is already in flight, this is a no-op so the active request
+    /// is allowed to finish.
+    pub fn refresh(&mut self) {
+        if self.pending.is_none() {
+            self.next_check = Instant::now();
+        }
+    }
+
+    /// Resumes polling after a pause (such as leaving the in-game scene).
+    ///
+    /// Discards any stale in-flight check that started before the pause and
+    /// schedules an immediate probe while keeping the last status visible until
+    /// the fresh check finishes.
+    pub fn on_resume(&mut self) {
+        self.pending = None;
+        self.next_check = Instant::now();
+    }
+
     /// Collects a finished check and starts a new one when `base_url` changed
-    /// or the refresh interval elapsed.
+    /// or the appropriate polling interval elapsed.
     ///
     /// # Arguments
     ///
@@ -90,24 +135,37 @@ impl ServerStatus {
         }
 
         if let Some(rx) = &self.pending {
-            match rx.try_recv() {
-                Ok(status) => self.status = Some(status),
-                Err(TryRecvError::Disconnected) => self.status = Some(ServerLiveStatus::Down),
+            let next_delay = match rx.try_recv() {
+                Ok(status) => {
+                    let delay = match status {
+                        ServerLiveStatus::Down => self.retry_interval,
+                        ServerLiveStatus::Live | ServerLiveStatus::CertMismatch(_) => {
+                            self.refresh_interval
+                        }
+                    };
+                    self.status = Some(status);
+                    delay
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.status = Some(ServerLiveStatus::Down);
+                    self.retry_interval
+                }
                 Err(TryRecvError::Empty) => return,
-            }
+            };
             self.pending = None;
+            self.next_check = Instant::now() + next_delay;
         }
 
-        let now = Instant::now();
-        if now >= self.next_check {
-            let (tx, rx) = mpsc::channel();
-            let url = self.base_url.clone();
-            std::thread::spawn(move || {
-                let _ = tx.send(check(&url));
-            });
-            self.pending = Some(rx);
-            self.next_check = now + REFRESH_INTERVAL;
+        if self.base_url.is_empty() || Instant::now() < self.next_check {
+            return;
         }
+
+        let (tx, rx) = mpsc::channel();
+        let url = self.base_url.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(check(&url));
+        });
+        self.pending = Some(rx);
     }
 }
 
@@ -180,5 +238,85 @@ mod tests {
             settle(&mut status, "https://a", live_only_for_a),
             ServerLiveStatus::Live
         );
+    }
+
+    #[test]
+    fn empty_url_never_checks() {
+        let mut status = ServerStatus::new();
+        status.update("", |_| ServerLiveStatus::Live);
+        assert!(status.pending.is_none());
+        assert_eq!(status.status(), None);
+    }
+
+    #[test]
+    fn down_status_retries_faster_than_live_refresh() {
+        let mut status =
+            ServerStatus::with_intervals(Duration::from_secs(60), Duration::from_millis(15));
+        assert_eq!(
+            settle(&mut status, "https://a", |_| ServerLiveStatus::Down),
+            ServerLiveStatus::Down
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < deadline {
+            status.update("https://a", |_| ServerLiveStatus::Live);
+            if status.status() == Some(&ServerLiveStatus::Live) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        panic!("down status did not recover on the shorter retry interval");
+    }
+
+    #[test]
+    fn refresh_preserves_status_and_rechecks_immediately() {
+        let mut status =
+            ServerStatus::with_intervals(Duration::from_secs(60), Duration::from_secs(60));
+        assert_eq!(
+            settle(&mut status, "https://a", |_| ServerLiveStatus::Down),
+            ServerLiveStatus::Down
+        );
+
+        status.refresh();
+        assert_eq!(status.status(), Some(&ServerLiveStatus::Down));
+
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < deadline {
+            status.update("https://a", |_| ServerLiveStatus::Live);
+            if status.status() == Some(&ServerLiveStatus::Live) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        panic!("refresh did not trigger an immediate recheck");
+    }
+
+    #[test]
+    fn on_resume_discards_stale_pending_and_rechecks() {
+        let mut status =
+            ServerStatus::with_intervals(Duration::from_secs(60), Duration::from_secs(60));
+        assert_eq!(
+            settle(&mut status, "https://a", |_| ServerLiveStatus::Live),
+            ServerLiveStatus::Live
+        );
+
+        // Simulate a stale in-flight check that completed while in-game.
+        let (tx, rx) = mpsc::channel();
+        tx.send(ServerLiveStatus::Live).unwrap();
+        status.pending = Some(rx);
+
+        status.on_resume();
+        assert!(status.pending.is_none());
+        assert_eq!(status.status(), Some(&ServerLiveStatus::Live));
+
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < deadline {
+            status.update("https://a", |_| ServerLiveStatus::Down);
+            if status.status() == Some(&ServerLiveStatus::Down) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        panic!("on_resume did not replace stale pending check with a fresh probe");
     }
 }

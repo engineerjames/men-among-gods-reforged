@@ -192,6 +192,13 @@ pub struct SceneManager {
     pregame_settings: crate::scenes::pregame_settings::PregameSettings,
     /// Game server live status shown in the pre-game footer.
     server_status: ServerStatus,
+    /// Last API base URL passed to `server_status`, used to clear per-host
+    /// certificate dialog state when switching servers.
+    last_status_url: String,
+    /// [`cert_trust::trust_generation`] last observed by `SceneManager`; a
+    /// change means another scene trusted a certificate and status should be
+    /// rechecked immediately.
+    trust_generation: u64,
     /// Modal prompt shown when the server status check hits a changed
     /// certificate fingerprint.
     status_cert_dialog: Option<CertDialog>,
@@ -269,6 +276,8 @@ impl SceneManager {
             transition: SceneTransition::None,
             pregame_settings: crate::scenes::pregame_settings::PregameSettings::new(),
             server_status: ServerStatus::new(),
+            last_status_url: String::new(),
+            trust_generation: cert_trust::trust_generation(),
             status_cert_dialog: None,
             rejected_cert_fp: None,
             cert_dialog_nav: ControllerNavState::new(),
@@ -387,10 +396,18 @@ impl SceneManager {
         match action {
             CertDialogAction::Accept => {
                 match cert_trust::trust_fingerprint(&dialog.host, &dialog.received_fp) {
-                    Ok(()) => self.rejected_cert_fp = None,
-                    Err(err) => log::error!("Failed to update known hosts: {err}"),
+                    Ok(()) => {
+                        self.trust_generation = cert_trust::trust_generation();
+                        self.rejected_cert_fp = None;
+                        self.server_status.recheck();
+                    }
+                    Err(err) => {
+                        log::error!("Failed to update known hosts: {err}");
+                        // Avoid re-opening the modal in a tight loop when
+                        // known_hosts cannot be persisted.
+                        self.rejected_cert_fp = Some(dialog.received_fp);
+                    }
                 }
-                self.server_status.recheck();
             }
             CertDialogAction::Reject => {
                 self.rejected_cert_fp = Some(dialog.received_fp);
@@ -412,6 +429,18 @@ impl SceneManager {
         }
 
         if self.active_scene != SceneType::Game {
+            if app_state.api.base_url != self.last_status_url {
+                self.last_status_url = app_state.api.base_url.clone();
+                self.status_cert_dialog = None;
+                self.rejected_cert_fp = None;
+            }
+            let trust_generation = cert_trust::trust_generation();
+            if trust_generation != self.trust_generation {
+                self.trust_generation = trust_generation;
+                self.status_cert_dialog = None;
+                self.rejected_cert_fp = None;
+                self.server_status.recheck();
+            }
             self.server_status
                 .update(&app_state.api.base_url, account_api::check_server_status);
             if self.status_cert_dialog.is_none()
@@ -650,12 +679,23 @@ impl SceneManager {
             return;
         }
 
+        let prev_scene = self.active_scene;
+
         if let Some(current_scene) = self.scenes.get_mut(&self.active_scene) {
             log::info!("Calling on_exit for scene: {:?}", self.active_scene);
             current_scene.on_exit(app_state);
         }
 
         self.active_scene = scene_type;
+
+        if prev_scene == SceneType::Game && scene_type != SceneType::Exit {
+            self.server_status.on_resume();
+        } else if prev_scene == SceneType::Login
+            && scene_type == SceneType::CharacterSelection
+            && self.server_status.status() != Some(&ServerLiveStatus::Live)
+        {
+            self.server_status.refresh();
+        }
 
         if let Some(next_scene) = self.scenes.get_mut(&self.active_scene) {
             log::info!("Calling on_enter for scene: {:?}", self.active_scene);

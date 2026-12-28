@@ -7,10 +7,207 @@
 
 use core::constants::{CharacterFlags, MAXCHARS, USE_ACTIVE};
 use core::live_status_store::{CharacterRoles, LiveStatus, OnlinePlayer, WorldTime};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use server::valkey::{connection, store};
 
 use crate::area;
 use crate::game_state::GameState;
+
+/// Shared latest-wins mailbox between the tick thread and the live-status
+/// publisher thread.
+struct PublisherState {
+    /// Most recent snapshot waiting to be published (`None` when idle).
+    pending: Option<LiveStatus>,
+    /// Set once [`LiveStatusPublisher::shutdown`] is requested.
+    shutdown: bool,
+}
+
+/// Dedicated background thread that publishes [`LiveStatus`] snapshots to
+/// Valkey independently of bulk world persistence.
+///
+/// Using a latest-wins slot on its own thread ensures heavy character/map
+/// saves can never head-of-line block or drop the live-status heartbeat, and
+/// clean shutdown immediately deletes the live-status key.
+pub struct LiveStatusPublisher {
+    state: Arc<(Mutex<PublisherState>, Condvar)>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl LiveStatusPublisher {
+    /// Spawn the dedicated live-status publisher thread backed by Valkey.
+    ///
+    /// # Returns
+    ///
+    /// * A [`LiveStatusPublisher`] handle for publishing snapshots and shutting
+    ///   down cleanly.
+    ///
+    /// # Panics
+    ///
+    /// * Panics if the OS thread cannot be spawned.
+    pub fn spawn() -> Self {
+        Self::spawn_with_hooks_inner(
+            |con, status| {
+                let Some(connection) = ensure_valkey_connection(con) else {
+                    log::warn!("Live status publish skipped: Valkey unavailable");
+                    return;
+                };
+                if let Err(err) = store::save_live_status(connection, status) {
+                    log::error!("Live status publish failed: {err}");
+                    *con = None;
+                }
+            },
+            |con| {
+                if let Some(connection) = ensure_valkey_connection(con)
+                    && let Err(err) = store::clear_live_status(connection)
+                {
+                    log::warn!("Failed to clear live status key on shutdown: {err}");
+                    *con = None;
+                }
+            },
+        )
+    }
+
+    /// Spawn a publisher thread with injectable publish and clear callbacks
+    /// (used directly by unit tests without a live Valkey instance).
+    ///
+    /// # Arguments
+    ///
+    /// * `on_publish` - Callback invoked for each coalesced snapshot.
+    /// * `on_shutdown` - Callback invoked once right before the thread exits.
+    ///
+    /// # Returns
+    ///
+    /// * A [`LiveStatusPublisher`] driving the spawned worker thread.
+    #[cfg(test)]
+    pub(crate) fn spawn_with_hooks<S, P, C>(on_publish: P, on_shutdown: C) -> Self
+    where
+        S: Default + Send + 'static,
+        P: FnMut(&mut S, &LiveStatus) + Send + 'static,
+        C: FnMut(&mut S) + Send + 'static,
+    {
+        Self::spawn_with_hooks_inner(on_publish, on_shutdown)
+    }
+
+    fn spawn_with_hooks_inner<S, P, C>(mut on_publish: P, mut on_shutdown: C) -> Self
+    where
+        S: Default + Send + 'static,
+        P: FnMut(&mut S, &LiveStatus) + Send + 'static,
+        C: FnMut(&mut S) + Send + 'static,
+    {
+        let state = Arc::new((
+            Mutex::new(PublisherState {
+                pending: None,
+                shutdown: false,
+            }),
+            Condvar::new(),
+        ));
+        let worker_state = Arc::clone(&state);
+
+        let handle = thread::Builder::new()
+            .name("live-status".into())
+            .spawn(move || {
+                let mut conn_state = S::default();
+                let (lock, cvar) = &*worker_state;
+
+                loop {
+                    let next_status = {
+                        let mut guard =
+                            lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                        while guard.pending.is_none() && !guard.shutdown {
+                            guard = cvar
+                                .wait(guard)
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        }
+                        if guard.shutdown {
+                            break;
+                        }
+                        guard.pending.take()
+                    };
+
+                    if let Some(status) = next_status {
+                        on_publish(&mut conn_state, &status);
+                    }
+                }
+
+                on_shutdown(&mut conn_state);
+            })
+            .expect("Failed to spawn live-status publisher thread");
+
+        Self {
+            state,
+            handle: Some(handle),
+        }
+    }
+
+    /// Enqueue a new [`LiveStatus`] snapshot without blocking on Valkey I/O.
+    ///
+    /// If a previous snapshot has not been written yet, it is replaced so the
+    /// worker always publishes the freshest view.
+    ///
+    /// # Arguments
+    ///
+    /// * `status` - Snapshot to publish.
+    pub fn publish(&self, status: LiveStatus) {
+        let (lock, cvar) = &*self.state;
+        let mut guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.shutdown {
+            return;
+        }
+        guard.pending = Some(status);
+        cvar.notify_one();
+    }
+
+    /// Signal the publisher thread to stop, delete `game:live:status` from
+    /// Valkey, and block until the thread exits.
+    ///
+    /// Safe to call multiple times.
+    pub fn shutdown(&mut self) {
+        {
+            let (lock, cvar) = &*self.state;
+            let mut guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.shutdown = true;
+            guard.pending = None;
+            cvar.notify_one();
+        }
+        if let Some(handle) = self.handle.take()
+            && let Err(err) = handle.join()
+        {
+            log::error!("Live status publisher thread panicked: {err:?}");
+        }
+    }
+}
+
+impl Drop for LiveStatusPublisher {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+/// Lazily connect to Valkey with a small bounded retry budget.
+fn ensure_valkey_connection(con: &mut Option<redis::Connection>) -> Option<&mut redis::Connection> {
+    if con.is_none() {
+        for attempt in 1..=3 {
+            match connection::connect() {
+                Ok(c) => {
+                    *con = Some(c);
+                    break;
+                }
+                Err(err) => {
+                    log::error!(
+                        "Live status publisher: Valkey connect attempt {attempt}/3 failed: {err}"
+                    );
+                    if attempt < 3 {
+                        thread::sleep(Duration::from_millis(100));
+                    }
+                }
+            }
+        }
+    }
+    con.as_mut()
+}
 
 /// Build the live status snapshot for the current tick.
 ///
@@ -95,5 +292,42 @@ mod tests {
             assert!(status.online[2].roles.purple && status.online[2].area.is_none());
             assert!(status.published_at > 0);
         });
+    }
+
+    #[test]
+    fn publisher_publishes_and_clears_on_shutdown() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let published = Arc::new(Mutex::new(Vec::<LiveStatus>::new()));
+        let cleared = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = std::sync::mpsc::channel();
+
+        let pub_clone = Arc::clone(&published);
+        let clear_clone = Arc::clone(&cleared);
+        let mut publisher = LiveStatusPublisher::spawn_with_hooks::<(), _, _>(
+            move |(), status| {
+                pub_clone.lock().unwrap().push(status.clone());
+                let _ = tx.send(());
+            },
+            move |()| {
+                clear_clone.store(true, Ordering::SeqCst);
+            },
+        );
+
+        let snapshot = LiveStatus {
+            players_online: 3,
+            ..LiveStatus::default()
+        };
+        publisher.publish(snapshot.clone());
+        rx.recv_timeout(Duration::from_secs(2))
+            .expect("publisher should process snapshot promptly");
+
+        assert_eq!(published.lock().unwrap().as_slice(), &[snapshot]);
+        assert!(!cleared.load(Ordering::SeqCst));
+
+        publisher.shutdown();
+        assert!(cleared.load(Ordering::SeqCst));
+        // Double shutdown is a safe no-op.
+        publisher.shutdown();
     }
 }

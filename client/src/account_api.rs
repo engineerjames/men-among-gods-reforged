@@ -50,18 +50,55 @@ pub fn is_unauthorized(error: &str) -> bool {
 /// * The game server's [`ServerLiveStatus`].
 pub fn check_server_status(base_url: &str) -> ServerLiveStatus {
     let url = format!("{}/world/time", base_url.trim_end_matches('/'));
-    let client = match cert_trust::build_reqwest_client_with_timeout(Duration::from_secs(5)) {
-        Ok(client) => client,
-        Err(_) => return ServerLiveStatus::Down,
-    };
-    match client.get(&url).send() {
-        Ok(resp) if resp.status().is_success() => ServerLiveStatus::Live,
-        Ok(_) => ServerLiveStatus::Down,
-        Err(_) => match cert_trust::take_last_fingerprint_mismatch() {
-            Some(mismatch) => ServerLiveStatus::CertMismatch(mismatch),
-            None => ServerLiveStatus::Down,
-        },
+    let (client, mismatch_capture) =
+        match cert_trust::build_reqwest_client_with_mismatch_capture(Duration::from_secs(5)) {
+            Ok(pair) => pair,
+            Err(err) => {
+                log::warn!("Server status check: failed to build HTTP client: {err}");
+                return ServerLiveStatus::Down;
+            }
+        };
+
+    for attempt in 0..=2u32 {
+        match client.get(&url).send() {
+            Ok(resp) => {
+                let status = resp.status();
+                if status.is_success() {
+                    return ServerLiveStatus::Live;
+                }
+                if status == StatusCode::TOO_MANY_REQUESTS && attempt < 2 {
+                    log::debug!(
+                        "Server status check for {url} rate limited (429), retrying (attempt {})",
+                        attempt + 1
+                    );
+                    std::thread::sleep(Duration::from_millis(150));
+                    continue;
+                }
+                if status == StatusCode::SERVICE_UNAVAILABLE {
+                    log::debug!("Server status check for {url} returned 503 (game server offline)");
+                } else {
+                    log::warn!(
+                        "Server status check for {url} returned unexpected HTTP {}",
+                        status.as_u16()
+                    );
+                }
+                return ServerLiveStatus::Down;
+            }
+            Err(err) => {
+                if let Some(mismatch) = mismatch_capture.take() {
+                    log::warn!(
+                        "Server status check for {url} hit TLS certificate mismatch for {}",
+                        mismatch.host
+                    );
+                    return ServerLiveStatus::CertMismatch(mismatch);
+                }
+                log::debug!("Server status check for {url} failed: {err}");
+                return ServerLiveStatus::Down;
+            }
+        }
     }
+
+    ServerLiveStatus::Down
 }
 
 /// Fetches the message-of-the-day markup from the public `/world/motd` route.
@@ -77,7 +114,8 @@ pub fn check_server_status(base_url: &str) -> ServerLiveStatus {
 /// * `Err(String)` when the request fails or the response cannot be parsed.
 pub fn fetch_motd(base_url: &str) -> Result<String, String> {
     let url = format!("{}/world/motd", base_url.trim_end_matches('/'));
-    let client = cert_trust::build_reqwest_client_with_timeout(Duration::from_secs(5))?;
+    let (client, _mismatch_capture) =
+        cert_trust::build_reqwest_client_with_mismatch_capture(Duration::from_secs(5))?;
     let mut last_status = None;
     for attempt in 0..=2u32 {
         let resp = client
