@@ -329,7 +329,9 @@ fn poll_once(
                             }
                         }
                         None => {
-                            log::warn!("admin watcher: unparseable template reload payload: {raw:?}");
+                            log::warn!(
+                                "admin watcher: unparseable template reload payload: {raw:?}"
+                            );
                         }
                     }
                 }
@@ -496,9 +498,9 @@ fn poll_once(
                                 return Ok(false);
                             }
                         }
-                        Err(error) => log::warn!(
-                            "admin watcher: dropping undecodable world action: {error}"
-                        ),
+                        Err(error) => {
+                            log::warn!("admin watcher: dropping undecodable world action: {error}");
+                        }
                     }
                 }
             }
@@ -753,9 +755,7 @@ mod tests {
             )
             .is_none()
         );
-        assert!(
-            parse_template_reload_payload(r#"{"kinds":["items"],"requested_at":1}"#).is_none()
-        );
+        assert!(parse_template_reload_payload(r#"{"kinds":["items"],"requested_at":1}"#).is_none());
         assert!(
             parse_template_reload_payload(
                 r#"{"request_id":"","kinds":["items"],"requested_at":1}"#
@@ -777,10 +777,8 @@ mod tests {
         );
         assert!(parse_text_reload_payload(r#"{"kinds":["badwords"],"requested_at":1}"#).is_none());
         assert!(
-            parse_text_reload_payload(
-                r#"{"request_id":"","kinds":["badwords"],"requested_at":1}"#
-            )
-            .is_none()
+            parse_text_reload_payload(r#"{"request_id":"","kinds":["badwords"],"requested_at":1}"#)
+                .is_none()
         );
     }
 
@@ -811,13 +809,12 @@ mod tests {
 
     #[test]
     fn decode_lpop_batch_handles_nil_and_arrays() {
-        assert_eq!(decode_lpop_batch(Value::Nil, "k").unwrap(), Vec::<Vec<u8>>::new());
         assert_eq!(
-            decode_lpop_batch(
-                Value::Array(vec![Value::BulkString(b"ab".to_vec())]),
-                "k"
-            )
-            .unwrap(),
+            decode_lpop_batch(Value::Nil, "k").unwrap(),
+            Vec::<Vec<u8>>::new()
+        );
+        assert_eq!(
+            decode_lpop_batch(Value::Array(vec![Value::BulkString(b"ab".to_vec())]), "k").unwrap(),
             vec![b"ab".to_vec()]
         );
     }

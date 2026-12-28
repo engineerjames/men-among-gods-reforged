@@ -6,7 +6,9 @@
 
 pub use super::admin_watcher::AdminStatusKind;
 use super::{admin_watcher, ban, connection};
-use core::ban_action_store::{STATUS_APPLIED as BAN_STATUS_APPLIED, STATUS_RUNNING as BAN_STATUS_RUNNING};
+use core::ban_action_store::{
+    STATUS_APPLIED as BAN_STATUS_APPLIED, STATUS_RUNNING as BAN_STATUS_RUNNING,
+};
 use core::ban_store::{BanRecord, BanTarget};
 use core::types::{CharacterSummary, api::GameLoginTicketMetadata};
 use core::world_action_store::{
@@ -669,12 +671,7 @@ fn write_action_status(
             admin_watcher::write_world_action_status(con, &request, WORLD_STATUS_RUNNING, "running")
         }
         ActionStatusRequest::WorldApplied { request, message } => {
-            admin_watcher::write_world_action_status(
-                con,
-                &request,
-                WORLD_STATUS_APPLIED,
-                &message,
-            )
+            admin_watcher::write_world_action_status(con, &request, WORLD_STATUS_APPLIED, &message)
         }
         ActionStatusRequest::WorldFailed { request, message } => {
             admin_watcher::write_world_action_status(con, &request, WORLD_STATUS_FAILED, &message)
@@ -734,12 +731,12 @@ fn resolve_login(
         },
     ];
 
-    if let Some(target) = ban::any_target_banned_with_connection(con, &targets).map_err(
-        |message| LoginFailure {
+    if let Some(target) =
+        ban::any_target_banned_with_connection(con, &targets).map_err(|message| LoginFailure {
             kind: LoginFailureKind::Valkey,
             message,
-        },
-    )? {
+        })?
+    {
         return Err(LoginFailure {
             kind: LoginFailureKind::Banned,
             message: format!("login denied by {} ban {}", target.scope(), target.value()),
