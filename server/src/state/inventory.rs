@@ -521,6 +521,12 @@ impl GameState {
     /// * `cn` - Viewer character id
     /// * `item_idx` - Item index to inspect
     pub(crate) fn do_look_item(&mut self, cn: usize, item_idx: usize) {
+        if !core::types::Item::is_sane_item(item_idx)
+            || self.items[item_idx].used != core::constants::USE_ACTIVE
+        {
+            return;
+        }
+
         // Determine if item is active
         let act = if self.items[item_idx].active != 0 {
             1

@@ -120,10 +120,10 @@ impl God {
             }
         }
 
-        let free_item_id = Self::get_free_item_slot(gs).unwrap_or_else(|| {
+        let Some(free_item_id) = Self::get_free_item_slot(gs) else {
             log::error!("No free item slots available to create new item.");
-            0
-        });
+            return None;
+        };
 
         let template_copy = gs.item_templates[template_id];
         gs.items[free_item_id] = template_copy;
@@ -5260,6 +5260,24 @@ mod tests {
                 (gs.characters[cn].x, gs.characters[cn].y),
                 (gs.characters[2].x, gs.characters[2].y)
             );
+        });
+    }
+
+    #[test]
+    fn create_item_returns_none_without_corrupting_slot_zero_when_table_is_full() {
+        with_test_gs(|gs| {
+            gs.item_templates[1] = core::types::Item::default();
+            gs.item_templates[1].used = core::constants::USE_ACTIVE;
+            gs.item_templates[1].description[..4].copy_from_slice(b"test");
+
+            for item_id in 1..core::constants::MAXITEM {
+                gs.items[item_id].used = core::constants::USE_ACTIVE;
+            }
+            gs.items[0] = core::types::Item::default();
+
+            assert_eq!(God::create_item(gs, 1), None);
+            assert_eq!(gs.items[0].used, core::constants::USE_EMPTY);
+            assert_eq!(gs.items[0].description[0], 0);
         });
     }
 }
