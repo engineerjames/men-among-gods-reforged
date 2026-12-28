@@ -26,7 +26,7 @@ use core::constants::{
     IT_SMALL_EMERALD, IT_SMALL_RUBY, IT_SMALL_SAPPHIRE, IT_STEEL_AXE, IT_TITANIUM_BOOTS,
     IT_TITANIUM_DAGGER, IT_TITANIUM_HELMET, IT_TITANIUM_SWORD, IT_TITANIUM_TWO_HANDED, IT_TORCH,
     IT_YELLOW_AND_GREEN_POTION, IT_YELLOW_FLOWER, IT_YELLOW_POTION, IT_YELLOW_TULIP,
-    IT_YELLOW_TULIP_POTION, ItemFlags, MAXTITEM, USE_EMPTY,
+    IT_YELLOW_TULIP_POTION, ITEM_FLASK_USES_IDX, ItemFlags, MAXTITEM, USE_EMPTY,
 };
 use core::skills::{self};
 use core::string_operations::c_string_to_str;
@@ -225,6 +225,8 @@ pub fn use_mix_potion(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     };
 
     gs.items[in3].flags |= ItemFlags::IF_UPDATE.bits();
+    // The brew stays in the same flask, so its wear carries over.
+    gs.items[in3].future3[ITEM_FLASK_USES_IDX] = gs.items[item_idx].future3[ITEM_FLASK_USES_IDX];
     gs.items[citem].used = USE_EMPTY;
     gs.items[item_idx].used = USE_EMPTY;
     gs.characters[cn].citem = 0;
@@ -748,7 +750,11 @@ pub fn use_soulstone(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
             true
         }
         IT_FLASK => {
-            soul_transform(gs, cn, item_idx, in2, 102);
+            let wear = gs.items[in2].future3[ITEM_FLASK_USES_IDX];
+            let potion = soul_transform(gs, cn, item_idx, in2, 102);
+            if potion != 0 {
+                gs.items[potion].future3[ITEM_FLASK_USES_IDX] = wear;
+            }
             true
         }
         IT_HEALING_POTION => {
@@ -1052,6 +1058,7 @@ mod tests {
             let (flask, flower) = (1, 2);
             seed_template(gs, IT_HEALING_POTION);
             carried_item(gs, cn, flask, IT_FLASK, 0);
+            gs.items[flask].future3[ITEM_FLASK_USES_IDX] = 2;
             carried_item(gs, cn, flower, IT_RED_FLOWER, 1);
             gs.characters[cn].citem = flower as u32;
 
@@ -1063,6 +1070,7 @@ mod tests {
             let result = gs.characters[cn].item[0] as usize;
             assert_ne!(result, 0);
             assert_eq!(gs.items[result].temp, IT_HEALING_POTION as u16);
+            assert_eq!(gs.items[result].future3[ITEM_FLASK_USES_IDX], 2);
             assert!((gs.items[result].flags & ItemFlags::IF_UPDATE.bits()) != 0);
         });
     }

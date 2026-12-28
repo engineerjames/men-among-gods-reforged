@@ -296,6 +296,7 @@ impl Item {
             future3: {
                 let mut future3 = item.future3;
                 future3[ITEM_STACK_COUNT_IDX] = 0;
+                future3[ITEM_STACK_MAX_IDX] = 0;
                 future3
             },
             ..*item
@@ -459,6 +460,7 @@ mod tests {
         b.x = 3;
         b.flags |= ItemFlags::IF_UPDATE.bits();
         b.set_stack_count(5);
+        b.future3[ITEM_STACK_MAX_IDX] = 0;
         assert!(a.stacks_with(&b));
 
         let mut changed = b;

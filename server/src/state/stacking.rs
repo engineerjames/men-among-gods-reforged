@@ -541,6 +541,74 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn converting_water_stack_stacks_holy_water_and_teeth_stack_upgrades_necklace() {
+        with_test_gs(|gs| {
+            let (cn, _nr) = add_test_player(gs);
+
+            // Set up Water (464), Holy Water (465), and Water Pot (driver 30).
+            const WATER: usize = 464;
+            const HOLY_WATER: usize = 465;
+            for tid in [WATER, HOLY_WATER] {
+                gs.item_templates[tid].used = USE_ACTIVE;
+                gs.item_templates[tid].flags = (ItemFlags::IF_TAKE | ItemFlags::IF_USE).bits();
+                gs.item_templates[tid].future3[ITEM_STACK_MAX_IDX] = 10;
+            }
+            gs.item_templates[HOLY_WATER].driver = 31;
+
+            let pot = 10;
+            gs.items[pot].used = USE_ACTIVE;
+            gs.items[pot].flags = (ItemFlags::IF_USE | ItemFlags::IF_USESPECIAL).bits();
+            gs.items[pot].driver = 30;
+            gs.items[pot].data[0] = HOLY_WATER as u32;
+            gs.items[pot].data[1] = WATER as u32;
+
+            let water = God::create_item(gs, WATER).unwrap();
+            assert_eq!(gs.items[water].future3[ITEM_STACK_MAX_IDX], 0);
+            gs.items[water].carried = cn as u16;
+            gs.items[water].set_stack_count(3);
+            gs.characters[cn].citem = water as u32;
+
+            // Convert two mugs of water into holy water; they should stack together.
+            use_driver(gs, cn, pot, false);
+            use_driver(gs, cn, pot, false);
+            assert_eq!(gs.characters[cn].citem, water as u32);
+            assert_eq!(gs.items[water].stack_count(), 1);
+            let holy = gs.characters[cn].item[0] as usize;
+            assert_eq!(gs.items[holy].temp as usize, HOLY_WATER);
+            assert_eq!(gs.items[holy].stack_count(), 2);
+            assert_eq!(gs.characters[cn].item[1], 0);
+
+            // Set up Lizard's Tooth (206) and Leather Necklace (208 -> 209, driver 14).
+            let tooth_tid = core::constants::IT_LIZARDS_TOOTH_LAB2;
+            gs.item_templates[tooth_tid].used = USE_ACTIVE;
+            gs.item_templates[tooth_tid].flags = ItemFlags::IF_TAKE.bits();
+            gs.item_templates[tooth_tid].future3[ITEM_STACK_MAX_IDX] = 10;
+            for tid in [208, 209] {
+                gs.item_templates[tid].used = USE_ACTIVE;
+                gs.item_templates[tid].flags =
+                    (ItemFlags::IF_TAKE | ItemFlags::IF_USE | ItemFlags::IF_USESPECIAL).bits();
+                gs.item_templates[tid].driver = 14;
+                gs.item_templates[tid].data[0] = 216;
+            }
+
+            let necklace = God::create_item(gs, 208).unwrap();
+            gs.items[necklace].carried = cn as u16;
+            gs.characters[cn].item[1] = necklace as u32;
+
+            let teeth = God::create_item(gs, tooth_tid).unwrap();
+            gs.items[teeth].carried = cn as u16;
+            gs.items[teeth].set_stack_count(4);
+            gs.characters[cn].citem = teeth as u32;
+
+            use_driver(gs, cn, necklace, true);
+            assert_eq!(gs.characters[cn].citem, teeth as u32);
+            assert_eq!(gs.items[teeth].stack_count(), 3);
+            let upgraded = gs.characters[cn].item[1] as usize;
+            assert_eq!(gs.items[upgraded].temp, 209);
+        });
+    }
+
+    #[test]
     fn seed_world_only_stores_template_stack_limits() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/world_seed.wsnap");
         let seed = server::valkey::snapshot::WorldSnapshot::from_file(&path).unwrap();
@@ -572,5 +640,71 @@ pub(crate) mod tests {
             }
         }
         assert!(stackable > 0, "no stackable templates in the seed world");
+        for tid in [100, 206, 267, 464, 465, 833] {
+            assert_eq!(
+                seed.item_templates[tid].stack_limit(),
+                10,
+                "template {tid} should be stackable up to 10 in the seed world"
+            );
+        }
+    }
+
+    #[test]
+    fn worn_flasks_stack_by_wear_and_brew_or_break_cleanly() {
+        use core::constants::{
+            FLASK_MAX_USES, IT_HEALING_POTION, IT_RED_FLOWER, ITEM_FLASK_USES_IDX,
+        };
+
+        with_test_gs(|gs| {
+            let (cn, _nr) = add_test_player(gs);
+            for tid in [IT_FLASK, IT_RED_FLOWER, IT_HEALING_POTION] {
+                gs.item_templates[tid].used = USE_ACTIVE;
+                gs.item_templates[tid].flags = (ItemFlags::IF_TAKE | ItemFlags::IF_USE).bits();
+                gs.item_templates[tid].future3[ITEM_STACK_MAX_IDX] = 10;
+            }
+            gs.item_templates[IT_FLASK].flags |= ItemFlags::IF_USESPECIAL.bits();
+            gs.item_templates[IT_FLASK].driver = 4;
+            gs.item_templates[IT_HEALING_POTION].flags |= ItemFlags::IF_USEDESTROY.bits();
+
+            // Flasks with matching wear stack; differing wear stays separate.
+            let fresh = God::create_item(gs, IT_FLASK).unwrap();
+            let fresh2 = God::create_item(gs, IT_FLASK).unwrap();
+            let worn = God::create_item(gs, IT_FLASK).unwrap();
+            gs.items[worn].future3[ITEM_FLASK_USES_IDX] = 1;
+            assert!(gs.items_stack(fresh, fresh2));
+            assert!(!gs.items_stack(fresh, worn));
+
+            // Holding a stack of worn flasks on the cursor and clicking a stack of flowers
+            // brews a potion with the same wear and leaves both stacks intact.
+            gs.items[worn].carried = cn as u16;
+            gs.items[worn].set_stack_count(3);
+            gs.characters[cn].citem = worn as u32;
+
+            let flowers = God::create_item(gs, IT_RED_FLOWER).unwrap();
+            gs.items[flowers].carried = cn as u16;
+            gs.items[flowers].set_stack_count(3);
+            gs.characters[cn].item[0] = flowers as u32;
+
+            use_driver(gs, cn, flowers, true);
+            use_driver(gs, cn, flowers, true);
+            assert_eq!(gs.characters[cn].citem, worn as u32);
+            assert_eq!(gs.items[worn].stack_count(), 1);
+            assert_eq!(gs.characters[cn].item[0], flowers as u32);
+            assert_eq!(gs.items[flowers].stack_count(), 1);
+
+            let brewed = gs.characters[cn].item[1] as usize;
+            assert_eq!(gs.items[brewed].temp as usize, IT_HEALING_POTION);
+            assert_eq!(gs.items[brewed].future3[ITEM_FLASK_USES_IDX], 1);
+            assert_eq!(gs.items[brewed].stack_count(), 2);
+            assert_eq!(gs.characters[cn].item[2], 0);
+
+            // Drinking from a stack of final-use potions breaks the flask without
+            // destroying the remaining potions in the stack.
+            gs.items[brewed].future3[ITEM_FLASK_USES_IDX] = FLASK_MAX_USES - 1;
+            use_driver(gs, cn, brewed, true);
+            assert_eq!(gs.characters[cn].item[1], brewed as u32);
+            assert_eq!(gs.items[brewed].stack_count(), 1);
+            assert_eq!(gs.characters[cn].item[2], 0);
+        });
     }
 }
