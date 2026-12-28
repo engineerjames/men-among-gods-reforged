@@ -3,7 +3,8 @@ use crate::game_state::GameState;
 use crate::god::God;
 use core::constants::{
     CharacterFlags, FLASK_MAX_USES, IT_FLASK, IT_HEALING_POTION, IT_MANA_POTION, IT_PURPLE_FLOWER,
-    IT_RED_FLOWER, ITEM_FLASK_USES_IDX, ItemFlags, POTION_TEMPLATE_IDS, USE_EMPTY,
+    IT_RED_FLOWER, ITEM_FLASK_USES_IDX, ITEM_STACK_MAX_IDX, ItemFlags, POTION_TEMPLATE_IDS,
+    USE_EMPTY,
 };
 use core::string_operations::c_string_to_str;
 
@@ -104,6 +105,7 @@ fn empty_consumed_potion(gs: &mut GameState, cn: usize, item_idx: usize) -> bool
     flask.x = 0;
     flask.y = 0;
     flask.flags |= ItemFlags::IF_UPDATE.bits();
+    flask.future3[ITEM_STACK_MAX_IDX] = 0;
     flask.future3[ITEM_FLASK_USES_IDX] = uses;
     gs.items[item_idx] = flask;
     gs.do_character_log(
@@ -228,7 +230,10 @@ fn restore_stack(gs: &mut GameState, cn: usize, slot: StackSlot, (rest, single):
     let now = slot.get(gs, cn);
     slot.set(gs, cn, rest);
     gs.characters[cn].set_do_update_flags();
-    if now != 0 && !(now == single && gs.merge_item_stack(single, rest, 0) > 0) {
+    if now != 0
+        && gs.items[now].used != USE_EMPTY
+        && !(now == single && gs.merge_item_stack(single, rest, 0) > 0)
+    {
         gs.stash_loose_item(cn, now);
     }
 }

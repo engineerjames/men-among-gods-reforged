@@ -5,8 +5,8 @@
 # Flowers, coconut, lizard's tooth, mugs of water / holy water and mushroom.
 - {ids: "18,46,140-142,197-199,294,205,206,464,465,1113", set-max-stack: 10}
 
-# Healing, mana, stat, life and golem potions.
-- {ids: "101,102,127,131,135,148,224,273,274,449,1116,1117", set-max-stack: 10}
+# Empty flask, healing, mana, stat, life and golem potions.
+- {ids: "100,101,102,127,131,135,148,224,273,274,449,1116,1117", set-max-stack: 10}
 
 # Labyrinth potions and pills.
 - {ids: "635,637,639,641,648,649", set-max-stack: 10}
