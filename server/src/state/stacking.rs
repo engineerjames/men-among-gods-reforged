@@ -640,12 +640,71 @@ pub(crate) mod tests {
             }
         }
         assert!(stackable > 0, "no stackable templates in the seed world");
-        for tid in [206, 267, 464, 465, 833] {
+        for tid in [100, 206, 267, 464, 465, 833] {
             assert_eq!(
                 seed.item_templates[tid].stack_limit(),
                 10,
                 "template {tid} should be stackable up to 10 in the seed world"
             );
         }
+    }
+
+    #[test]
+    fn worn_flasks_stack_by_wear_and_brew_or_break_cleanly() {
+        use core::constants::{
+            FLASK_MAX_USES, IT_HEALING_POTION, IT_RED_FLOWER, ITEM_FLASK_USES_IDX,
+        };
+
+        with_test_gs(|gs| {
+            let (cn, _nr) = add_test_player(gs);
+            for tid in [IT_FLASK, IT_RED_FLOWER, IT_HEALING_POTION] {
+                gs.item_templates[tid].used = USE_ACTIVE;
+                gs.item_templates[tid].flags = (ItemFlags::IF_TAKE | ItemFlags::IF_USE).bits();
+                gs.item_templates[tid].future3[ITEM_STACK_MAX_IDX] = 10;
+            }
+            gs.item_templates[IT_FLASK].flags |= ItemFlags::IF_USESPECIAL.bits();
+            gs.item_templates[IT_FLASK].driver = 4;
+            gs.item_templates[IT_HEALING_POTION].flags |= ItemFlags::IF_USEDESTROY.bits();
+
+            // Flasks with matching wear stack; differing wear stays separate.
+            let fresh = God::create_item(gs, IT_FLASK).unwrap();
+            let fresh2 = God::create_item(gs, IT_FLASK).unwrap();
+            let worn = God::create_item(gs, IT_FLASK).unwrap();
+            gs.items[worn].future3[ITEM_FLASK_USES_IDX] = 1;
+            assert!(gs.items_stack(fresh, fresh2));
+            assert!(!gs.items_stack(fresh, worn));
+
+            // Holding a stack of worn flasks on the cursor and clicking a stack of flowers
+            // brews a potion with the same wear and leaves both stacks intact.
+            gs.items[worn].carried = cn as u16;
+            gs.items[worn].set_stack_count(3);
+            gs.characters[cn].citem = worn as u32;
+
+            let flowers = God::create_item(gs, IT_RED_FLOWER).unwrap();
+            gs.items[flowers].carried = cn as u16;
+            gs.items[flowers].set_stack_count(3);
+            gs.characters[cn].item[0] = flowers as u32;
+
+            use_driver(gs, cn, flowers, true);
+            use_driver(gs, cn, flowers, true);
+            assert_eq!(gs.characters[cn].citem, worn as u32);
+            assert_eq!(gs.items[worn].stack_count(), 1);
+            assert_eq!(gs.characters[cn].item[0], flowers as u32);
+            assert_eq!(gs.items[flowers].stack_count(), 1);
+
+            let brewed = gs.characters[cn].item[1] as usize;
+            assert_eq!(gs.items[brewed].temp as usize, IT_HEALING_POTION);
+            assert_eq!(gs.items[brewed].future3[ITEM_FLASK_USES_IDX], 1);
+            assert_eq!(gs.items[brewed].stack_count(), 2);
+            assert_eq!(gs.characters[cn].item[2], 0);
+
+            // Drinking from a stack of final-use potions breaks the flask without
+            // destroying the remaining potions in the stack.
+            gs.items[brewed].future3[ITEM_FLASK_USES_IDX] = FLASK_MAX_USES - 1;
+            use_driver(gs, cn, brewed, true);
+            assert_eq!(gs.characters[cn].item[1], brewed as u32);
+            assert_eq!(gs.items[brewed].stack_count(), 1);
+            assert_eq!(gs.characters[cn].item[2], 0);
+        });
     }
 }
