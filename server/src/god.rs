@@ -128,6 +128,7 @@ impl God {
         let template_copy = gs.item_templates[template_id];
         gs.items[free_item_id] = template_copy;
         gs.items[free_item_id].temp = template_id as u16;
+        gs.items[free_item_id].future3[core::constants::ITEM_STACK_MAX_IDX] = 0;
 
         Some(free_item_id)
     }
