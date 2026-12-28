@@ -548,7 +548,7 @@ impl Server {
         self.world_action_save_tx = Some(world_action_save_tx);
         self.world_action_save_rx = Some(world_action_save_rx);
 
-        // Spawn the unified admin watcher (no-op when all queues are disabled).
+        // Spawn the unified admin watcher.
         self.admin_watcher = AdminWatcher::spawn();
 
         log::info!(

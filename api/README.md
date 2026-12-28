@@ -510,9 +510,8 @@ server. This is intended for trusted operators using the bundled
 Set `MAG_ADMIN_API_TOKEN` to a random secret of at least 32 bytes
 (`openssl rand -hex 32` is fine). When the variable is missing or shorter
 than 32 bytes, no `/admin` routes are mounted and the API logs a warning at
-startup. The matching server-side reload watcher reads the same token only to
-honour `MAG_ADMIN_RELOAD_DISABLED=1` as an emergency lockdown switch — it
-never validates tokens (the API is the only authoriser).
+startup. The API is the only authoriser; the server-side admin watcher polls
+Valkey queues directly without validating tokens.
 
 ## Authentication
 

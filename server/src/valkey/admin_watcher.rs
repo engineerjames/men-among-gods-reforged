@@ -25,24 +25,6 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// Environment variable that disables template and text reload polling.
-pub const DISABLE_RELOAD_ENV: &str = "MAG_ADMIN_RELOAD_DISABLED";
-
-/// Environment variable that disables map patch polling.
-pub const DISABLE_MAP_PATCH_ENV: &str = "MAG_ADMIN_MAP_PATCH_DISABLED";
-
-/// Environment variable that disables item patch polling.
-pub const DISABLE_ITEM_PATCH_ENV: &str = "MAG_ADMIN_ITEM_PATCH_DISABLED";
-
-/// Environment variable that disables character patch polling.
-pub const DISABLE_CHAR_PATCH_ENV: &str = "MAG_ADMIN_CHAR_PATCH_DISABLED";
-
-/// Environment variable that disables world action polling.
-pub const DISABLE_WORLD_ACTION_ENV: &str = "MAG_ADMIN_WORLD_ACTION_DISABLED";
-
-/// Environment variable that disables live ban action polling.
-pub const DISABLE_BAN_ACTION_ENV: &str = "MAG_ADMIN_BAN_ACTION_DISABLED";
-
 /// Base polling interval for patch and action queues.
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
 
@@ -77,99 +59,6 @@ pub enum AdminStatusKind {
     ItemPatch,
     /// Character patch status.
     CharacterPatch,
-}
-
-/// Feature toggles determining which admin queues the watcher polls.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct AdminWatcherConfig {
-    /// Poll template reload requests (`game:template:reload_request`).
-    pub template_reload: bool,
-    /// Poll text reload requests (`game:text:reload_request`).
-    pub text_reload: bool,
-    /// Poll static map patch queue and reload markers.
-    pub map_patch: bool,
-    /// Poll runtime item patch queue and reload markers.
-    pub item_patch: bool,
-    /// Poll runtime character patch queue and reload markers.
-    pub character_patch: bool,
-    /// Poll admin world actions.
-    pub world_action: bool,
-    /// Poll live ban enforcement actions.
-    pub ban_action: bool,
-}
-
-impl AdminWatcherConfig {
-    /// Resolve watcher flags from process environment variables.
-    ///
-    /// # Returns
-    ///
-    /// * Configuration reflecting the `MAG_ADMIN_*_DISABLED` toggles.
-    pub fn from_env() -> Self {
-        let reload_disabled = env_flag_enabled(DISABLE_RELOAD_ENV);
-        let map_patch_disabled = env_flag_enabled(DISABLE_MAP_PATCH_ENV);
-        let item_patch_disabled = env_flag_enabled(DISABLE_ITEM_PATCH_ENV);
-        let char_patch_disabled = env_flag_enabled(DISABLE_CHAR_PATCH_ENV);
-        let world_action_disabled = env_flag_enabled(DISABLE_WORLD_ACTION_ENV);
-        let ban_action_disabled = env_flag_enabled(DISABLE_BAN_ACTION_ENV);
-
-        if reload_disabled {
-            log::info!(
-                "Template and text reload polling disabled via {} env var",
-                DISABLE_RELOAD_ENV
-            );
-        }
-        if map_patch_disabled {
-            log::info!(
-                "Map patch polling disabled via {} env var",
-                DISABLE_MAP_PATCH_ENV
-            );
-        }
-        if item_patch_disabled {
-            log::info!(
-                "Item patch polling disabled via {} env var",
-                DISABLE_ITEM_PATCH_ENV
-            );
-        }
-        if char_patch_disabled {
-            log::info!(
-                "Character patch polling disabled via {} env var",
-                DISABLE_CHAR_PATCH_ENV
-            );
-        }
-        if world_action_disabled {
-            log::info!(
-                "World action polling disabled via {} env var",
-                DISABLE_WORLD_ACTION_ENV
-            );
-        }
-        if ban_action_disabled {
-            log::info!(
-                "Ban action polling disabled via {} env var",
-                DISABLE_BAN_ACTION_ENV
-            );
-        }
-
-        Self {
-            template_reload: !reload_disabled,
-            text_reload: !reload_disabled,
-            map_patch: !map_patch_disabled,
-            item_patch: !item_patch_disabled,
-            character_patch: !char_patch_disabled,
-            world_action: !world_action_disabled,
-            ban_action: !ban_action_disabled,
-        }
-    }
-
-    /// Return whether at least one admin queue is enabled.
-    pub fn any_enabled(&self) -> bool {
-        self.template_reload
-            || self.text_reload
-            || self.map_patch
-            || self.item_patch
-            || self.character_patch
-            || self.world_action
-            || self.ban_action
-    }
 }
 
 /// Event emitted by [`AdminWatcher`] to the main tick loop.
@@ -226,41 +115,19 @@ pub struct AdminWatcher {
 }
 
 impl AdminWatcher {
-    /// Spawn the unified admin watcher thread using environment configuration.
-    ///
-    /// Returns `None` when every admin queue is disabled or if the OS thread
-    /// cannot be spawned.
+    /// Spawn the unified admin watcher thread.
     ///
     /// # Returns
     ///
     /// * `Some(AdminWatcher)` when started.
-    /// * `None` when disabled or unable to spawn.
+    /// * `None` if the OS thread cannot be spawned.
     pub fn spawn() -> Option<Self> {
-        Self::spawn_with_config(AdminWatcherConfig::from_env())
-    }
-
-    /// Spawn the unified admin watcher with an explicit configuration.
-    ///
-    /// # Arguments
-    ///
-    /// * `config` - Queue enablement flags.
-    ///
-    /// # Returns
-    ///
-    /// * `Some(AdminWatcher)` when started.
-    /// * `None` when all queues are disabled or thread startup fails.
-    pub fn spawn_with_config(config: AdminWatcherConfig) -> Option<Self> {
-        if !config.any_enabled() {
-            log::info!("Admin watcher disabled (all admin queues disabled)");
-            return None;
-        }
-
         let (event_tx, event_rx) = mpsc::channel();
         let (shutdown_tx, shutdown_rx) = mpsc::channel();
 
         let handle = thread::Builder::new()
             .name("admin-watcher".into())
-            .spawn(move || watcher_loop(config, event_tx, shutdown_rx))
+            .spawn(move || watcher_loop(event_tx, shutdown_rx))
             .ok()?;
 
         log::info!("Admin watcher started");
@@ -332,11 +199,7 @@ enum PollSlot {
     BanActionQueue,
 }
 
-fn watcher_loop(
-    config: AdminWatcherConfig,
-    tx: Sender<AdminEvent>,
-    shutdown_rx: Receiver<()>,
-) {
+fn watcher_loop(tx: Sender<AdminEvent>, shutdown_rx: Receiver<()>) {
     // Connect lazily so the watcher survives a transient Valkey outage.
     let mut con: Option<redis::Connection> = None;
     let mut tick: u32 = 0;
@@ -361,7 +224,7 @@ fn watcher_loop(
         }
 
         let conn = con.as_mut().expect("connection just initialized");
-        match poll_once(conn, config, poll_slow, &tx) {
+        match poll_once(conn, poll_slow, &tx) {
             Ok(true) => {}
             Ok(false) => {
                 log::info!("admin watcher: receiver dropped, exiting");
@@ -377,61 +240,49 @@ fn watcher_loop(
 
 fn poll_once(
     conn: &mut redis::Connection,
-    config: AdminWatcherConfig,
     poll_slow: bool,
     tx: &Sender<AdminEvent>,
 ) -> Result<bool, String> {
     let mut pipe = redis::pipe();
     let mut slots = Vec::with_capacity(10);
 
-    if poll_slow && config.template_reload {
+    if poll_slow {
         pipe.cmd("GETDEL").arg(RELOAD_REQUEST_KEY);
         slots.push(PollSlot::TemplateReloadRequest);
-    }
-    if poll_slow && config.text_reload {
         pipe.cmd("GETDEL").arg(TEXT_RELOAD_REQUEST_KEY);
         slots.push(PollSlot::TextReloadRequest);
     }
-    if config.map_patch {
-        pipe.cmd("GETDEL").arg(MAP_PATCH_REQUEST_KEY);
-        slots.push(PollSlot::MapPatchRequest);
-        pipe.cmd("LPOP")
-            .arg(MAP_PATCH_QUEUE_KEY)
-            .arg(PATCH_DRAIN_BATCH);
-        slots.push(PollSlot::MapPatchQueue);
-    }
-    if config.item_patch {
-        pipe.cmd("GETDEL").arg(ITEM_PATCH_REQUEST_KEY);
-        slots.push(PollSlot::ItemPatchRequest);
-        pipe.cmd("LPOP")
-            .arg(ITEM_PATCH_QUEUE_KEY)
-            .arg(PATCH_DRAIN_BATCH);
-        slots.push(PollSlot::ItemPatchQueue);
-    }
-    if config.character_patch {
-        pipe.cmd("GETDEL").arg(CHARACTER_PATCH_REQUEST_KEY);
-        slots.push(PollSlot::CharacterPatchRequest);
-        pipe.cmd("LPOP")
-            .arg(CHARACTER_PATCH_QUEUE_KEY)
-            .arg(PATCH_DRAIN_BATCH);
-        slots.push(PollSlot::CharacterPatchQueue);
-    }
-    if config.world_action {
-        pipe.cmd("LPOP")
-            .arg(WORLD_ACTION_QUEUE_KEY)
-            .arg(ACTION_DRAIN_BATCH);
-        slots.push(PollSlot::WorldActionQueue);
-    }
-    if config.ban_action {
-        pipe.cmd("LPOP")
-            .arg(BAN_ACTION_QUEUE_KEY)
-            .arg(ACTION_DRAIN_BATCH);
-        slots.push(PollSlot::BanActionQueue);
-    }
 
-    if slots.is_empty() {
-        return Ok(true);
-    }
+    pipe.cmd("GETDEL").arg(MAP_PATCH_REQUEST_KEY);
+    slots.push(PollSlot::MapPatchRequest);
+    pipe.cmd("LPOP")
+        .arg(MAP_PATCH_QUEUE_KEY)
+        .arg(PATCH_DRAIN_BATCH);
+    slots.push(PollSlot::MapPatchQueue);
+
+    pipe.cmd("GETDEL").arg(ITEM_PATCH_REQUEST_KEY);
+    slots.push(PollSlot::ItemPatchRequest);
+    pipe.cmd("LPOP")
+        .arg(ITEM_PATCH_QUEUE_KEY)
+        .arg(PATCH_DRAIN_BATCH);
+    slots.push(PollSlot::ItemPatchQueue);
+
+    pipe.cmd("GETDEL").arg(CHARACTER_PATCH_REQUEST_KEY);
+    slots.push(PollSlot::CharacterPatchRequest);
+    pipe.cmd("LPOP")
+        .arg(CHARACTER_PATCH_QUEUE_KEY)
+        .arg(PATCH_DRAIN_BATCH);
+    slots.push(PollSlot::CharacterPatchQueue);
+
+    pipe.cmd("LPOP")
+        .arg(WORLD_ACTION_QUEUE_KEY)
+        .arg(ACTION_DRAIN_BATCH);
+    slots.push(PollSlot::WorldActionQueue);
+
+    pipe.cmd("LPOP")
+        .arg(BAN_ACTION_QUEUE_KEY)
+        .arg(ACTION_DRAIN_BATCH);
+    slots.push(PollSlot::BanActionQueue);
 
     let values: Vec<Value> = pipe
         .query(conn)
@@ -714,12 +565,6 @@ fn decode_lpop_batch(value: Value, key: &str) -> Result<Vec<Vec<u8>>, String> {
     redis::from_redis_value(value).map_err(|error| format!("decode LPOP {key}: {error}"))
 }
 
-fn env_flag_enabled(var: &str) -> bool {
-    std::env::var(var)
-        .map(|value| matches!(value.to_lowercase().as_str(), "1" | "true" | "yes"))
-        .unwrap_or(false)
-}
-
 fn parse_template_reload_payload(raw: &str) -> Option<ParsedTemplateReload> {
     let request_id = extract_string_field(raw, "request_id")?;
     let reload_items = raw.contains("\"items\"");
@@ -978,32 +823,8 @@ mod tests {
     }
 
     #[test]
-    fn disabled_config_does_not_spawn_thread() {
-        let config = AdminWatcherConfig {
-            template_reload: false,
-            text_reload: false,
-            map_patch: false,
-            item_patch: false,
-            character_patch: false,
-            world_action: false,
-            ban_action: false,
-        };
-        assert!(!config.any_enabled());
-        assert!(AdminWatcher::spawn_with_config(config).is_none());
-    }
-
-    #[test]
     fn shutdown_wakes_watcher_promptly_and_is_idempotent() {
-        let config = AdminWatcherConfig {
-            template_reload: true,
-            text_reload: false,
-            map_patch: false,
-            item_patch: false,
-            character_patch: false,
-            world_action: false,
-            ban_action: false,
-        };
-        let mut watcher = AdminWatcher::spawn_with_config(config).expect("spawn watcher");
+        let mut watcher = AdminWatcher::spawn().expect("spawn watcher");
         let started = Instant::now();
         watcher.shutdown();
         watcher.shutdown();

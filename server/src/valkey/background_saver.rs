@@ -112,7 +112,7 @@ pub struct SaveCompletion {
 /// Returned by [`spawn`].  Stores the bounded `mpsc` sender and the thread join
 /// handle so the owner can enqueue [`SaveJob`]s and join on shutdown.
 pub struct BackgroundSaver {
-    tx: mpsc::SyncSender<SaveJob>,
+    tx: Option<mpsc::SyncSender<SaveJob>>,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -127,7 +127,11 @@ impl BackgroundSaver {
     ///
     /// * `job` - The [`SaveJob`] to send.
     pub fn send(&self, job: SaveJob) {
-        match self.tx.try_send(job) {
+        let Some(tx) = self.tx.as_ref() else {
+            log::error!("Failed to send save job to background saver: channel closed");
+            return;
+        };
+        match tx.try_send(job) {
             Ok(()) => {}
             Err(mpsc::TrySendError::Full(_)) => {
                 log::warn!(
@@ -142,7 +146,10 @@ impl BackgroundSaver {
 
     /// Enqueue a save job without blocking and report whether the saver accepted it.
     pub fn send_checked(&self, job: SaveJob) -> Result<(), String> {
-        self.tx.try_send(job).map_err(|err| match err {
+        let Some(tx) = self.tx.as_ref() else {
+            return Err("background saver channel closed".to_owned());
+        };
+        tx.try_send(job).map_err(|err| match err {
             mpsc::TrySendError::Full(_) => "background saver queue full".to_owned(),
             mpsc::TrySendError::Disconnected(_) => "background saver channel closed".to_owned(),
         })
@@ -159,9 +166,11 @@ impl BackgroundSaver {
     /// * `Ok(())` once the flush is acknowledged.
     /// * `Err` if the background thread has already exited.
     pub fn flush(&self) -> Result<(), String> {
+        let Some(tx) = self.tx.as_ref() else {
+            return Err("Background saver flush: channel closed".to_owned());
+        };
         let (ack_tx, ack_rx) = mpsc::channel();
-        self.tx
-            .send(SaveJob::Flush(ack_tx))
+        tx.send(SaveJob::Flush(ack_tx))
             .map_err(|_| "Background saver flush: channel closed".to_owned())?;
         ack_rx
             .recv()
@@ -170,11 +179,15 @@ impl BackgroundSaver {
 
     /// Signal the background thread to stop and block until it exits.
     ///
+    /// Drops the sender so the worker drains any already-queued jobs in FIFO
+    /// order and exits without ever blocking on a full bounded channel.
     /// Safe to call multiple times — subsequent calls are no-ops after
     /// the join handle has been consumed.  Also called automatically by
     /// the [`Drop`] implementation.
     pub fn shutdown(&mut self) {
-        let _ = self.tx.send(SaveJob::Shutdown);
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.try_send(SaveJob::Shutdown);
+        }
         if let Some(handle) = self.handle.take()
             && let Err(e) = handle.join()
         {
@@ -213,7 +226,7 @@ pub fn spawn() -> BackgroundSaver {
         .expect("Failed to spawn background saver thread");
 
     BackgroundSaver {
-        tx,
+        tx: Some(tx),
         handle: Some(handle),
     }
 }
@@ -467,7 +480,7 @@ mod tests {
             .unwrap();
 
         let saver = BackgroundSaver {
-            tx,
+            tx: Some(tx),
             handle: Some(handle),
         };
 
@@ -492,7 +505,7 @@ mod tests {
             .unwrap();
 
         let mut saver = BackgroundSaver {
-            tx,
+            tx: Some(tx),
             handle: Some(handle),
         };
 
@@ -500,11 +513,15 @@ mod tests {
         saver.shutdown(); // second call is a no-op
     }
 
-    /// A full bounded queue returns an error without blocking the tick thread.
+    /// A full bounded queue returns an error without blocking the tick thread,
+    /// and dropping the saver does not block on a full queue.
     #[test]
     fn send_checked_errors_when_queue_is_full() {
         let (tx, _rx) = mpsc::sync_channel::<SaveJob>(1);
-        let saver = BackgroundSaver { tx, handle: None };
+        let saver = BackgroundSaver {
+            tx: Some(tx),
+            handle: None,
+        };
 
         assert!(saver.send_checked(SaveJob::Characters(vec![])).is_ok());
         let err = saver
