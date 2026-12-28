@@ -1,18 +1,15 @@
-//! Background capacity monitor for the server's fixed-size data tables.
+//! Periodic capacity monitor for the server's fixed-size data tables.
 //!
 //! Characters, items, effects, templates and player slots all live in
 //! fixed-size arrays whose limits are compile-time constants. If any of them
 //! fills up, the server can no longer create new entries. This module gives
 //! early warning: every [`CHECK_INTERVAL_TICKS`] the tick loop counts the
-//! in-use slots (a cheap linear scan) and hands the resulting
-//! [`CapacityReport`] to a dedicated thread, which logs the fill percentage
-//! of every table and escalates the log level as tables approach their limit.
+//! in-use slots (a cheap linear scan) and logs the fill percentage of every
+//! table, escalating the log level as tables approach their limit.
 
 use core::constants::{
     MAXCHARS, MAXEFFECT, MAXITEM, MAXPLAYER, MAXTCHARS, MAXTITEM, TICKS, USE_EMPTY,
 };
-use std::sync::mpsc::{self, Sender};
-use std::thread::{self, JoinHandle};
 
 use crate::game_state::GameState;
 
@@ -156,7 +153,7 @@ impl CapacityReport {
 
     /// Log the report: one summary line, plus one line per table at or above
     /// the warning thresholds.
-    fn log(&self) {
+    pub fn log(&self) {
         let summary = self
             .samples
             .iter()
@@ -184,67 +181,6 @@ impl CapacityReport {
                 ),
             }
         }
-    }
-}
-
-/// Handle for the capacity monitor thread.
-pub struct CapacityMonitor {
-    tx: Option<Sender<CapacityReport>>,
-    handle: Option<JoinHandle<()>>,
-}
-
-impl CapacityMonitor {
-    /// Spawn the monitor thread.
-    ///
-    /// # Returns
-    ///
-    /// * `Some(CapacityMonitor)` on success, `None` if the thread cannot start.
-    pub fn spawn() -> Option<Self> {
-        let (tx, rx) = mpsc::channel::<CapacityReport>();
-        let handle = thread::Builder::new()
-            .name("capacity-monitor".into())
-            .spawn(move || {
-                while let Ok(report) = rx.recv() {
-                    report.log();
-                }
-            })
-            .ok()?;
-
-        log::info!(
-            "Capacity monitor started (every {} s)",
-            CHECK_INTERVAL_TICKS / TICKS as u32
-        );
-        Some(Self {
-            tx: Some(tx),
-            handle: Some(handle),
-        })
-    }
-
-    /// Queue a report for logging; non-blocking.
-    ///
-    /// # Arguments
-    ///
-    /// * `report` - The report to log on the monitor thread.
-    pub fn submit(&self, report: CapacityReport) {
-        if let Some(tx) = &self.tx
-            && tx.send(report).is_err()
-        {
-            log::warn!("Capacity monitor thread is no longer running");
-        }
-    }
-
-    /// Stop the thread after it drains pending reports and join it.
-    pub fn shutdown(&mut self) {
-        self.tx.take();
-        if let Some(handle) = self.handle.take() {
-            let _ = handle.join();
-        }
-    }
-}
-
-impl Drop for CapacityMonitor {
-    fn drop(&mut self) {
-        self.shutdown();
     }
 }
 
@@ -294,15 +230,5 @@ mod tests {
         assert_eq!(sample(89, 100).severity(), Severity::Warning);
         assert_eq!(sample(90, 100).severity(), Severity::Critical);
         assert_eq!(sample(100, 100).severity(), Severity::Critical);
-    }
-
-    #[test]
-    fn monitor_accepts_reports_and_shuts_down_twice() {
-        let mut monitor = CapacityMonitor::spawn().expect("spawn");
-        monitor.submit(CapacityReport {
-            samples: vec![sample(1, 10)],
-        });
-        monitor.shutdown();
-        monitor.shutdown();
     }
 }

@@ -119,7 +119,6 @@ services:
       SERVER_TLS_CERT: /certs/server.crt
       SERVER_TLS_KEY: /certs/server.key
       MAG_ADMIN_API_TOKEN: ${MAG_ADMIN_API_TOKEN:-}
-      MAG_ADMIN_RELOAD_DISABLED: ${MAG_ADMIN_RELOAD_DISABLED:-}
       MAG_PLAYTEST: ${MAG_PLAYTEST:-}
       MAG_GOD_PASSWORD: ${MAG_GOD_PASSWORD:?MAG_GOD_PASSWORD is required}
       MAG_LOG_DIR: /var/mag/logs

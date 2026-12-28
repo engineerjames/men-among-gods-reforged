@@ -21,11 +21,11 @@ use crate::tls::{self, GameStream};
 use crate::{driver, player, populate};
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
+use server::valkey::admin_watcher::{AdminEvent, AdminWatcher};
 use server::valkey::background_saver::{self, BackgroundSaver, SaveCompletion, SaveJob};
 use server::valkey::tick_worker::{
-    ActionStatusRequest, AdminReloadRequest, AdminReloadResult, AdminStatusKind, BanWriteAction,
-    BanWriteResult, LoginFailure, LoginFailureKind, LoginRequest, LoginResolution, TickValkeyEvent,
-    TickValkeyWorker,
+    ActionStatusRequest, AdminStatusKind, BanWriteAction, BanWriteResult, LoginFailure,
+    LoginFailureKind, LoginRequest, LoginResolution, TickValkeyEvent, TickValkeyWorker,
 };
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 
@@ -319,33 +319,9 @@ pub struct Server {
     /// Background saver handle (only present when using Valkey backend).
     background_saver: Option<BackgroundSaver>,
 
-    /// Background watcher that surfaces admin-issued template reload
-    /// requests to the tick loop.
-    template_reload_watcher: Option<server::valkey::template_reload::TemplateReloadWatcher>,
-
-    /// Background watcher that surfaces admin-issued text reload requests to
-    /// the tick loop.
-    text_reload_watcher: Option<server::valkey::text_reload::TextReloadWatcher>,
-
-    /// Background watcher that surfaces admin-issued map-tile patches to
-    /// the tick loop.
-    map_patch_watcher: Option<server::valkey::map_patch::MapPatchWatcher>,
-
-    /// Background watcher that surfaces admin-issued item patches to the
-    /// tick loop.
-    item_patch_watcher: Option<server::valkey::item_patch::ItemPatchWatcher>,
-
-    /// Background watcher that surfaces admin-issued character patches to
-    /// the tick loop.
-    character_patch_watcher: Option<server::valkey::character_patch::CharacterPatchWatcher>,
-
-    /// Background watcher that surfaces admin-issued world actions to the
-    /// tick loop.
-    world_action_watcher: Option<server::valkey::world_action::WorldActionWatcher>,
-
-    /// Background watcher that surfaces live ban enforcement actions to the
-    /// tick loop.
-    ban_action_watcher: Option<server::valkey::ban_action::BanActionWatcher>,
+    /// Unified background watcher that polls Valkey for admin reloads,
+    /// live patches, world actions, and live ban actions.
+    admin_watcher: Option<AdminWatcher>,
 
     /// Counter that drives the rotating save schedule (increments each tick
     /// when using Valkey backend).
@@ -354,11 +330,11 @@ pub struct Server {
     /// Ticks since the last public live-status publish.
     live_status_tick_counter: u32,
 
-    /// Background thread that logs how full the fixed-size data tables are.
-    capacity_monitor: Option<crate::capacity_monitor::CapacityMonitor>,
-
-    /// Ticks since the last capacity sample was taken.
+    /// Ticks since the last capacity sample was logged.
     capacity_tick_counter: u32,
+
+    /// Round-robin character index for the periodic wakeup sweep.
+    wakeup_idx: usize,
 
     /// Background worker for Valkey requests initiated by the tick loop.
     tick_valkey_worker: Option<TickValkeyWorker>,
@@ -398,17 +374,11 @@ impl Server {
             net_io_perf_stats: StatisticsBuffer::new(100),
             measurement_interval: 20,
             background_saver: None,
-            template_reload_watcher: None,
-            text_reload_watcher: None,
-            map_patch_watcher: None,
-            item_patch_watcher: None,
-            character_patch_watcher: None,
-            world_action_watcher: None,
-            ban_action_watcher: None,
+            admin_watcher: None,
             save_tick_counter: 0,
             live_status_tick_counter: 0,
-            capacity_monitor: None,
             capacity_tick_counter: 0,
+            wakeup_idx: 1,
             tick_valkey_worker: None,
             next_valkey_request_id: 0,
             world_action_save_tx: None,
@@ -578,30 +548,13 @@ impl Server {
         self.world_action_save_tx = Some(world_action_save_tx);
         self.world_action_save_rx = Some(world_action_save_rx);
 
-        // Spawn the admin template-reload watcher (no-op when disabled).
-        self.template_reload_watcher =
-            server::valkey::template_reload::TemplateReloadWatcher::spawn();
+        // Spawn the unified admin watcher.
+        self.admin_watcher = AdminWatcher::spawn();
 
-        // Spawn the admin text-reload watcher (no-op when disabled).
-        self.text_reload_watcher = server::valkey::text_reload::TextReloadWatcher::spawn();
-
-        // Spawn the admin map-patch watcher (no-op when disabled).
-        self.map_patch_watcher = server::valkey::map_patch::MapPatchWatcher::spawn();
-
-        // Spawn the admin item-patch watcher (no-op when disabled).
-        self.item_patch_watcher = server::valkey::item_patch::ItemPatchWatcher::spawn();
-
-        // Spawn the admin character-patch watcher (no-op when disabled).
-        self.character_patch_watcher =
-            server::valkey::character_patch::CharacterPatchWatcher::spawn();
-
-        // Spawn the admin world-action watcher (no-op when disabled).
-        self.world_action_watcher = server::valkey::world_action::WorldActionWatcher::spawn();
-
-        // Spawn the live ban-action watcher (no-op when disabled).
-        self.ban_action_watcher = server::valkey::ban_action::BanActionWatcher::spawn();
-
-        self.capacity_monitor = crate::capacity_monitor::CapacityMonitor::spawn();
+        log::info!(
+            "Capacity monitor enabled (every {} s)",
+            crate::capacity_monitor::CHECK_INTERVAL_TICKS / core::constants::TICKS as u32
+        );
         // Sample on the first tick so startup fill levels are logged right away.
         self.capacity_tick_counter = crate::capacity_monitor::CHECK_INTERVAL_TICKS;
 
@@ -1038,60 +991,13 @@ impl Server {
                 TickValkeyEvent::BanWriteCompleted { request, result } => {
                     self.apply_ban_write_result(gs, request, result);
                 }
-                TickValkeyEvent::AdminCompleted {
-                    operation,
-                    request_id,
-                    result,
-                } => {
-                    if operation == "admin status" {
-                        if let Err(error) = result {
-                            log::warn!(
-                                "Valkey admin status write for {} failed: {}",
-                                request_id,
-                                error
-                            );
-                        }
-                        continue;
-                    }
-
-                    match result {
-                        Ok(Some(AdminReloadResult::Templates { items, characters })) => {
-                            if let Some(mut items) = items {
-                                let migrated =
-                                    GameState::normalize_legacy_spell_template_timers(&mut items);
-                                log::info!(
-                                    "template reload {}: swapped {} item templates (normalized {} spell timers)",
-                                    request_id,
-                                    items.len(),
-                                    migrated
-                                );
-                                gs.item_templates = items;
-                            }
-                            if let Some(characters) = characters {
-                                log::info!(
-                                    "template reload {}: swapped {} character templates",
-                                    request_id,
-                                    characters.len()
-                                );
-                                gs.character_templates = characters;
-                            }
-                            self.queue_admin_status(AdminStatusKind::Templates, request_id);
-                        }
-                        Ok(Some(AdminReloadResult::BadWords(bad_words))) => {
-                            log::info!(
-                                "text reload {}: swapped {} badwords",
-                                request_id,
-                                bad_words.len()
-                            );
-                            gs.bad_words = bad_words;
-                            self.queue_admin_status(AdminStatusKind::Text, request_id);
-                        }
-                        Ok(None) => {
-                            log::warn!("{} {} returned no data", operation, request_id);
-                        }
-                        Err(error) => {
-                            log::warn!("{} {} failed: {}", operation, request_id, error);
-                        }
+                TickValkeyEvent::AdminStatusCompleted { request_id, result } => {
+                    if let Err(error) = result {
+                        log::warn!(
+                            "Valkey admin status write for {} failed: {}",
+                            request_id,
+                            error
+                        );
                     }
                 }
                 TickValkeyEvent::ActionStatusCompleted { request_id, result } => {
@@ -1282,16 +1188,12 @@ impl Server {
     /// * `gs` - Mutable reference to the unified game state.
     fn wakeup_character(&mut self, gs: &mut GameState) {
         // Wakeup one character per 64 ticks
-        static WAKEUP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
-
-        let mut wakeup_idx = WAKEUP.load(std::sync::atomic::Ordering::Relaxed);
-        if wakeup_idx >= core::constants::MAXCHARS {
-            wakeup_idx = 1;
+        if self.wakeup_idx >= core::constants::MAXCHARS {
+            self.wakeup_idx = 1;
         }
 
-        gs.characters[wakeup_idx].data[92] = core::constants::TICKS * 60;
-
-        WAKEUP.store(wakeup_idx + 1, std::sync::atomic::Ordering::Relaxed);
+        gs.characters[self.wakeup_idx].data[92] = core::constants::TICKS * 60;
+        self.wakeup_idx += 1;
     }
 
     /// Return true if the character `cn` should be considered active.
@@ -1655,24 +1557,20 @@ impl Server {
         }
     }
 
-    /// Periodically count in-use slots in the fixed-size tables and hand the
-    /// result to the capacity monitor thread for logging.
+    /// Periodically count in-use slots in the fixed-size tables and log the
+    /// fill levels.
     ///
     /// # Arguments
     ///
     /// * `gs` - Reference to the unified game state (read-only).
     fn maybe_sample_capacity(&mut self, gs: &GameState) {
-        let Some(monitor) = &self.capacity_monitor else {
-            return;
-        };
-
         self.capacity_tick_counter += 1;
         if self.capacity_tick_counter < crate::capacity_monitor::CHECK_INTERVAL_TICKS {
             return;
         }
         self.capacity_tick_counter = 0;
 
-        monitor.submit(crate::capacity_monitor::CapacityReport::sample(gs));
+        crate::capacity_monitor::CapacityReport::sample(gs).log();
     }
 
     // -----------------------------------------------------------------------
@@ -1724,11 +1622,6 @@ impl Server {
 
     /// Clone and enqueue the data for a single save-rotation cycle.
     ///
-    /// Centralizes the per-cycle data slicing so both the periodic
-    /// rotation ([`Self::maybe_enqueue_background_save`]) and the
-    /// shutdown full-save ([`Self::enqueue_full_save`]) stay in sync
-    /// when cycles are added or reorganized.
-    ///
     /// # Arguments
     ///
     /// * `saver` - Handle to the background saver thread.
@@ -1779,137 +1672,99 @@ impl Server {
         }
     }
 
-    /// Enqueue every save cycle's data in one batch.
-    ///
-    /// Intended for clean shutdown: guarantees that all in-memory
-    /// state (characters, items, effects, globals, map) reaches Valkey
-    /// regardless of where the rotating periodic saver was in its cycle.
-    /// Without this, data types touched late in a rotation can be lost
-    /// when the process exits before the next rotation reaches them
-    /// (e.g. characters are only persisted on cycle 0, once per ~12 min).
-    ///
-    /// Callers should invoke [`BackgroundSaver::flush`] (or
-    /// [`Self::shutdown_background_saver`], which calls `flush` internally)
-    /// after this returns to block until the writes complete.
+    /// Drain pending admin events from the unified watcher and apply them on
+    /// the tick thread, keeping `GameState` single-threaded.
     ///
     /// # Arguments
     ///
-    /// * `gs` - Game state whose slices are cloned and enqueued.
-    pub fn enqueue_full_save(&self, gs: &GameState) {
-        let saver = match &self.background_saver {
-            Some(s) => s,
-            None => return,
-        };
-        for cycle in 0..background_saver::SAVE_CYCLE_COUNT {
-            Self::enqueue_save_cycle(saver, cycle, gs);
-        }
-    }
+    /// * `gs` - Mutable game state to update.
+    pub fn drain_admin_events(&mut self, gs: &mut GameState) {
+        self.drain_world_action_save_completions();
 
-    /// Drain pending admin reload requests and apply them to `gs`.
-    ///
-    /// Each drained request causes the watcher's Valkey connection to be
-    /// reopened here on the tick thread (the watcher only signals; the swap
-    /// runs synchronously on the tick thread to keep `GameState` access
-    /// single-threaded). After applying, an `applied:{ts}` status entry is
-    /// written so the API can confirm completion.
-    ///
-    /// # Arguments
-    ///
-    /// * `gs` - Mutable game state whose template slices will be replaced.
-    pub fn drain_template_reloads(&mut self, _gs: &mut GameState) {
-        let Some(watcher) = self.template_reload_watcher.as_ref() else {
-            return;
-        };
-        while let Some(req) = watcher.try_recv() {
-            let Some(worker) = self.tick_valkey_worker.as_ref() else {
-                log::warn!(
-                    "Dropping template reload {}: Valkey worker unavailable",
-                    req.request_id
-                );
-                continue;
-            };
-            if worker
-                .submit_admin_reload(AdminReloadRequest::Templates(req.clone()))
-                .is_err()
-            {
-                log::warn!("Failed to queue template reload {}", req.request_id);
+        let mut events = Vec::new();
+        if let Some(watcher) = self.admin_watcher.as_ref() {
+            while let Some(event) = watcher.try_recv() {
+                events.push(event);
             }
         }
-    }
 
-    /// Drain pending admin text reload requests and apply them to `gs`.
-    ///
-    /// Each drained request reloads externally managed text data from Valkey on
-    /// the tick thread, preserving single-threaded access to `GameState`.
-    ///
-    /// # Arguments
-    ///
-    /// * `gs` - Mutable game state whose text-data fields will be replaced.
-    pub fn drain_text_reloads(&mut self, _gs: &mut GameState) {
-        let Some(watcher) = self.text_reload_watcher.as_ref() else {
-            return;
-        };
-        while let Some(req) = watcher.try_recv() {
-            let Some(worker) = self.tick_valkey_worker.as_ref() else {
-                log::warn!(
-                    "Dropping text reload {}: Valkey worker unavailable",
-                    req.request_id
-                );
-                continue;
-            };
-            if worker
-                .submit_admin_reload(AdminReloadRequest::Text(req.clone()))
-                .is_err()
-            {
-                log::warn!("Failed to queue text reload {}", req.request_id);
-            }
-        }
-    }
+        let mut any_patch_applied = false;
 
-    /// Drain any pending admin map-tile patches and apply them to `gs.map`.
-    ///
-    /// Called once per tick from the main loop (outside `tick`) so the swap
-    /// runs on the tick thread, keeping `GameState` single-threaded. Each
-    /// [`server::valkey::map_patch::MapPatchEvent::Apply`] overwrites only the static
-    /// fields of the target tile, preserving the dynamic fields (`ch`,
-    /// `to_ch`, `it`, `light`, `dlight`). On
-    /// [`server::valkey::map_patch::MapPatchEvent::ReloadCompleted`] we write the
-    /// `applied` status entry so the API can confirm completion.
-    ///
-    /// # Arguments
-    ///
-    /// * `gs` - Mutable game state whose `map` slice will be patched.
-    pub fn drain_map_patches(&mut self, gs: &mut GameState) {
-        let Some(watcher) = self.map_patch_watcher.as_ref() else {
-            return;
-        };
-
-        let mut any_applied = false;
-        let mut completed_requests: Vec<String> = Vec::new();
-
-        while let Some(event) = watcher.try_recv() {
+        for event in events {
             match event {
-                server::valkey::map_patch::MapPatchEvent::Apply(patch) => {
+                AdminEvent::TemplatesLoaded {
+                    request_id,
+                    items,
+                    characters,
+                } => {
+                    if let Some(mut items) = items {
+                        let migrated =
+                            GameState::normalize_legacy_spell_template_timers(&mut items);
+                        log::info!(
+                            "template reload {}: swapped {} item templates (normalized {} spell timers)",
+                            request_id,
+                            items.len(),
+                            migrated
+                        );
+                        gs.item_templates = items;
+                    }
+                    if let Some(characters) = characters {
+                        log::info!(
+                            "template reload {}: swapped {} character templates",
+                            request_id,
+                            characters.len()
+                        );
+                        gs.character_templates = characters;
+                    }
+                    self.queue_admin_status(AdminStatusKind::Templates, request_id);
+                }
+                AdminEvent::BadWordsLoaded {
+                    request_id,
+                    bad_words,
+                } => {
+                    log::info!(
+                        "text reload {}: swapped {} badwords",
+                        request_id,
+                        bad_words.len()
+                    );
+                    gs.bad_words = bad_words;
+                    self.queue_admin_status(AdminStatusKind::Text, request_id);
+                }
+                AdminEvent::MapPatch(patch) => {
                     if Self::apply_map_patch(gs, &patch) {
-                        any_applied = true;
+                        any_patch_applied = true;
                     }
                 }
-                server::valkey::map_patch::MapPatchEvent::ReloadCompleted { request_id } => {
-                    completed_requests.push(request_id);
+                AdminEvent::MapPatchReloadCompleted { request_id } => {
+                    self.queue_admin_status(AdminStatusKind::MapPatch, request_id);
+                }
+                AdminEvent::ItemPatch(patch) => {
+                    if Self::apply_item_patch(gs, &patch) {
+                        any_patch_applied = true;
+                    }
+                }
+                AdminEvent::ItemPatchReloadCompleted { request_id } => {
+                    self.queue_admin_status(AdminStatusKind::ItemPatch, request_id);
+                }
+                AdminEvent::CharacterPatch(patch) => {
+                    if Self::apply_character_patch(gs, &patch) {
+                        any_patch_applied = true;
+                    }
+                }
+                AdminEvent::CharacterPatchReloadCompleted { request_id } => {
+                    self.queue_admin_status(AdminStatusKind::CharacterPatch, request_id);
+                }
+                AdminEvent::WorldAction(request) => {
+                    self.apply_world_action(gs, request);
+                }
+                AdminEvent::BanAction(request) => {
+                    self.apply_ban_action(gs, request);
                 }
             }
         }
 
-        if any_applied {
+        if any_patch_applied {
             gs.globals.set_dirty(true);
-        }
-
-        if completed_requests.is_empty() {
-            return;
-        }
-
-        for request_id in completed_requests {
-            self.queue_admin_status(AdminStatusKind::MapPatch, request_id);
         }
     }
 
@@ -1947,53 +1802,6 @@ impl Server {
         true
     }
 
-    /// Drain any pending admin item patches and apply them to `gs.items`.
-    ///
-    /// Called once per tick from the main loop. Each
-    /// [`server::valkey::item_patch::ItemPatchEvent::Apply`] overwrites only the
-    /// static authoring fields of the target item, preserving dynamic
-    /// runtime fields (position, damage state, current age/damage,
-    /// runtime sprite override). On
-    /// [`server::valkey::item_patch::ItemPatchEvent::ReloadCompleted`] we write
-    /// the `applied` status entry so the API can confirm completion.
-    ///
-    /// # Arguments
-    ///
-    /// * `gs` - Mutable game state whose `items` slice will be patched.
-    pub fn drain_item_patches(&mut self, gs: &mut GameState) {
-        let Some(watcher) = self.item_patch_watcher.as_ref() else {
-            return;
-        };
-
-        let mut any_applied = false;
-        let mut completed_requests: Vec<String> = Vec::new();
-
-        while let Some(event) = watcher.try_recv() {
-            match event {
-                server::valkey::item_patch::ItemPatchEvent::Apply(patch) => {
-                    if Self::apply_item_patch(gs, &patch) {
-                        any_applied = true;
-                    }
-                }
-                server::valkey::item_patch::ItemPatchEvent::ReloadCompleted { request_id } => {
-                    completed_requests.push(request_id);
-                }
-            }
-        }
-
-        if any_applied {
-            gs.globals.set_dirty(true);
-        }
-
-        if completed_requests.is_empty() {
-            return;
-        }
-
-        for request_id in completed_requests {
-            self.queue_admin_status(AdminStatusKind::ItemPatch, request_id);
-        }
-    }
-
     /// Merge a single patch into `gs.items`, preserving dynamic fields.
     ///
     /// # Arguments
@@ -2013,54 +1821,6 @@ impl Server {
         };
         patch.apply_to(slot);
         true
-    }
-
-    /// Drain any pending admin character patches and apply them to
-    /// `gs.characters`.
-    ///
-    /// Called once per tick from the main loop. Each
-    /// [`server::valkey::character_patch::CharacterPatchEvent::Apply`] overwrites
-    /// only the static authoring fields of the target character,
-    /// preserving dynamic runtime fields (position, combat AI, current
-    /// resources, inventory, networking).
-    ///
-    /// # Arguments
-    ///
-    /// * `gs` - Mutable game state whose `characters` slice will be patched.
-    pub fn drain_character_patches(&mut self, gs: &mut GameState) {
-        let Some(watcher) = self.character_patch_watcher.as_ref() else {
-            return;
-        };
-
-        let mut any_applied = false;
-        let mut completed_requests: Vec<String> = Vec::new();
-
-        while let Some(event) = watcher.try_recv() {
-            match event {
-                server::valkey::character_patch::CharacterPatchEvent::Apply(patch) => {
-                    if Self::apply_character_patch(gs, &patch) {
-                        any_applied = true;
-                    }
-                }
-                server::valkey::character_patch::CharacterPatchEvent::ReloadCompleted {
-                    request_id,
-                } => {
-                    completed_requests.push(request_id);
-                }
-            }
-        }
-
-        if any_applied {
-            gs.globals.set_dirty(true);
-        }
-
-        if completed_requests.is_empty() {
-            return;
-        }
-
-        for request_id in completed_requests {
-            self.queue_admin_status(AdminStatusKind::CharacterPatch, request_id);
-        }
     }
 
     /// Merge a single patch into `gs.characters`, preserving dynamic fields.
@@ -2085,31 +1845,6 @@ impl Server {
         };
         patch.apply_to(slot);
         true
-    }
-
-    /// Drain pending admin world actions and execute them on the tick thread.
-    ///
-    /// Actions are queued by the admin API in Valkey. The watcher only moves
-    /// requests onto an in-process channel; this method performs every
-    /// mutation while `GameState` is owned by the main server loop.
-    ///
-    /// # Arguments
-    ///
-    /// * `gs` - Mutable game state to mutate and persist.
-    pub fn drain_world_actions(&mut self, gs: &mut GameState) {
-        self.drain_world_action_save_completions();
-        let Some(watcher) = self.world_action_watcher.as_ref() else {
-            return;
-        };
-
-        let mut requests = Vec::new();
-        while let Some(request) = watcher.try_recv() {
-            requests.push(request);
-        }
-
-        for request in requests {
-            self.apply_world_action(gs, request);
-        }
     }
 
     fn apply_world_action(
@@ -2236,26 +1971,6 @@ impl Server {
         }
     }
 
-    /// Drain pending live ban actions and execute them on the tick thread.
-    ///
-    /// # Arguments
-    ///
-    /// * `gs` - Mutable game state whose online sessions may be disconnected.
-    pub fn drain_ban_actions(&mut self, gs: &mut GameState) {
-        let Some(watcher) = self.ban_action_watcher.as_ref() else {
-            return;
-        };
-
-        let mut requests = Vec::new();
-        while let Some(request) = watcher.try_recv() {
-            requests.push(request);
-        }
-
-        for request in requests {
-            self.apply_ban_action(gs, request);
-        }
-    }
-
     fn apply_ban_action(
         &mut self,
         gs: &mut GameState,
@@ -2314,37 +2029,9 @@ impl Server {
             log::info!("Stopping tick-loop Valkey worker...");
             worker.shutdown();
         }
-        if let Some(mut watcher) = self.template_reload_watcher.take() {
-            log::info!("Stopping template reload watcher...");
+        if let Some(mut watcher) = self.admin_watcher.take() {
+            log::info!("Stopping admin watcher...");
             watcher.shutdown();
-        }
-        if let Some(mut watcher) = self.text_reload_watcher.take() {
-            log::info!("Stopping text reload watcher...");
-            watcher.shutdown();
-        }
-        if let Some(mut watcher) = self.map_patch_watcher.take() {
-            log::info!("Stopping map patch watcher...");
-            watcher.shutdown();
-        }
-        if let Some(mut watcher) = self.item_patch_watcher.take() {
-            log::info!("Stopping item patch watcher...");
-            watcher.shutdown();
-        }
-        if let Some(mut watcher) = self.character_patch_watcher.take() {
-            log::info!("Stopping character patch watcher...");
-            watcher.shutdown();
-        }
-        if let Some(mut watcher) = self.world_action_watcher.take() {
-            log::info!("Stopping world action watcher...");
-            watcher.shutdown();
-        }
-        if let Some(mut watcher) = self.ban_action_watcher.take() {
-            log::info!("Stopping ban action watcher...");
-            watcher.shutdown();
-        }
-        if let Some(mut monitor) = self.capacity_monitor.take() {
-            log::info!("Stopping capacity monitor...");
-            monitor.shutdown();
         }
         if let Some(mut saver) = self.background_saver.take() {
             log::info!("Flushing pending background save jobs...");

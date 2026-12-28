@@ -121,12 +121,35 @@ pub fn consume_login_ticket(ticket: u64) -> Result<Option<GameLoginTicketMetadat
     }
 
     let mut con = connect()?;
+    consume_login_ticket_with_connection(&mut con, ticket)
+}
+
+/// Atomically consumes a one-time game login ticket using an existing Valkey connection.
+///
+/// # Arguments
+///
+/// * `con` - Open Valkey connection.
+/// * `ticket` - Login ticket value issued by the API.
+///
+/// # Returns
+///
+/// * `Ok(Some(metadata))` when the ticket exists and decodes successfully.
+/// * `Ok(None)` when `ticket` is zero or no ticket key exists.
+/// * `Err(String)` when Valkey access or metadata decoding fails.
+pub fn consume_login_ticket_with_connection(
+    con: &mut redis::Connection,
+    ticket: u64,
+) -> Result<Option<GameLoginTicketMetadata>, String> {
+    if ticket == 0 {
+        return Ok(None);
+    }
+
     let key = format!("game_login_ticket:{}", ticket);
 
     // GETDEL reads and deletes atomically, so a ticket can only be used once.
     let value: Option<Vec<u8>> = redis::cmd("GETDEL")
         .arg(&key)
-        .query(&mut con)
+        .query(con)
         .map_err(|err| format!("Failed to consume login ticket: {err}"))?;
 
     let Some(raw) = value else {
@@ -152,11 +175,30 @@ pub fn consume_login_ticket(ticket: u64) -> Result<Option<GameLoginTicketMetadat
 /// * `Err(String)` when Valkey access or hash parsing fails.
 pub fn load_character(character_id: u64) -> Result<Option<CharacterSummary>, String> {
     let mut con = connect()?;
+    load_character_with_connection(&mut con, character_id)
+}
+
+/// Loads an account-service character summary using an existing Valkey connection.
+///
+/// # Arguments
+///
+/// * `con` - Open Valkey connection.
+/// * `character_id` - API character id to load.
+///
+/// # Returns
+///
+/// * `Ok(Some(CharacterSummary))` when the character hash exists.
+/// * `Ok(None)` when no character hash exists.
+/// * `Err(String)` when Valkey access or hash parsing fails.
+pub fn load_character_with_connection(
+    con: &mut redis::Connection,
+    character_id: u64,
+) -> Result<Option<CharacterSummary>, String> {
     let key = format!("character:{}", character_id);
 
     let raw: redis::Value = redis::cmd("HGETALL")
         .arg(&key)
-        .query(&mut con)
+        .query(con)
         .map_err(|err| format!("Failed to load character from Valkey: {err}"))?;
 
     let character_map: HashMap<String, String> =
@@ -241,14 +283,14 @@ fn derive_character_selection_metadata(character: &Character) -> Option<(Class, 
 ///
 /// * `Ok(())` on success.
 /// * `Err(String)` when connecting to Valkey or updating the hash fails.
-fn set_character_selection_metadata(
+fn set_character_selection_metadata_with_connection(
+    con: &mut redis::Connection,
     character_id: u64,
     class: Class,
     sex: Sex,
     selection_sprite_id: u16,
     rank_index: u8,
 ) -> Result<(), String> {
-    let mut con = connect()?;
     let key = format!("character:{}", character_id);
     redis::cmd("HSET")
         .arg(&key)
@@ -260,7 +302,7 @@ fn set_character_selection_metadata(
         .arg(selection_sprite_id)
         .arg("rank_index")
         .arg(rank_index)
-        .query::<()>(&mut con)
+        .query::<()>(con)
         .map_err(|err| format!("Failed to set character selection metadata: {err}"))
 }
 
@@ -279,11 +321,39 @@ pub fn sync_character_selection_metadata(
     character_id: u64,
     character: &Character,
 ) -> Result<(), String> {
+    let mut con = connect()?;
+    sync_character_selection_metadata_with_connection(&mut con, character_id, character)
+}
+
+/// Derives and writes selection metadata using an existing Valkey connection.
+///
+/// # Arguments
+///
+/// * `con` - Open Valkey connection.
+/// * `character_id` - API character ID whose `character:{id}` hash should be updated.
+/// * `character` - Live gameplay character whose class, sex, and sprite should be mirrored.
+///
+/// # Returns
+///
+/// * `Ok(())` on success.
+/// * `Err(String)` when the metadata cannot be derived or the Valkey update fails.
+pub fn sync_character_selection_metadata_with_connection(
+    con: &mut redis::Connection,
+    character_id: u64,
+    character: &Character,
+) -> Result<(), String> {
     let (class, sex, selection_sprite_id, rank_index) =
         derive_character_selection_metadata(character)
             .ok_or_else(|| "Failed to derive live character selection metadata".to_owned())?;
 
-    set_character_selection_metadata(character_id, class, sex, selection_sprite_id, rank_index)
+    set_character_selection_metadata_with_connection(
+        con,
+        character_id,
+        class,
+        sex,
+        selection_sprite_id,
+        rank_index,
+    )
 }
 
 /// Valkey key holding the API character id that owns gameplay slot `server_id`.
@@ -317,13 +387,33 @@ fn character_slot_owner_key(server_id: u32) -> String {
 /// * `Err(String)` when connecting to Valkey or updating the hash fails.
 pub fn set_character_server_id(character_id: u64, server_id: u32) -> Result<(), String> {
     let mut con = connect()?;
+    set_character_server_id_with_connection(&mut con, character_id, server_id)
+}
+
+/// Persists the linked gameplay `server_id` using an existing Valkey connection.
+///
+/// # Arguments
+///
+/// * `con` - Open Valkey connection.
+/// * `character_id` - API character ID whose `character:{id}` hash should be updated.
+/// * `server_id` - Internal gameplay slot index stored by the server.
+///
+/// # Returns
+///
+/// * `Ok(())` on success.
+/// * `Err(String)` when updating the hash fails.
+pub fn set_character_server_id_with_connection(
+    con: &mut redis::Connection,
+    character_id: u64,
+    server_id: u32,
+) -> Result<(), String> {
     let key = format!("character:{}", character_id);
     redis::pipe()
         .hset(&key, "server_id", server_id)
         .ignore()
         .set(character_slot_owner_key(server_id), character_id)
         .ignore()
-        .query::<()>(&mut con)
+        .query::<()>(con)
         .map_err(|err| format!("Failed to set character server_id: {err}"))
 }
 
@@ -340,6 +430,25 @@ pub fn set_character_server_id(character_id: u64, server_id: u32) -> Result<(), 
 /// * `Err(String)` when Valkey access fails.
 pub fn load_character_slot_owner(server_id: u32) -> Result<Option<u64>, String> {
     let mut con = connect()?;
+    load_character_slot_owner_with_connection(&mut con, server_id)
+}
+
+/// Loads the API character id owning a gameplay slot using an existing Valkey connection.
+///
+/// # Arguments
+///
+/// * `con` - Open Valkey connection.
+/// * `server_id` - Internal gameplay slot index.
+///
+/// # Returns
+///
+/// * `Ok(Some(character_id))` when an owner link exists.
+/// * `Ok(None)` when the slot has no recorded owner (legacy character or NPC).
+/// * `Err(String)` when Valkey access fails.
+pub fn load_character_slot_owner_with_connection(
+    con: &mut redis::Connection,
+    server_id: u32,
+) -> Result<Option<u64>, String> {
     con.get(character_slot_owner_key(server_id))
         .map_err(|err| format!("Failed to load character slot owner: {err}"))
 }
@@ -362,6 +471,24 @@ pub fn load_character_slot_owner(server_id: u32) -> Result<Option<u64>, String> 
 /// * `Err(String)` when Valkey access fails.
 pub fn delete_api_character(character_id: u64) -> Result<(), String> {
     let mut con = connect()?;
+    delete_api_character_with_connection(&mut con, character_id)
+}
+
+/// Deletes an API-side character record and its indexes using an existing Valkey connection.
+///
+/// # Arguments
+///
+/// * `con` - Open Valkey connection.
+/// * `character_id` - API character ID to delete.
+///
+/// # Returns
+///
+/// * `Ok(())` on success (including when the record was already gone).
+/// * `Err(String)` when Valkey access fails.
+pub fn delete_api_character_with_connection(
+    con: &mut redis::Connection,
+    character_id: u64,
+) -> Result<(), String> {
     let key = format!("character:{}", character_id);
     let (account_id, name, server_id): (Option<u64>, Option<String>, Option<u32>) =
         redis::cmd("HMGET")
@@ -369,7 +496,7 @@ pub fn delete_api_character(character_id: u64) -> Result<(), String> {
             .arg("account_id")
             .arg("name")
             .arg("server_id")
-            .query(&mut con)
+            .query(con)
             .map_err(|err| format!("Failed to read character {character_id}: {err}"))?;
 
     let mut pipe = redis::pipe();
@@ -378,18 +505,18 @@ pub fn delete_api_character(character_id: u64) -> Result<(), String> {
             .ignore();
     }
     pipe.del(&key).ignore();
-    pipe.query::<()>(&mut con)
+    pipe.query::<()>(con)
         .map_err(|err| format!("Failed to delete character {character_id}: {err}"))?;
 
     if let Some(name) = name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
         delete_key_if_value_matches(
-            &mut con,
+            con,
             &format!("character:name:{}", name.to_ascii_lowercase()),
             character_id,
         )?;
     }
     if let Some(server_id) = server_id {
-        delete_key_if_value_matches(&mut con, &character_slot_owner_key(server_id), character_id)?;
+        delete_key_if_value_matches(con, &character_slot_owner_key(server_id), character_id)?;
     }
     Ok(())
 }
@@ -437,13 +564,33 @@ fn delete_key_if_value_matches(
 /// * `Ok(None)` when the slot had no API owner.
 /// * `Err(String)` when Valkey access fails.
 pub fn erase_character_slot(server_id: u32) -> Result<Option<u64>, String> {
-    let Some(character_id) = load_character_slot_owner(server_id)? else {
+    let mut con = connect()?;
+    erase_character_slot_with_connection(&mut con, server_id)
+}
+
+/// Removes the API-side character record linked to an erased gameplay slot
+/// using an existing Valkey connection.
+///
+/// # Arguments
+///
+/// * `con` - Open Valkey connection.
+/// * `server_id` - Internal gameplay slot index that was erased.
+///
+/// # Returns
+///
+/// * `Ok(Some(character_id))` when a linked API character was deleted.
+/// * `Ok(None)` when the slot had no API owner.
+/// * `Err(String)` when Valkey access fails.
+pub fn erase_character_slot_with_connection(
+    con: &mut redis::Connection,
+    server_id: u32,
+) -> Result<Option<u64>, String> {
+    let Some(character_id) = load_character_slot_owner_with_connection(con, server_id)? else {
         return Ok(None);
     };
-    delete_api_character(character_id)?;
-    // `delete_api_character` only drops the owner link when the hash still pointed here;
-    // make sure a half-written link never survives the erase.
-    let mut con = connect()?;
+    delete_api_character_with_connection(con, character_id)?;
+    // `delete_api_character_with_connection` only drops the owner link when the hash still pointed
+    // here; make sure a half-written link never survives the erase.
     con.del::<_, ()>(character_slot_owner_key(server_id))
         .map_err(|err| format!("Failed to delete character slot owner: {err}"))?;
     Ok(Some(character_id))

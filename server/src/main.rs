@@ -157,13 +157,7 @@ fn main() -> Result<(), String> {
 
     let mut restart = false;
     while !quit_flag.load(Ordering::SeqCst) {
-        server.drain_template_reloads(&mut gs);
-        server.drain_text_reloads(&mut gs);
-        server.drain_map_patches(&mut gs);
-        server.drain_item_patches(&mut gs);
-        server.drain_character_patches(&mut gs);
-        server.drain_ban_actions(&mut gs);
-        server.drain_world_actions(&mut gs);
+        server.drain_admin_events(&mut gs);
         if let Some(requested_restart) = shutdown::tick(&mut gs) {
             restart = requested_restart;
             log::info!(
@@ -184,9 +178,8 @@ fn main() -> Result<(), String> {
         player::connection::plr_logout(&mut gs, *usnr, *n, LogoutReason::Shutdown);
     }
 
-    log::info!("Enqueueing full save of all game data before shutdown...");
-    server.enqueue_full_save(&gs);
-
+    // Drain and stop background Valkey threads first so no in-flight periodic
+    // save can race with the authoritative final save in `gs.shutdown()`.
     server.shutdown_background_saver();
 
     gs.shutdown();

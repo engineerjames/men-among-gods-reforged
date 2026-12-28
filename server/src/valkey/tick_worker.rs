@@ -1,11 +1,20 @@
 //! Background Valkey worker for operations initiated by the game tick loop.
 //!
-//! The worker owns the blocking Valkey calls and returns owned results through
-//! an in-process channel. The game loop remains the sole owner of `GameState`.
+//! The worker owns a persistent `redis::Connection` for blocking Valkey calls
+//! and returns owned results through an in-process channel. The game loop
+//! remains the sole owner of `GameState`.
 
-use super::{ban, connection};
+pub use super::admin_watcher::AdminStatusKind;
+use super::{admin_watcher, ban, connection};
+use core::ban_action_store::{
+    STATUS_APPLIED as BAN_STATUS_APPLIED, STATUS_RUNNING as BAN_STATUS_RUNNING,
+};
 use core::ban_store::{BanRecord, BanTarget};
 use core::types::{CharacterSummary, api::GameLoginTicketMetadata};
+use core::world_action_store::{
+    STATUS_APPLIED as WORLD_STATUS_APPLIED, STATUS_FAILED as WORLD_STATUS_FAILED,
+    STATUS_RUNNING as WORLD_STATUS_RUNNING,
+};
 use std::fmt;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::thread::{self, JoinHandle};
@@ -89,21 +98,6 @@ impl fmt::Display for TickValkeySendError {
 
 impl std::error::Error for TickValkeySendError {}
 
-/// Valkey status entry written after an admin request is applied.
-#[derive(Clone, Debug)]
-pub enum AdminStatusKind {
-    /// Template reload status.
-    Templates,
-    /// Text reload status.
-    Text,
-    /// Map patch status.
-    MapPatch,
-    /// Item patch status.
-    ItemPatch,
-    /// Character patch status.
-    CharacterPatch,
-}
-
 /// Status update for an admin action whose mutation is owned by the tick thread.
 pub enum ActionStatusRequest {
     /// Mark a world action as running.
@@ -131,22 +125,6 @@ pub enum ActionStatusRequest {
         /// Human-readable outcome.
         message: String,
     },
-}
-
-/// Result payload from an admin reload read.
-///
-/// The worker owns the Valkey data and transfers these vectors to the tick
-/// thread so `GameState` remains single-threaded.
-pub enum AdminReloadResult {
-    /// Loaded template slices requested by the API.
-    Templates {
-        /// Reloaded item templates, when requested.
-        items: Option<Vec<core::types::Item>>,
-        /// Reloaded character templates, when requested.
-        characters: Option<Vec<core::types::Character>>,
-    },
-    /// Loaded externally-managed bad-word text.
-    BadWords(Vec<String>),
 }
 
 /// Result of a durable ban operation.
@@ -188,11 +166,6 @@ pub enum TickValkeyRequest {
     },
     /// Persist or remove a durable ban record.
     BanWrite(BanWriteRequest),
-    /// Load admin-managed data on the worker thread.
-    AdminReload {
-        /// Reload request to execute.
-        request: AdminReloadRequest,
-    },
     /// Write an admin request's applied status off the tick thread.
     AdminStatus {
         /// Status category.
@@ -229,14 +202,12 @@ pub enum TickValkeyEvent {
         /// Result returned by Valkey.
         result: Result<BanWriteResult, String>,
     },
-    /// Completion of an admin reload or status write.
-    AdminCompleted {
-        /// Operation label for diagnostics.
-        operation: &'static str,
-        /// Request identifier when applicable.
+    /// Completion of an admin applied-status write.
+    AdminStatusCompleted {
+        /// Request identifier for diagnostics.
         request_id: String,
-        /// Loaded data or write result.
-        result: Result<Option<AdminReloadResult>, String>,
+        /// Result returned by Valkey.
+        result: Result<(), String>,
     },
     /// Completion of an admin action status write.
     ActionStatusCompleted {
@@ -245,17 +216,6 @@ pub enum TickValkeyEvent {
         /// Result returned by Valkey.
         result: Result<(), String>,
     },
-}
-
-/// Admin data load requested by the tick loop.
-///
-/// The request contains only watcher-owned data and can therefore cross the
-/// worker channel without borrowing the server state.
-pub enum AdminReloadRequest {
-    /// Load item and/or character templates.
-    Templates(super::template_reload::ReloadRequest),
-    /// Load bad words.
-    Text(super::text_reload::TextReloadRequest),
 }
 
 /// Cloneable request sender for Valkey work initiated by the tick thread.
@@ -321,16 +281,6 @@ impl TickValkeyClient {
     ) -> Result<(), TickValkeySendError> {
         self.tx
             .send(TickValkeyRequest::DeleteApiCharacter { character_id })
-            .map_err(|_| TickValkeySendError)
-    }
-
-    /// Queue an admin data load.
-    pub fn submit_admin_reload(
-        &self,
-        request: AdminReloadRequest,
-    ) -> Result<(), TickValkeySendError> {
-        self.tx
-            .send(TickValkeyRequest::AdminReload { request })
             .map_err(|_| TickValkeySendError)
     }
 
@@ -460,14 +410,6 @@ impl TickValkeyWorker {
         self.client().submit_ban_write(request)
     }
 
-    /// Queue an admin data load without waiting for Valkey.
-    pub fn submit_admin_reload(
-        &self,
-        request: AdminReloadRequest,
-    ) -> Result<(), TickValkeySendError> {
-        self.client().submit_admin_reload(request)
-    }
-
     /// Queue an admin applied-status write without waiting for Valkey.
     pub fn submit_admin_status(
         &self,
@@ -522,13 +464,60 @@ impl Drop for TickValkeyWorker {
     }
 }
 
+fn ensure_connection(
+    con: &mut Option<redis::Connection>,
+) -> Result<&mut redis::Connection, String> {
+    if let Some(existing) = con.as_ref()
+        && !redis::ConnectionLike::is_open(existing)
+    {
+        *con = None;
+    }
+    if con.is_none() {
+        *con = Some(connection::connect()?);
+    }
+    Ok(con.as_mut().expect("connection just initialized"))
+}
+
+fn with_connection<T>(
+    con: &mut Option<redis::Connection>,
+    f: impl FnOnce(&mut redis::Connection) -> Result<T, String>,
+) -> Result<T, String> {
+    let conn = ensure_connection(con)?;
+    let result = f(conn);
+    if result.is_err() {
+        *con = None;
+    }
+    result
+}
+
 fn worker_loop(rx: Receiver<TickValkeyRequest>, tx: Sender<TickValkeyEvent>) {
+    let mut con: Option<redis::Connection> = None;
+
     while let Ok(request) = rx.recv() {
         match request {
             TickValkeyRequest::Login(request) => {
+                let result = match ensure_connection(&mut con) {
+                    Ok(conn) => {
+                        let resolved = resolve_login(conn, &request);
+                        if matches!(
+                            resolved,
+                            Err(LoginFailure {
+                                kind: LoginFailureKind::Valkey,
+                                ..
+                            })
+                        ) {
+                            con = None;
+                        }
+                        resolved
+                    }
+                    Err(message) => Err(LoginFailure {
+                        kind: LoginFailureKind::Valkey,
+                        message,
+                    }),
+                };
                 let event = TickValkeyEvent::LoginResolved {
                     request: request.clone(),
-                    result: resolve_login(&request),
+                    result,
                 };
                 if tx.send(event).is_err() {
                     log::info!("Valkey tick worker: event receiver dropped");
@@ -539,7 +528,13 @@ fn worker_loop(rx: Receiver<TickValkeyRequest>, tx: Sender<TickValkeyEvent>) {
                 character_id,
                 server_id,
             } => {
-                let result = connection::set_character_server_id(character_id, server_id);
+                let result = with_connection(&mut con, |conn| {
+                    connection::set_character_server_id_with_connection(
+                        conn,
+                        character_id,
+                        server_id,
+                    )
+                });
                 if tx
                     .send(TickValkeyEvent::WriteCompleted {
                         operation: "set character server id",
@@ -555,8 +550,13 @@ fn worker_loop(rx: Receiver<TickValkeyRequest>, tx: Sender<TickValkeyEvent>) {
                 character_id,
                 character,
             } => {
-                let result =
-                    connection::sync_character_selection_metadata(character_id, &character);
+                let result = with_connection(&mut con, |conn| {
+                    connection::sync_character_selection_metadata_with_connection(
+                        conn,
+                        character_id,
+                        &character,
+                    )
+                });
                 if tx
                     .send(TickValkeyEvent::WriteCompleted {
                         operation: "sync character selection metadata",
@@ -569,7 +569,10 @@ fn worker_loop(rx: Receiver<TickValkeyRequest>, tx: Sender<TickValkeyEvent>) {
                 }
             }
             TickValkeyRequest::EraseCharacterSlot { server_id } => {
-                let result = connection::erase_character_slot(server_id).map(|deleted| {
+                let result = with_connection(&mut con, |conn| {
+                    connection::erase_character_slot_with_connection(conn, server_id)
+                })
+                .map(|deleted| {
                     if let Some(character_id) = deleted {
                         log::info!(
                             "Deleted API character {character_id} linked to erased slot {server_id}"
@@ -588,7 +591,9 @@ fn worker_loop(rx: Receiver<TickValkeyRequest>, tx: Sender<TickValkeyEvent>) {
                 }
             }
             TickValkeyRequest::DeleteApiCharacter { character_id } => {
-                let result = connection::delete_api_character(character_id);
+                let result = with_connection(&mut con, |conn| {
+                    connection::delete_api_character_with_connection(conn, character_id)
+                });
                 if tx
                     .send(TickValkeyEvent::WriteCompleted {
                         operation: "delete api character",
@@ -601,14 +606,16 @@ fn worker_loop(rx: Receiver<TickValkeyRequest>, tx: Sender<TickValkeyEvent>) {
                 }
             }
             TickValkeyRequest::BanWrite(request) => {
-                let result = match &request.action {
+                let result = with_connection(&mut con, |conn| match &request.action {
                     BanWriteAction::Upsert(record) => {
-                        ban::upsert_ban_record(record).map(BanWriteResult::Upserted)
+                        ban::upsert_ban_record_with_connection(conn, record)
+                            .map(BanWriteResult::Upserted)
                     }
                     BanWriteAction::Remove(target) => {
-                        ban::remove_ban_target(target).map(BanWriteResult::Removed)
+                        ban::remove_ban_target_with_connection(conn, target)
+                            .map(BanWriteResult::Removed)
                     }
-                };
+                });
                 if tx
                     .send(TickValkeyEvent::BanWriteCompleted { request, result })
                     .is_err()
@@ -617,39 +624,12 @@ fn worker_loop(rx: Receiver<TickValkeyRequest>, tx: Sender<TickValkeyEvent>) {
                     return;
                 }
             }
-            TickValkeyRequest::AdminReload { request } => {
-                let (request_id, result) = match request {
-                    AdminReloadRequest::Templates(request) => {
-                        let request_id = request.request_id.clone();
-                        let result = load_templates(&request);
-                        (request_id, result)
-                    }
-                    AdminReloadRequest::Text(request) => {
-                        let request_id = request.request_id.clone();
-                        let result = load_bad_words(&request);
-                        (request_id, result)
-                    }
-                };
-                if tx
-                    .send(TickValkeyEvent::AdminCompleted {
-                        operation: "admin reload",
-                        request_id,
-                        result,
-                    })
-                    .is_err()
-                {
-                    log::info!("Valkey tick worker: event receiver dropped");
-                    return;
-                }
-            }
             TickValkeyRequest::AdminStatus { kind, request_id } => {
-                let result = write_admin_status(&kind, &request_id).map(|()| None);
+                let result = with_connection(&mut con, |conn| {
+                    admin_watcher::write_applied_status(conn, kind, &request_id)
+                });
                 if tx
-                    .send(TickValkeyEvent::AdminCompleted {
-                        operation: "admin status",
-                        request_id,
-                        result,
-                    })
+                    .send(TickValkeyEvent::AdminStatusCompleted { request_id, result })
                     .is_err()
                 {
                     log::info!("Valkey tick worker: event receiver dropped");
@@ -658,7 +638,7 @@ fn worker_loop(rx: Receiver<TickValkeyRequest>, tx: Sender<TickValkeyEvent>) {
             }
             TickValkeyRequest::ActionStatus(request) => {
                 let request_id = action_status_request_id(&request).to_owned();
-                let result = write_action_status(request);
+                let result = with_connection(&mut con, |conn| write_action_status(conn, request));
                 if tx
                     .send(TickValkeyEvent::ActionStatusCompleted { request_id, result })
                     .is_err()
@@ -668,50 +648,6 @@ fn worker_loop(rx: Receiver<TickValkeyRequest>, tx: Sender<TickValkeyEvent>) {
                 }
             }
             TickValkeyRequest::Shutdown => return,
-        }
-    }
-}
-
-fn load_templates(
-    request: &super::template_reload::ReloadRequest,
-) -> Result<Option<AdminReloadResult>, String> {
-    let mut con = connection::connect()?;
-    let items = if request.reload_items {
-        Some(super::store::load_item_templates(&mut con)?)
-    } else {
-        None
-    };
-    let characters = if request.reload_characters {
-        Some(super::store::load_character_templates(&mut con)?)
-    } else {
-        None
-    };
-    Ok(Some(AdminReloadResult::Templates { items, characters }))
-}
-
-fn load_bad_words(
-    request: &super::text_reload::TextReloadRequest,
-) -> Result<Option<AdminReloadResult>, String> {
-    let mut con = connection::connect()?;
-    if !request.reload_badwords {
-        return Ok(None);
-    }
-    Ok(Some(AdminReloadResult::BadWords(
-        super::store::load_bad_words(&mut con)?,
-    )))
-}
-
-fn write_admin_status(kind: &AdminStatusKind, request_id: &str) -> Result<(), String> {
-    let mut con = connection::connect()?;
-    match kind {
-        AdminStatusKind::Templates => {
-            super::template_reload::write_applied_status(&mut con, request_id)
-        }
-        AdminStatusKind::Text => super::text_reload::write_applied_status(&mut con, request_id),
-        AdminStatusKind::MapPatch => super::map_patch::write_applied_status(&mut con, request_id),
-        AdminStatusKind::ItemPatch => super::item_patch::write_applied_status(&mut con, request_id),
-        AdminStatusKind::CharacterPatch => {
-            super::character_patch::write_applied_status(&mut con, request_id)
         }
     }
 }
@@ -726,39 +662,45 @@ fn action_status_request_id(request: &ActionStatusRequest) -> &str {
     }
 }
 
-fn write_action_status(request: ActionStatusRequest) -> Result<(), String> {
-    let mut con = connection::connect()?;
+fn write_action_status(
+    con: &mut redis::Connection,
+    request: ActionStatusRequest,
+) -> Result<(), String> {
     match request {
         ActionStatusRequest::WorldRunning(request) => {
-            super::world_action::write_running_status(&mut con, &request)
+            admin_watcher::write_world_action_status(con, &request, WORLD_STATUS_RUNNING, "running")
         }
         ActionStatusRequest::WorldApplied { request, message } => {
-            super::world_action::write_applied_status(&mut con, &request, &message)
+            admin_watcher::write_world_action_status(con, &request, WORLD_STATUS_APPLIED, &message)
         }
         ActionStatusRequest::WorldFailed { request, message } => {
-            super::world_action::write_failed_status(&mut con, &request, &message)
+            admin_watcher::write_world_action_status(con, &request, WORLD_STATUS_FAILED, &message)
         }
         ActionStatusRequest::BanRunning(request) => {
-            super::ban_action::write_running_status(&mut con, &request)
+            admin_watcher::write_ban_action_status(con, &request, BAN_STATUS_RUNNING, "running")
         }
         ActionStatusRequest::BanApplied { request, message } => {
-            super::ban_action::write_applied_status(&mut con, &request, &message)
+            admin_watcher::write_ban_action_status(con, &request, BAN_STATUS_APPLIED, &message)
         }
     }
 }
 
-fn resolve_login(request: &LoginRequest) -> Result<LoginResolution, LoginFailure> {
-    let ticket =
-        connection::consume_login_ticket(request.ticket).map_err(|message| LoginFailure {
+fn resolve_login(
+    con: &mut redis::Connection,
+    request: &LoginRequest,
+) -> Result<LoginResolution, LoginFailure> {
+    let ticket = connection::consume_login_ticket_with_connection(con, request.ticket).map_err(
+        |message| LoginFailure {
             kind: LoginFailureKind::Valkey,
             message,
-        })?;
+        },
+    )?;
     let ticket = ticket.ok_or_else(|| LoginFailure {
         kind: LoginFailureKind::TicketMissing,
         message: "API login ticket not found or expired".to_owned(),
     })?;
 
-    let character = connection::load_character(ticket.character_id)
+    let character = connection::load_character_with_connection(con, ticket.character_id)
         .map_err(|message| LoginFailure {
             kind: LoginFailureKind::Valkey,
             message,
@@ -769,12 +711,11 @@ fn resolve_login(request: &LoginRequest) -> Result<LoginResolution, LoginFailure
         })?;
 
     let slot_owner = match character.server_id {
-        Some(server_id) => {
-            connection::load_character_slot_owner(server_id).map_err(|message| LoginFailure {
+        Some(server_id) => connection::load_character_slot_owner_with_connection(con, server_id)
+            .map_err(|message| LoginFailure {
                 kind: LoginFailureKind::Valkey,
                 message,
-            })?
-        }
+            })?,
         None => None,
     };
 
@@ -790,17 +731,16 @@ fn resolve_login(request: &LoginRequest) -> Result<LoginResolution, LoginFailure
         },
     ];
 
-    for target in targets {
-        let banned = ban::target_is_banned(&target).map_err(|message| LoginFailure {
+    if let Some(target) =
+        ban::any_target_banned_with_connection(con, &targets).map_err(|message| LoginFailure {
             kind: LoginFailureKind::Valkey,
             message,
-        })?;
-        if banned {
-            return Err(LoginFailure {
-                kind: LoginFailureKind::Banned,
-                message: format!("login denied by {} ban {}", target.scope(), target.value()),
-            });
-        }
+        })?
+    {
+        return Err(LoginFailure {
+            kind: LoginFailureKind::Banned,
+            message: format!("login denied by {} ban {}", target.scope(), target.value()),
+        });
     }
 
     Ok(LoginResolution {
@@ -849,7 +789,7 @@ mod tests {
             TickValkeyEvent::BanWriteCompleted { .. } => {
                 panic!("expected a login result")
             }
-            TickValkeyEvent::AdminCompleted { .. } => {
+            TickValkeyEvent::AdminStatusCompleted { .. } => {
                 panic!("expected a login result")
             }
             TickValkeyEvent::ActionStatusCompleted { .. } => {
