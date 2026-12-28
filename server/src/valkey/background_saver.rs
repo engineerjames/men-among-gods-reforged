@@ -38,6 +38,12 @@ pub const SAVE_INTERVAL_TICKS: u32 = 4_320;
 /// settings the full rotation takes approximately 12 minutes.
 pub const SAVE_CYCLE_COUNT: u32 = 6;
 
+/// Maximum number of queued jobs buffered ahead of the saver thread.
+///
+/// Bounding the channel prevents cloned world slices from growing memory
+/// unboundedly if Valkey stalls or goes offline.
+pub const QUEUE_CAPACITY: usize = 16;
+
 /// A unit of work sent to the background saver thread via
 /// [`BackgroundSaver::send`].
 ///
@@ -103,33 +109,43 @@ pub struct SaveCompletion {
 
 /// Handle for the background saver thread.
 ///
-/// Returned by [`spawn`].  Stores the `mpsc` sender and the thread join
+/// Returned by [`spawn`].  Stores the bounded `mpsc` sender and the thread join
 /// handle so the owner can enqueue [`SaveJob`]s and join on shutdown.
 pub struct BackgroundSaver {
-    tx: mpsc::Sender<SaveJob>,
+    tx: mpsc::SyncSender<SaveJob>,
     handle: Option<JoinHandle<()>>,
 }
 
 impl BackgroundSaver {
-    /// Enqueue a save job on the background thread.
+    /// Enqueue a save job on the background thread without blocking.
     ///
-    /// This call is non-blocking — the data is sent through the `mpsc`
-    /// channel and processed asynchronously.
+    /// Drops the job with a warning if the bounded queue is full (for example
+    /// during a Valkey outage) so the tick thread never stalls and memory stays
+    /// bounded.
     ///
     /// # Arguments
     ///
     /// * `job` - The [`SaveJob`] to send.
     pub fn send(&self, job: SaveJob) {
-        if let Err(e) = self.tx.send(job) {
-            log::error!("Failed to send save job to background saver: {e}");
+        match self.tx.try_send(job) {
+            Ok(()) => {}
+            Err(mpsc::TrySendError::Full(_)) => {
+                log::warn!(
+                    "Background saver queue is full ({QUEUE_CAPACITY} pending); dropping periodic save job"
+                );
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => {
+                log::error!("Failed to send save job to background saver: channel closed");
+            }
         }
     }
 
-    /// Enqueue a save job and report whether the saver accepted it.
+    /// Enqueue a save job without blocking and report whether the saver accepted it.
     pub fn send_checked(&self, job: SaveJob) -> Result<(), String> {
-        self.tx
-            .send(job)
-            .map_err(|_| "background saver channel closed".to_owned())
+        self.tx.try_send(job).map_err(|err| match err {
+            mpsc::TrySendError::Full(_) => "background saver queue full".to_owned(),
+            mpsc::TrySendError::Disconnected(_) => "background saver channel closed".to_owned(),
+        })
     }
 
     /// Request a synchronous flush: blocks the caller until the
@@ -144,7 +160,9 @@ impl BackgroundSaver {
     /// * `Err` if the background thread has already exited.
     pub fn flush(&self) -> Result<(), String> {
         let (ack_tx, ack_rx) = mpsc::channel();
-        self.send(SaveJob::Flush(ack_tx));
+        self.tx
+            .send(SaveJob::Flush(ack_tx))
+            .map_err(|_| "Background saver flush: channel closed".to_owned())?;
         ack_rx
             .recv()
             .map_err(|_| "Background saver flush: channel closed".to_owned())?
@@ -173,7 +191,7 @@ impl Drop for BackgroundSaver {
 
 /// Spawn the background saver thread.
 ///
-/// Creates an `mpsc` channel and starts a dedicated thread that
+/// Creates a bounded `mpsc` channel and starts a dedicated thread that
 /// listens for [`SaveJob`] messages.  The thread maintains its own
 /// [`redis::Connection`] and reconnects automatically on failure.
 ///
@@ -185,7 +203,7 @@ impl Drop for BackgroundSaver {
 ///
 /// Panics if the OS thread cannot be spawned.
 pub fn spawn() -> BackgroundSaver {
-    let (tx, rx) = mpsc::channel::<SaveJob>();
+    let (tx, rx) = mpsc::sync_channel::<SaveJob>(QUEUE_CAPACITY);
 
     let handle = thread::Builder::new()
         .name("bg-saver".into())
@@ -434,7 +452,7 @@ mod tests {
     /// thread exits immediately on `Shutdown` without needing a connection.
     #[test]
     fn drop_without_explicit_shutdown_does_not_panic() {
-        let (tx, rx) = mpsc::channel::<SaveJob>();
+        let (tx, rx) = mpsc::sync_channel::<SaveJob>(QUEUE_CAPACITY);
 
         let handle = std::thread::Builder::new()
             .name("test-bg-saver".into())
@@ -460,7 +478,7 @@ mod tests {
     /// Calling `shutdown()` twice should not panic.
     #[test]
     fn double_shutdown_does_not_panic() {
-        let (tx, rx) = mpsc::channel::<SaveJob>();
+        let (tx, rx) = mpsc::sync_channel::<SaveJob>(QUEUE_CAPACITY);
 
         let handle = std::thread::Builder::new()
             .name("test-bg-saver".into())
@@ -480,5 +498,18 @@ mod tests {
 
         saver.shutdown();
         saver.shutdown(); // second call is a no-op
+    }
+
+    /// A full bounded queue returns an error without blocking the tick thread.
+    #[test]
+    fn send_checked_errors_when_queue_is_full() {
+        let (tx, _rx) = mpsc::sync_channel::<SaveJob>(1);
+        let saver = BackgroundSaver { tx, handle: None };
+
+        assert!(saver.send_checked(SaveJob::Characters(vec![])).is_ok());
+        let err = saver
+            .send_checked(SaveJob::Characters(vec![]))
+            .expect_err("second send should fail when full");
+        assert!(err.contains("full"));
     }
 }
