@@ -575,7 +575,7 @@ pub const QUEST_DEFS: &[QuestDef] = &[
                 5,
                 ("Talk to Ingrid", 595, 499),
                 (
-                    "Find the Greater Healing Potion from the Skeletonn Lord",
+                    "Find the Greater Healing Potion from the Skeleton Lord",
                     600,
                     488,
                 ),
