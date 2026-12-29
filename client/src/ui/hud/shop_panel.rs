@@ -8,12 +8,17 @@
 //! Clicking outside a grave closes it, while shops and depots remain
 //! open so other HUD panels can be used alongside them.
 
+use mag_core::depot::{
+    DEPOT_TAB_COUNT, format_gold_with_commas, format_tab_cost_short, tab_unlock_cost_silver,
+};
 use sdl2::pixels::Color;
 use sdl2::render::BlendMode;
 
+use super::settings_panel::{btn_bg, btn_border};
 use crate::font_cache;
 use crate::ui::RenderContext;
 use crate::ui::widget::{Bounds, EventResponse, MouseButton, UiEvent, Widget, WidgetAction};
+use crate::ui::widgets::button::RectButton;
 use crate::ui::widgets::title_bar::{TitleBar, clamp_to_viewport};
 
 // ---------------------------------------------------------------------------
@@ -42,24 +47,65 @@ const PAD_TOP: i32 = 20;
 /// Extra height below the grid for the sell/buy price text.
 const PRICE_AREA_H: i32 = 24;
 
+/// Height reserved for the depot tab bar above the item grid.
+const DEPOT_TAB_BAR_H: i32 = 22;
+
+/// Width and height of each depot tab button (`7 * 38 + 6 * 2 = 278` inside `280`).
+const DEPOT_TAB_BTN_W: u32 = 38;
+const DEPOT_TAB_BTN_H: u32 = 18;
+/// Horizontal gap between adjacent depot tab buttons.
+const DEPOT_TAB_GAP: i32 = 2;
+
+/// Extra height below the grid for the depot footer (bank balance / unlock confirm + Sort button).
+const DEPOT_FOOTER_H: i32 = 28;
+
+/// Depot Sort button size (matches `InventoryPanel`'s Sort button).
+const DEPOT_SORT_BTN_W: u32 = 48;
+const DEPOT_SORT_BTN_H: u32 = 20;
+
+/// Depot unlock-confirmation button sizes.
+const DEPOT_CONFIRM_BTN_W: u32 = 38;
+const DEPOT_CANCEL_BTN_W: u32 = 46;
+const DEPOT_ACTION_BTN_GAP: i32 = 4;
+
 /// Panel width: 8 cells + left/right padding.
 pub const SHOP_PANEL_W: u32 = (GRID_COLS as i32 * CELL + PAD_X * 2) as u32;
 
-/// Maximum panel height (all 8 rows visible).
-pub const SHOP_PANEL_H: u32 = panel_height(GRID_ROWS);
+/// Maximum panel height (all 8 rows visible) for shops/graves.
+pub const SHOP_PANEL_H: u32 = panel_height(GRID_ROWS, false);
 
 /// Panel height for a grid showing `rows` rows.
 ///
 /// # Arguments
 ///
 /// * `rows` - Number of visible grid rows.
+/// * `is_depot` - `true` when showing a bank depot (includes tab bar + footer).
 ///
 /// # Returns
 ///
-/// * Header + `rows` cells + price area + bottom padding, in pixels.
-const fn panel_height(rows: usize) -> u32 {
-    (PAD_TOP + rows as i32 * CELL + PRICE_AREA_H + 4) as u32
+/// * Header + optional tab bar + `rows` cells + footer + bottom padding, in pixels.
+const fn panel_height(rows: usize, is_depot: bool) -> u32 {
+    let tab_h = if is_depot { DEPOT_TAB_BAR_H } else { 0 };
+    let footer_h = if is_depot {
+        DEPOT_FOOTER_H
+    } else {
+        PRICE_AREA_H
+    };
+    (PAD_TOP + tab_h + rows as i32 * CELL + footer_h + 4) as u32
 }
+
+/// Active depot tab fill and border colors.
+const DEPOT_TAB_ACTIVE_BG: Color = Color::RGBA(65, 58, 30, 230);
+const DEPOT_TAB_ACTIVE_BORDER: Color = Color::RGBA(255, 200, 50, 230);
+/// Normal unlocked depot tab fill and border colors.
+const DEPOT_TAB_BG: Color = Color::RGBA(32, 32, 52, 210);
+const DEPOT_TAB_BORDER: Color = Color::RGBA(110, 110, 135, 200);
+/// Next purchasable depot tab fill and border colors.
+const DEPOT_TAB_UNLOCK_BG: Color = Color::RGBA(30, 48, 36, 220);
+const DEPOT_TAB_UNLOCK_BORDER: Color = Color::RGBA(120, 200, 130, 220);
+/// Locked / unaffordable depot tab fill and border colors.
+const DEPOT_TAB_LOCKED_BG: Color = Color::RGBA(20, 20, 30, 170);
+const DEPOT_TAB_LOCKED_BORDER: Color = Color::RGBA(70, 70, 85, 160);
 
 /// Border color matching the other HUD panels.
 const BORDER_COLOR: Color = Color::RGBA(120, 120, 140, 200);
@@ -107,6 +153,14 @@ pub struct ShopPanelData {
     /// `true` when this overlay represents a corpse/grave rather than a merchant.
     /// Controls the title text displayed in the panel header.
     pub is_grave: bool,
+    /// Currently active 0-based bank depot tab (`0..7`).
+    pub depot_active_tab: u8,
+    /// Total number of unlocked bank depot tabs (`1..=7`).
+    pub depot_unlocked_tabs: u8,
+    /// Character's latest known bank balance in silver (`100` = 1g).
+    pub depot_bank_balance: i32,
+    /// Character's carried inventory gold in silver (`100` = 1g).
+    pub player_gold: i32,
 }
 
 // ---------------------------------------------------------------------------
@@ -135,6 +189,16 @@ pub struct ShopPanel {
     filled: usize,
     /// Number of visible grid rows (1..=`GRID_ROWS`).
     rows: usize,
+    /// `true` when the latest snapshot represents a bank depot.
+    is_depot: bool,
+    /// Next locked tab awaiting inline purchase confirmation, if any.
+    pending_unlock_tab: Option<u8>,
+    /// "Sort" button shown in the depot footer.
+    sort_button: RectButton,
+    /// "Buy" confirmation button shown when unlocking a depot tab.
+    confirm_unlock_button: RectButton,
+    /// "Cancel" button shown when unlocking a depot tab.
+    cancel_unlock_button: RectButton,
 }
 
 impl ShopPanel {
@@ -149,7 +213,7 @@ impl ShopPanel {
     ///
     /// A new `ShopPanel` in the hidden state.
     pub fn new(bounds: Bounds, bg_color: Color) -> Self {
-        Self {
+        let mut panel = Self {
             bounds,
             bg_color,
             data: None,
@@ -161,7 +225,66 @@ impl ShopPanel {
             order: std::array::from_fn(|i| i),
             filled: 0,
             rows: GRID_ROWS,
-        }
+            is_depot: false,
+            pending_unlock_tab: None,
+            sort_button: RectButton::new(
+                Bounds::new(0, 0, DEPOT_SORT_BTN_W, DEPOT_SORT_BTN_H),
+                btn_bg(),
+            )
+            .with_label("Sort", 0)
+            .with_border(btn_border()),
+            confirm_unlock_button: RectButton::new(
+                Bounds::new(0, 0, DEPOT_CONFIRM_BTN_W, DEPOT_SORT_BTN_H),
+                btn_bg(),
+            )
+            .with_label("Buy", 0)
+            .with_border(btn_border()),
+            cancel_unlock_button: RectButton::new(
+                Bounds::new(0, 0, DEPOT_CANCEL_BTN_W, DEPOT_SORT_BTN_H),
+                btn_bg(),
+            )
+            .with_label("Cancel", 0)
+            .with_border(btn_border()),
+        };
+        panel.sync_depot_button_positions();
+        panel
+    }
+
+    /// Top Y coordinate of the item grid in logical viewport pixels.
+    fn grid_top_y(&self) -> i32 {
+        self.bounds.y + PAD_TOP + if self.is_depot { DEPOT_TAB_BAR_H } else { 0 }
+    }
+
+    /// Bounding box for depot tab button `tab` (`0..DEPOT_TAB_COUNT`).
+    fn depot_tab_bounds(&self, tab: usize) -> Bounds {
+        let grid_w = GRID_COLS as i32 * CELL;
+        let total_tabs_w = DEPOT_TAB_COUNT as i32 * DEPOT_TAB_BTN_W as i32
+            + (DEPOT_TAB_COUNT as i32 - 1) * DEPOT_TAB_GAP;
+        let start_x = self.bounds.x + PAD_X + (grid_w - total_tabs_w) / 2;
+        let x = start_x + tab as i32 * (DEPOT_TAB_BTN_W as i32 + DEPOT_TAB_GAP);
+        Bounds::new(x, self.bounds.y + PAD_TOP, DEPOT_TAB_BTN_W, DEPOT_TAB_BTN_H)
+    }
+
+    /// Repositions the depot footer buttons to match the current panel bounds.
+    fn sync_depot_button_positions(&mut self) {
+        let grid_right = self.bounds.x + PAD_X + GRID_COLS as i32 * CELL;
+        let footer_y = self.grid_top_y() + self.rows as i32 * CELL + 4;
+        self.sort_button
+            .set_position(grid_right - DEPOT_SORT_BTN_W as i32, footer_y);
+        let cancel_x = grid_right - DEPOT_CANCEL_BTN_W as i32;
+        let confirm_x = cancel_x - DEPOT_ACTION_BTN_GAP - DEPOT_CONFIRM_BTN_W as i32;
+        self.confirm_unlock_button.set_position(confirm_x, footer_y);
+        self.cancel_unlock_button.set_position(cancel_x, footer_y);
+    }
+
+    /// Returns whether the character has enough combined bank + inventory gold
+    /// to unlock `tab`.
+    fn can_afford_depot_tab(data: &ShopPanelData, tab: u8) -> bool {
+        let Some(cost) = tab_unlock_cost_silver(tab) else {
+            return false;
+        };
+        let total = i64::from(data.depot_bank_balance.max(0)) + i64::from(data.player_gold.max(0));
+        total >= i64::from(cost)
     }
 
     /// Recompute the compacted cell layout and panel height from slot contents.
@@ -173,6 +296,7 @@ impl ShopPanel {
     /// * `items` - Item sprite per original server slot (0 = empty).
     /// * `is_depot` - `true` when the panel is showing a depot.
     fn set_layout(&mut self, items: &[u16; SHOP_SLOTS], is_depot: bool) {
+        self.is_depot = is_depot;
         let filled = items.iter().filter(|&&it| it != 0).count();
         let (mut f, mut e) = (0, filled);
         for (i, &it) in items.iter().enumerate() {
@@ -191,11 +315,12 @@ impl ShopPanel {
         } else {
             filled.div_ceil(GRID_COLS).max(1)
         };
-        self.bounds.height = panel_height(self.rows);
+        self.bounds.height = panel_height(self.rows, is_depot);
         let cells = self.cell_count();
         if let Some(sel) = self.controller_selected.as_mut() {
             *sel = (*sel).min(cells - 1);
         }
+        self.sync_depot_button_positions();
     }
 
     /// Number of interactive display cells in the current layout.
@@ -217,6 +342,13 @@ impl ShopPanel {
     /// * `data` - The latest shop state from `PlayerState`.
     pub fn update_data(&mut self, data: ShopPanelData) {
         let is_depot = (data.shop_nr & SHOP_NR_DEPOT_FLAG) != 0;
+        if !is_depot || !data.visible {
+            self.pending_unlock_tab = None;
+        } else if let Some(pending) = self.pending_unlock_tab
+            && pending != data.depot_unlocked_tabs
+        {
+            self.pending_unlock_tab = None;
+        }
         self.set_layout(&data.items, is_depot);
         // The height follows the item count, so keep the moved panel on screen.
         let (x, y) = clamp_to_viewport(
@@ -233,6 +365,10 @@ impl ShopPanel {
         } else {
             "Shop"
         });
+        if let Some(pending) = self.pending_unlock_tab {
+            self.confirm_unlock_button
+                .set_enabled(Self::can_afford_depot_tab(&data, pending));
+        }
         self.data = Some(data);
     }
 
@@ -250,6 +386,7 @@ impl ShopPanel {
     /// If no data snapshot has been set yet, a default (empty) snapshot is
     /// created with `visible = true`.
     pub fn toggle(&mut self) {
+        self.pending_unlock_tab = None;
         match &mut self.data {
             Some(d) => d.visible = !d.visible,
             None => {
@@ -263,9 +400,56 @@ impl ShopPanel {
                     citem: 0,
                     visible: true,
                     is_grave: false,
+                    depot_active_tab: 0,
+                    depot_unlocked_tabs: 1,
+                    depot_bank_balance: 0,
+                    player_gold: 0,
                 });
             }
         }
+    }
+
+    /// Returns a hover tooltip for depot tab/sort buttons when the cursor is
+    /// over one of them, or `None` otherwise.
+    ///
+    /// # Returns
+    ///
+    /// * Contextual tooltip string for depot tabs or the sort button.
+    pub fn hovered_depot_tooltip(&self) -> Option<String> {
+        if !self.is_visible() || !self.is_depot {
+            return None;
+        }
+        let data = self.data.as_ref()?;
+        let unlocked = data.depot_unlocked_tabs.clamp(1, DEPOT_TAB_COUNT as u8);
+
+        for tab in 0..DEPOT_TAB_COUNT {
+            if self
+                .depot_tab_bounds(tab)
+                .contains_point(self.mouse_x, self.mouse_y)
+            {
+                let tab_u8 = tab as u8;
+                return if tab_u8 < unlocked {
+                    Some(format!("Depot Tab {}", tab + 1))
+                } else if tab_u8 == unlocked {
+                    tab_unlock_cost_silver(tab_u8).map(|cost| {
+                        format!("Unlock Tab {} ({})", tab + 1, format_gold_with_commas(cost))
+                    })
+                } else {
+                    Some(format!("Unlock Tab {} first", unlocked + 1))
+                };
+            }
+        }
+
+        if self.pending_unlock_tab.is_none()
+            && self
+                .sort_button
+                .bounds()
+                .contains_point(self.mouse_x, self.mouse_y)
+        {
+            return Some("Sort Depot Tab".to_owned());
+        }
+
+        None
     }
 
     // ── Hit-testing helpers ─────────────────────────────────────────────
@@ -332,7 +516,7 @@ impl ShopPanel {
     /// or `None` if the mouse is outside the visible interactive cells.
     fn hovered_cell(&self) -> Option<usize> {
         let grid_x = self.bounds.x + PAD_X;
-        let grid_y = self.bounds.y + PAD_TOP;
+        let grid_y = self.grid_top_y();
 
         let mx = self.mouse_x - grid_x;
         let my = self.mouse_y - grid_y;
@@ -446,6 +630,7 @@ impl Widget for ShopPanel {
         self.bounds.x = x;
         self.bounds.y = y;
         self.title_bar.set_bar_position(x, y);
+        self.sync_depot_button_positions();
     }
 
     /// Process an input event.
@@ -478,6 +663,11 @@ impl Widget for ShopPanel {
         if let UiEvent::MouseMove { x, y } = event {
             self.mouse_x = *x;
             self.mouse_y = *y;
+            if self.is_depot {
+                self.sort_button.handle_event(event);
+                self.confirm_unlock_button.handle_event(event);
+                self.cancel_unlock_button.handle_event(event);
+            }
         }
 
         let (tb_resp, drag_pos) = self.title_bar.handle_event(event);
@@ -486,6 +676,7 @@ impl Widget for ShopPanel {
             self.set_position(x, y);
         }
         if self.title_bar.was_close_requested() {
+            self.pending_unlock_tab = None;
             self.actions.push(WidgetAction::CloseShop);
             return EventResponse::Consumed;
         }
@@ -497,6 +688,13 @@ impl Widget for ShopPanel {
             UiEvent::MouseMove { .. } => {
                 // Don't consume moves — let other widgets track the cursor too.
                 EventResponse::Ignored
+            }
+            UiEvent::MouseDown { x, y, .. } => {
+                if self.bounds.contains_point(*x, *y) {
+                    EventResponse::Consumed
+                } else {
+                    EventResponse::Ignored
+                }
             }
             UiEvent::MouseClick { x, y, button, .. } => {
                 self.mouse_x = *x;
@@ -512,11 +710,56 @@ impl Widget for ShopPanel {
                     return EventResponse::Ignored;
                 }
 
-                // Hit-test the item grid.
+                // Hit-test depot controls before the item grid.
                 let data = match self.data.as_ref() {
                     Some(d) => d,
                     None => return EventResponse::Consumed,
                 };
+
+                if self.is_depot && *button == MouseButton::Left {
+                    let unlocked = data.depot_unlocked_tabs.clamp(1, DEPOT_TAB_COUNT as u8);
+                    let active_tab = data.depot_active_tab.min(unlocked - 1);
+
+                    // Inline unlock confirmation buttons.
+                    if let Some(pending_tab) = self.pending_unlock_tab {
+                        if self.confirm_unlock_button.handle_event(event) == EventResponse::Consumed
+                        {
+                            self.pending_unlock_tab = None;
+                            self.actions.push(WidgetAction::DepotUnlockTab(pending_tab));
+                            return EventResponse::Consumed;
+                        }
+                        if self.cancel_unlock_button.handle_event(event) == EventResponse::Consumed
+                        {
+                            self.pending_unlock_tab = None;
+                            return EventResponse::Consumed;
+                        }
+                    } else if self.sort_button.handle_event(event) == EventResponse::Consumed {
+                        self.actions.push(WidgetAction::DepotSortTab(active_tab));
+                        return EventResponse::Consumed;
+                    }
+
+                    // Tab bar buttons.
+                    for tab in 0..DEPOT_TAB_COUNT {
+                        if self.depot_tab_bounds(tab).contains_point(*x, *y) {
+                            let tab_u8 = tab as u8;
+                            if tab_u8 < unlocked {
+                                self.pending_unlock_tab = None;
+                                if tab_u8 != active_tab {
+                                    self.actions.push(WidgetAction::DepotSelectTab(tab_u8));
+                                }
+                            } else if tab_u8 == unlocked {
+                                if self.pending_unlock_tab == Some(tab_u8) {
+                                    self.pending_unlock_tab = None;
+                                } else {
+                                    self.pending_unlock_tab = Some(tab_u8);
+                                    self.confirm_unlock_button
+                                        .set_enabled(Self::can_afford_depot_tab(data, tab_u8));
+                                }
+                            }
+                            return EventResponse::Consumed;
+                        }
+                    }
+                }
 
                 if let Some(idx) = self.hovered_slot() {
                     let shop_nr = data.shop_nr as i16;
@@ -605,8 +848,87 @@ impl Widget for ShopPanel {
 
         self.title_bar.render(ctx)?;
 
+        let is_depot = (data.shop_nr & SHOP_NR_DEPOT_FLAG) != 0;
+
+        // Depot tab bar above the item grid.
+        if is_depot {
+            let unlocked = data.depot_unlocked_tabs.clamp(1, DEPOT_TAB_COUNT as u8);
+            let active_tab = data.depot_active_tab.min(unlocked - 1);
+            ctx.canvas.set_blend_mode(BlendMode::BLEND);
+
+            for tab in 0..DEPOT_TAB_COUNT {
+                let tb = self.depot_tab_bounds(tab);
+                let rect = sdl2::rect::Rect::new(tb.x, tb.y, tb.width, tb.height);
+                let tab_u8 = tab as u8;
+                let hovered = tb.contains_point(self.mouse_x, self.mouse_y);
+
+                let (fill, border, label, style) = if tab_u8 < unlocked {
+                    let is_active = tab_u8 == active_tab;
+                    let (fill, border) = if is_active {
+                        (DEPOT_TAB_ACTIVE_BG, DEPOT_TAB_ACTIVE_BORDER)
+                    } else {
+                        (DEPOT_TAB_BG, DEPOT_TAB_BORDER)
+                    };
+                    (
+                        fill,
+                        border,
+                        (tab + 1).to_string(),
+                        font_cache::TextStyle::centered(),
+                    )
+                } else if tab_u8 == unlocked {
+                    let affordable = Self::can_afford_depot_tab(data, tab_u8);
+                    let cost_label = tab_unlock_cost_silver(tab_u8)
+                        .map(format_tab_cost_short)
+                        .unwrap_or_else(|| "+".to_owned());
+                    let (fill, border, style) = if affordable {
+                        (
+                            DEPOT_TAB_UNLOCK_BG,
+                            DEPOT_TAB_UNLOCK_BORDER,
+                            font_cache::TextStyle::centered(),
+                        )
+                    } else {
+                        (
+                            DEPOT_TAB_LOCKED_BG,
+                            DEPOT_TAB_LOCKED_BORDER,
+                            font_cache::TextStyle {
+                                tint: Some(Color::RGB(150, 140, 140)),
+                                ..font_cache::TextStyle::centered()
+                            },
+                        )
+                    };
+                    (fill, border, cost_label, style)
+                } else {
+                    (
+                        DEPOT_TAB_LOCKED_BG,
+                        DEPOT_TAB_LOCKED_BORDER,
+                        (tab + 1).to_string(),
+                        font_cache::TextStyle {
+                            tint: Some(Color::RGB(100, 100, 115)),
+                            ..font_cache::TextStyle::centered()
+                        },
+                    )
+                };
+
+                ctx.canvas.set_draw_color(fill);
+                ctx.canvas.fill_rect(rect)?;
+                ctx.canvas.set_draw_color(border);
+                ctx.canvas.draw_rect(rect)?;
+
+                if hovered && tab_u8 <= unlocked {
+                    ctx.canvas.set_blend_mode(BlendMode::ADD);
+                    ctx.canvas.set_draw_color(Color::RGBA(255, 255, 255, 48));
+                    ctx.canvas.fill_rect(rect)?;
+                    ctx.canvas.set_blend_mode(BlendMode::BLEND);
+                }
+
+                let cx = tb.x + tb.width as i32 / 2;
+                let cy = tb.y + (tb.height as i32 - font_cache::BITMAP_GLYPH_H as i32) / 2;
+                font_cache::draw_text(ctx.canvas, ctx.gfx, UI_FONT, &label, cx, cy, style)?;
+            }
+        }
+
         let grid_x = self.bounds.x + PAD_X;
-        let grid_y = self.bounds.y + PAD_TOP;
+        let grid_y = self.grid_top_y();
         let hovered_cell = self.hovered_cell();
         let hovered = self.hovered_slot();
 
@@ -692,44 +1014,86 @@ impl Widget for ShopPanel {
             }
         }
 
-        let is_depot = (data.shop_nr & SHOP_NR_DEPOT_FLAG) != 0;
-
-        // Slot price label (shown when hovering a slot that has a price).
+        // Footer area below the grid.
         let price_y = grid_y + self.rows as i32 * CELL + 2;
-        if let Some(idx) = hovered {
-            let price = data.prices[idx];
-            if price != 0 {
-                let slot_action_text = if is_depot { "Remove" } else { "Sell" };
-                let sell_text = format!("{slot_action_text}: {}G {}S", price / 100, price % 100);
+        if is_depot {
+            if let Some(pending_tab) = self.pending_unlock_tab {
+                let cost = tab_unlock_cost_silver(pending_tab).unwrap_or(0);
+                let affordable = Self::can_afford_depot_tab(data, pending_tab);
+                let prompt = if affordable {
+                    format!(
+                        "Unlock Tab {} ({})?",
+                        pending_tab + 1,
+                        format_gold_with_commas(cost)
+                    )
+                } else {
+                    format!(
+                        "Need {} (T{})",
+                        format_gold_with_commas(cost),
+                        pending_tab + 1
+                    )
+                };
+                let style = if affordable {
+                    font_cache::TextStyle::PLAIN
+                } else {
+                    font_cache::TextStyle::tinted(Color::RGB(255, 120, 120))
+                };
                 font_cache::draw_text(
                     ctx.canvas,
                     ctx.gfx,
                     UI_FONT,
-                    &sell_text,
+                    &prompt,
                     grid_x,
-                    price_y,
+                    price_y + 7,
+                    style,
+                )?;
+                self.confirm_unlock_button.render(ctx)?;
+                self.cancel_unlock_button.render(ctx)?;
+            } else {
+                let bank = data.depot_bank_balance.max(0);
+                let bank_text = format!("Bank: {}G {}S", bank / 100, bank % 100);
+                font_cache::draw_text(
+                    ctx.canvas,
+                    ctx.gfx,
+                    UI_FONT,
+                    &bank_text,
+                    grid_x,
+                    price_y + 7,
+                    font_cache::TextStyle::PLAIN,
+                )?;
+                self.sort_button.render(ctx)?;
+            }
+        } else {
+            // Slot price label (shown when hovering a slot that has a price).
+            if let Some(idx) = hovered {
+                let price = data.prices[idx];
+                if price != 0 {
+                    let sell_text = format!("Sell: {}G {}S", price / 100, price % 100);
+                    font_cache::draw_text(
+                        ctx.canvas,
+                        ctx.gfx,
+                        UI_FONT,
+                        &sell_text,
+                        grid_x,
+                        price_y,
+                        font_cache::TextStyle::PLAIN,
+                    )?;
+                }
+            }
+
+            // Carried-item price label (shown when carrying an item the shop will accept).
+            if data.citem > 0 && data.pl_price > 0 {
+                let buy_text = format!("Buy:  {}G {}S", data.pl_price / 100, data.pl_price % 100);
+                font_cache::draw_text(
+                    ctx.canvas,
+                    ctx.gfx,
+                    UI_FONT,
+                    &buy_text,
+                    grid_x,
+                    price_y + 10,
                     font_cache::TextStyle::PLAIN,
                 )?;
             }
-        }
-
-        // Carried-item price label (shown when carrying an item the shop/depot will accept).
-        if data.citem > 0 && data.pl_price > 0 {
-            let carry_action_text = if is_depot { "Place" } else { "Buy" };
-            let buy_text = format!(
-                "{carry_action_text}:  {}G {}S",
-                data.pl_price / 100,
-                data.pl_price % 100
-            );
-            font_cache::draw_text(
-                ctx.canvas,
-                ctx.gfx,
-                UI_FONT,
-                &buy_text,
-                grid_x,
-                price_y + 10,
-                font_cache::TextStyle::PLAIN,
-            )?;
         }
 
         Ok(())
@@ -766,6 +1130,10 @@ mod tests {
             citem: 0,
             visible: true,
             is_grave: false,
+            depot_active_tab: 0,
+            depot_unlocked_tabs: 1,
+            depot_bank_balance: 0,
+            player_gold: 0,
         };
         data.items[0] = 100; // put an item in slot 0
         data.prices[0] = 500;
@@ -825,11 +1193,11 @@ mod tests {
 
         panel.handle_event(&UiEvent::MouseMove {
             x: 200 + PAD_X + 5,
-            y: 150 + PAD_TOP + 5,
+            y: 150 + PAD_TOP + DEPOT_TAB_BAR_H + 5,
         });
         panel.handle_event(&UiEvent::MouseClick {
             x: 200 + PAD_X + 5,
-            y: 150 + PAD_TOP + 5,
+            y: 150 + PAD_TOP + DEPOT_TAB_BAR_H + 5,
             button: MouseButton::Left,
             modifiers,
         });
@@ -991,7 +1359,7 @@ mod tests {
         panel.update_data(data);
 
         assert_eq!(panel.rows, 1);
-        assert_eq!(panel.bounds.height, panel_height(1));
+        assert_eq!(panel.bounds.height, panel_height(1, false));
 
         let click = |panel: &mut ShopPanel, col: i32, row: i32, button| {
             panel.handle_event(&UiEvent::MouseClick {
@@ -1048,6 +1416,86 @@ mod tests {
         data.shop_nr = SHOP_NR_DEPOT_FLAG | 1;
         panel.update_data(data);
         assert_eq!(panel.rows, GRID_ROWS);
-        assert_eq!(panel.bounds.height, SHOP_PANEL_H);
+        assert_eq!(panel.bounds.height, panel_height(GRID_ROWS, true));
+    }
+
+    #[test]
+    fn depot_tabs_switch_unlock_and_sort_emit_actions() {
+        let mut panel = make_panel();
+        let mut data = make_visible_data();
+        data.shop_nr = SHOP_NR_DEPOT_FLAG | 1;
+        data.depot_active_tab = 0;
+        data.depot_unlocked_tabs = 2;
+        data.depot_bank_balance = 500; // 5g, enough for Tab 3
+        panel.update_data(data);
+        let modifiers = crate::ui::KeyModifiers::default();
+
+        // Click unlocked Tab 2 (index 1) -> DepotSelectTab(1).
+        let tab1 = panel.depot_tab_bounds(1);
+        assert_eq!(
+            panel.handle_event(&UiEvent::MouseClick {
+                x: tab1.x + 5,
+                y: tab1.y + 5,
+                button: MouseButton::Left,
+                modifiers,
+            }),
+            EventResponse::Consumed
+        );
+        assert!(matches!(
+            panel.take_actions().as_slice(),
+            [WidgetAction::DepotSelectTab(1)]
+        ));
+
+        // Click Sort button -> DepotSortTab(0).
+        let sort_b = *panel.sort_button.bounds();
+        assert_eq!(
+            panel.handle_event(&UiEvent::MouseClick {
+                x: sort_b.x + 5,
+                y: sort_b.y + 5,
+                button: MouseButton::Left,
+                modifiers,
+            }),
+            EventResponse::Consumed
+        );
+        assert!(matches!(
+            panel.take_actions().as_slice(),
+            [WidgetAction::DepotSortTab(0)]
+        ));
+
+        // Click locked Tab 4 (index 3, beyond sequential next) -> ignored / no action.
+        let tab3 = panel.depot_tab_bounds(3);
+        panel.handle_event(&UiEvent::MouseClick {
+            x: tab3.x + 5,
+            y: tab3.y + 5,
+            button: MouseButton::Left,
+            modifiers,
+        });
+        assert!(panel.take_actions().is_empty());
+        assert_eq!(panel.pending_unlock_tab, None);
+
+        // Click next sequential locked Tab 3 (index 2) -> opens inline confirmation.
+        let tab2 = panel.depot_tab_bounds(2);
+        panel.handle_event(&UiEvent::MouseClick {
+            x: tab2.x + 5,
+            y: tab2.y + 5,
+            button: MouseButton::Left,
+            modifiers,
+        });
+        assert_eq!(panel.pending_unlock_tab, Some(2));
+        assert!(panel.take_actions().is_empty());
+
+        // Click Buy confirmation button -> emits DepotUnlockTab(2).
+        let buy_b = *panel.confirm_unlock_button.bounds();
+        panel.handle_event(&UiEvent::MouseClick {
+            x: buy_b.x + 5,
+            y: buy_b.y + 5,
+            button: MouseButton::Left,
+            modifiers,
+        });
+        assert_eq!(panel.pending_unlock_tab, None);
+        assert!(matches!(
+            panel.take_actions().as_slice(),
+            [WidgetAction::DepotUnlockTab(2)]
+        ));
     }
 }

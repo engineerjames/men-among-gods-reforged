@@ -343,6 +343,12 @@ pub enum WidgetAction {
     },
     /// Close the shop/depot/grave overlay.
     CloseShop,
+    /// Switch the open bank depot to the given 0-based tab index (`0..7`).
+    DepotSelectTab(u8),
+    /// Purchase and unlock the next sequential bank depot tab (`1..=6`).
+    DepotUnlockTab(u8),
+    /// Merge stacks and sort items in the given 0-based bank depot tab.
+    DepotSortTab(u8),
     /// Disconnect from the game server and return to character selection.
     Disconnect,
     /// Quit the application entirely.
@@ -387,8 +393,6 @@ pub enum WidgetAction {
     SetShowHelperText(bool),
     /// Toggle rendering the cursor's logical screen coordinates as helper text.
     SetShowPositions(bool),
-    /// Toggle the helper window (control hints + next objectives).
-    SetShowHelperWindow(bool),
     /// Set (`Some`) or clear (`None`) the compass debug override target.
     SetCompassDebugTarget(Option<(u16, u16)>),
     /// Toggle fading the chat box out after a period of inactivity.

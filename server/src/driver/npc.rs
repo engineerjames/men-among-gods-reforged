@@ -343,7 +343,11 @@ fn sacred_weapon_warning(gs: &GameState, cn: usize, co: usize) -> Option<String>
     if guard.data[26] != crate::npc_speech::SACRED_WEAPON_CHECK {
         return None;
     }
-    let count = count_uniques(&gs.characters[co], &gs.items);
+    let count = count_uniques(
+        &gs.characters[co],
+        &gs.items,
+        gs.depot_tabs.get(&(co as u32)),
+    );
     let warning = crate::npc_speech::speech(guard.temp)?.sacred_weapon(count.max(0) as usize)?;
     Some(
         warning
@@ -3110,7 +3114,11 @@ pub fn is_unique_item(it: &core::types::Item) -> bool {
 /// # Returns
 ///
 /// * Value produced by the legacy `count_uniques` implementation.
-pub fn count_uniques(cn: &Character, items: &[core::types::Item]) -> i32 {
+pub fn count_uniques(
+    cn: &Character,
+    items: &[core::types::Item],
+    extra_depot: Option<&core::depot::DepotExtraTabs>,
+) -> i32 {
     let mut cnt = 0;
 
     let citem = cn.citem;
@@ -3136,6 +3144,16 @@ pub fn count_uniques(cn: &Character, items: &[core::types::Item]) -> i32 {
         let in_idx = cn.depot[n];
         if in_idx != 0 && is_unique_item(&items[in_idx as usize]) {
             cnt += 1;
+        }
+    }
+
+    if let Some(extra) = extra_depot {
+        for tab in &extra.tabs {
+            for &in_idx in tab {
+                if in_idx != 0 && is_unique_item(&items[in_idx as usize]) {
+                    cnt += 1;
+                }
+            }
         }
     }
 

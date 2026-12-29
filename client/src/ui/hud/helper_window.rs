@@ -1,4 +1,4 @@
-//! Always-on helper window that guides newer players.
+//! Helper window that guides newer players.
 //!
 //! Shows three sections, each collapsible by clicking its `[+]`/`[-]` header:
 //! control hints (reflecting the player's current key bindings), an
@@ -7,8 +7,8 @@
 //! toggle that expands them. Exactly one objective or subtask is tracked
 //! (highlighted, and pointed at by the compass); it defaults to the top entry
 //! and the player can click another to track it.
-//! The window is dragged by its title bar and can be hidden from Display
-//! Settings.
+//! The window is dragged by its title bar, can be closed via its `(X)` button,
+//! and reopened via the `?` toolbar icon.
 
 use std::collections::HashSet;
 
@@ -122,7 +122,7 @@ impl HelperWindow {
     pub fn new(x: i32, y: i32) -> Self {
         let mut window = Self {
             bounds: Bounds::new(x, y, HELPER_WINDOW_W, TITLE_BAR_H as u32),
-            title_bar: TitleBar::new_drag_only("Helper", x, y, HELPER_WINDOW_W),
+            title_bar: TitleBar::new("Helper", x, y, HELPER_WINDOW_W),
             control_hints: control_hints(&KeyBindings::default()),
             objectives: Vec::new(),
             repeatable: Vec::new(),
@@ -142,6 +142,16 @@ impl HelperWindow {
     /// * `true` while a title-bar drag is in progress.
     pub fn is_dragging(&self) -> bool {
         self.title_bar.is_dragging()
+    }
+
+    /// Returns `true` once if the title bar's close `(X)` button was clicked
+    /// since the last check, clearing the flag.
+    ///
+    /// # Returns
+    ///
+    /// * `true` when the player clicked the window's close button.
+    pub fn was_close_requested(&mut self) -> bool {
+        self.title_bar.was_close_requested()
     }
 
     /// Rebuilds the control hints from the player's current key bindings.
@@ -673,5 +683,35 @@ mod tests {
             modifiers: mods,
         });
         assert!(!window.is_dragging());
+    }
+
+    #[test]
+    fn title_bar_close_button_requests_close() {
+        let mods = KeyModifiers::default();
+        let mut window = HelperWindow::new(100, 100);
+        let cx = window.bounds().x + window.bounds().width as i32 - 9;
+        let cy = window.bounds().y + 9;
+
+        assert!(!window.was_close_requested());
+        assert_eq!(
+            window.handle_event(&UiEvent::MouseDown {
+                x: cx,
+                y: cy,
+                button: MouseButton::Left,
+                modifiers: mods,
+            }),
+            EventResponse::Consumed
+        );
+        assert_eq!(
+            window.handle_event(&UiEvent::MouseClick {
+                x: cx,
+                y: cy,
+                button: MouseButton::Left,
+                modifiers: mods,
+            }),
+            EventResponse::Consumed
+        );
+        assert!(window.was_close_requested());
+        assert!(!window.was_close_requested());
     }
 }

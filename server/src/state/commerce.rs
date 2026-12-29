@@ -1,4 +1,7 @@
 use core::constants::{CharacterFlags, ItemFlags, TICKS};
+use core::depot::{
+    DEPOT_SLOTS_PER_TAB, DEPOT_TAB_COUNT, format_gold_with_commas, next_tab_unlock_cost_silver,
+};
 use core::skills;
 use core::string_operations::c_string_to_str;
 use core::types::FontColor;
@@ -558,33 +561,206 @@ impl GameState {
         cost.saturating_mul(item.stack_count() as i32) * DEPOT_RENT_PERCENT / 100
     }
 
-    /// Port of `do_add_depot(int cn, int in)` from `svr_do.cpp`
-    ///
-    /// Adds an item to a character's depot storage.
-    /// Finds the first empty slot in the depot and stores the item there.
+    /// Checks whether `cn` is currently standing on a bank tile or has the
+    /// God flag, logging an error message if not.
     ///
     /// # Arguments
-    /// * `cn` - Character index
-    /// * `item_idx` - The index of the item to add to depot
+    ///
+    /// * `cn` - Character index attempting a depot operation.
     ///
     /// # Returns
-    /// * `true` - Item was successfully added to depot
-    /// * `false` - Depot is full (all 62 slots occupied)
-    pub(crate) fn do_add_depot(&mut self, cn: usize, item_idx: usize) -> bool {
-        // Find first empty depot slot
-        let empty_slot = (0..62).find(|&n| self.characters[cn].depot[n] == 0);
+    ///
+    /// * `true` if depot access is permitted, `false` otherwise.
+    pub(crate) fn can_access_depot(&mut self, cn: usize) -> bool {
+        let char_x = self.characters[cn].x;
+        let char_y = self.characters[cn].y;
+        let is_god = self.characters[cn].flags & CharacterFlags::God.bits() != 0;
 
-        // If no empty slot found, depot is full
+        if !is_god {
+            let map_idx = char_x as usize + char_y as usize * core::constants::SERVER_MAPX as usize;
+            let in_bank = self.map[map_idx].flags & u64::from(core::constants::MF_BANK) != 0;
+
+            if !in_bank {
+                self.do_character_log(
+                    cn,
+                    FontColor::Green,
+                    "You cannot access your depot outside a bank.\n",
+                );
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Adds an item to the first empty slot in a specific depot tab.
+    ///
+    /// # Arguments
+    ///
+    /// * `cn` - Character index.
+    /// * `tab` - 0-based depot tab index (`0..unlocked_tabs`).
+    /// * `item_idx` - Item index to store.
+    ///
+    /// # Returns
+    ///
+    /// * `true` if stored, `false` if the tab is full or locked.
+    pub(crate) fn do_add_depot_in_tab(&mut self, cn: usize, tab: u8, item_idx: usize) -> bool {
+        if tab >= self.depot_unlocked_tabs(cn) {
+            return false;
+        }
+        let empty_slot = (0..DEPOT_SLOTS_PER_TAB).find(|&n| self.depot_slot(cn, tab, n) == 0);
+
         let slot = match empty_slot {
             Some(n) => n,
             None => return false,
         };
 
-        // Add item to depot slot
-        self.characters[cn].depot[slot] = item_idx as u32;
+        self.set_depot_slot(cn, tab, slot, item_idx as u32);
         self.characters[cn].set_do_update_flags();
 
         true
+    }
+
+    /// Switches `cn`'s active bank depot tab to `tab` and refreshes the depot UI.
+    ///
+    /// # Arguments
+    ///
+    /// * `cn` - Character index.
+    /// * `tab` - 0-based tab index (`0..unlocked_tabs`).
+    pub(crate) fn do_depot_select_tab(&mut self, cn: usize, tab: u8) {
+        if !self.can_access_depot(cn) {
+            return;
+        }
+        if !self.set_depot_active_tab(cn, tab) {
+            self.do_character_log(
+                cn,
+                FontColor::Red,
+                "That depot tab is locked. Unlock previous tabs first.\n",
+            );
+            return;
+        }
+        self.do_look_depot(cn, cn);
+    }
+
+    /// Unlocks the next sequential bank depot tab for `cn`, deducting its gold
+    /// cost from the character's bank balance first and falling back to
+    /// inventory gold for any remainder.
+    ///
+    /// # Arguments
+    ///
+    /// * `cn` - Character index.
+    /// * `expected_tab` - 0-based index of the tab the client expects to unlock
+    ///   (must match `self.depot_unlocked_tabs(cn)` to prevent double-unlocks).
+    pub(crate) fn do_depot_unlock_tab(&mut self, cn: usize, expected_tab: u8) {
+        if !self.can_access_depot(cn) {
+            return;
+        }
+
+        let unlocked = self.depot_unlocked_tabs(cn);
+        if unlocked as usize >= DEPOT_TAB_COUNT {
+            self.do_character_log(
+                cn,
+                FontColor::Yellow,
+                "All bank depot tabs are already unlocked.\n",
+            );
+            return;
+        }
+        if expected_tab != unlocked {
+            // Stale or duplicate unlock click; refresh client state.
+            self.do_look_depot(cn, cn);
+            return;
+        }
+
+        let Some(cost) = next_tab_unlock_cost_silver(unlocked) else {
+            return;
+        };
+
+        let bank_available = self.characters[cn].data[13].max(0);
+        let inv_available = self.characters[cn].gold.max(0);
+        let total_available = i64::from(bank_available) + i64::from(inv_available);
+
+        if total_available < i64::from(cost) {
+            self.do_character_log(
+                cn,
+                FontColor::Red,
+                &format!(
+                    "You need {} to unlock depot tab {}.\n",
+                    format_gold_with_commas(cost),
+                    unlocked + 1
+                ),
+            );
+            self.do_look_depot(cn, cn);
+            return;
+        }
+
+        let from_bank = bank_available.min(cost);
+        let from_inv = cost - from_bank;
+        self.characters[cn].data[13] -= from_bank;
+        self.characters[cn].gold -= from_inv;
+
+        let new_unlocked = self.unlock_next_depot_tab(cn);
+        let new_tab = new_unlocked - 1;
+        self.set_depot_active_tab(cn, new_tab);
+        self.characters[cn].set_do_update_flags();
+
+        chlog!(
+            cn,
+            "Unlocked depot tab {} for {} (bank={}s, inv={}s)",
+            new_unlocked,
+            format_gold_with_commas(cost),
+            from_bank,
+            from_inv
+        );
+        self.do_character_log(
+            cn,
+            FontColor::Yellow,
+            &format!(
+                "You unlocked bank depot tab {} for {}.\n",
+                new_unlocked,
+                format_gold_with_commas(cost)
+            ),
+        );
+
+        self.do_update_char(cn);
+        self.do_look_depot(cn, cn);
+    }
+
+    /// Merges matching stacks and sorts all items in `tab` using the same
+    /// comparator as inventory sort (`do_sort(cn, "")`), then refreshes the
+    /// depot display.
+    ///
+    /// # Arguments
+    ///
+    /// * `cn` - Character index.
+    /// * `tab` - 0-based depot tab index (`0..unlocked_tabs`).
+    pub(crate) fn do_depot_sort_tab(&mut self, cn: usize, tab: u8) {
+        if !self.can_access_depot(cn) {
+            return;
+        }
+        if !self.set_depot_active_tab(cn, tab) {
+            return;
+        }
+
+        let mut items = self.depot_tab_items(cn, tab);
+
+        // Merge same-template partial stacks within this tab first (mirroring
+        // `merge_inventory_stacks`).
+        for into_slot in 0..DEPOT_SLOTS_PER_TAB {
+            for from_slot in (into_slot + 1)..DEPOT_SLOTS_PER_TAB {
+                let into = items[into_slot] as usize;
+                let from = items[from_slot] as usize;
+                if self.merge_item_stack(from, into, 0) == 0 {
+                    continue;
+                }
+                if self.items[from].used == core::constants::USE_EMPTY {
+                    items[from_slot] = 0;
+                }
+            }
+        }
+
+        items.sort_by(|&a, &b| self.qsort_compare(a as usize, b as usize, ""));
+        self.set_depot_tab_items(cn, tab, items);
+        self.characters[cn].set_do_update_flags();
+        self.do_look_depot(cn, cn);
     }
 
     /// Port of `do_pay_depot(int cn)` from `svr_do.cpp`
@@ -613,26 +789,29 @@ impl GameState {
             let bank_balance = self.characters[cn].data[13];
 
             if total_cost > bank_balance {
-                // Not enough money - find and sell cheapest item
+                // Not enough money - find and sell cheapest item across all depot tabs
                 let mut cheapest_value = 99999999;
-                let mut cheapest_slot = None;
+                let mut cheapest_loc = None;
+                let unlocked = self.depot_unlocked_tabs(cn);
 
-                for n in 0..62 {
-                    let item_idx = self.characters[cn].depot[n];
-                    if item_idx != 0 {
-                        let value = self
-                            .do_item_value(item_idx as usize)
-                            .saturating_mul(self.items[item_idx as usize].stack_count());
-                        if value < cheapest_value {
-                            cheapest_value = value;
-                            cheapest_slot = Some(n);
+                for tab in 0..unlocked {
+                    for n in 0..DEPOT_SLOTS_PER_TAB {
+                        let item_idx = self.depot_slot(cn, tab, n);
+                        if item_idx != 0 {
+                            let value = self
+                                .do_item_value(item_idx as usize)
+                                .saturating_mul(self.items[item_idx as usize].stack_count());
+                            if value < cheapest_value {
+                                cheapest_value = value;
+                                cheapest_loc = Some((tab, n));
+                            }
                         }
                     }
                 }
 
                 // If no items to sell, panic
-                let slot = match cheapest_slot {
-                    Some(n) => n,
+                let (tab, slot) = match cheapest_loc {
+                    Some(loc) => loc,
                     None => {
                         log::error!("PANIC: depot forced sale failed for cn={}", cn);
                         return;
@@ -642,7 +821,7 @@ impl GameState {
                 // Sell the item for half its value
                 let sell_value = cheapest_value / 2;
 
-                let item_idx = self.characters[cn].depot[slot];
+                let item_idx = self.depot_slot(cn, tab, slot);
 
                 // Add proceeds to bank account
                 self.characters[cn].data[13] += sell_value as i32;
@@ -651,17 +830,18 @@ impl GameState {
                 self.items[item_idx as usize].used = core::constants::USE_EMPTY;
 
                 // Remove item from depot
-                self.characters[cn].depot[slot] = 0;
+                self.set_depot_slot(cn, tab, slot, 0);
                 self.characters[cn].depot_sold += 1;
 
                 let item_name = self.items[item_idx as usize].get_name().to_owned();
 
                 chlog!(
                     cn,
-                    "Bank sold {} for {}G {}S to pay for depot (slot {})",
+                    "Bank sold {} for {}G {}S to pay for depot (tab {}, slot {})",
                     item_name,
                     sell_value / 100,
                     sell_value % 100,
+                    tab + 1,
                     slot
                 );
             } else {
@@ -684,10 +864,13 @@ impl GameState {
     /// * Total storage cost for all depot items
     pub(crate) fn get_depot_cost(&mut self, cn: usize) -> i32 {
         let mut total = 0;
-        for n in 0..62 {
-            let item_idx = self.characters[cn].depot[n];
-            if item_idx != 0 {
-                total += self.do_depot_cost(item_idx as usize);
+        let unlocked = self.depot_unlocked_tabs(cn);
+        for tab in 0..unlocked {
+            for n in 0..DEPOT_SLOTS_PER_TAB {
+                let item_idx = self.depot_slot(cn, tab, n);
+                if item_idx != 0 {
+                    total += self.do_depot_cost(item_idx as usize);
+                }
             }
         }
         total
@@ -717,24 +900,11 @@ impl GameState {
         }
 
         // Check if in a bank or is god
-        let char_x = self.characters[cn].x;
-        let char_y = self.characters[cn].y;
-        let is_god = self.characters[cn].flags & CharacterFlags::God.bits() != 0;
-
-        if !is_god {
-            let map_idx = char_x as usize + char_y as usize * core::constants::SERVER_MAPX as usize;
-            let in_bank = self.map[map_idx].flags & u64::from(core::constants::MF_BANK) != 0;
-
-            if !in_bank {
-                self.do_character_log(
-                    cn,
-                    FontColor::Green,
-                    "You cannot access your depot outside a bank.\n",
-                );
-                return;
-            }
+        if !self.can_access_depot(cn) {
+            return;
         }
 
+        let active_tab = self.depot_active_tab(co);
         let citem = self.characters[cn].citem;
 
         if citem != 0 {
@@ -765,10 +935,10 @@ impl GameState {
 
             let item_ref = c_string_to_str(&self.items[item_idx].reference).to_owned();
 
-            // Top up matching depot stacks first; only a remainder needs a new slot.
+            // Top up matching depot stacks in the active tab first; only a remainder needs a new slot.
             let mut merged = 0;
-            for n in 0..62 {
-                let into = self.characters[co].depot[n] as usize;
+            for n in 0..DEPOT_SLOTS_PER_TAB {
+                let into = self.depot_slot(co, active_tab, n) as usize;
                 if into != 0 {
                     merged += self.merge_item_stack(item_idx, into, 0);
                 }
@@ -786,14 +956,20 @@ impl GameState {
                     FontColor::Yellow,
                     &format!("You deposited {}.\n", item_ref),
                 );
-                chlog!(cn, "Deposited {} x {} into depot stacks", merged, item_ref);
+                chlog!(
+                    cn,
+                    "Deposited {} x {} into depot tab {} stacks",
+                    merged,
+                    item_ref,
+                    active_tab + 1
+                );
                 return;
             }
 
             let storage_cost = self.do_depot_cost(item_idx);
 
-            // Try to add to depot
-            if self.do_add_depot(co, item_idx) {
+            // Try to add to active depot tab
+            if self.do_add_depot_in_tab(co, active_tab, item_idx) {
                 self.characters[cn].citem = 0;
 
                 let item_name = self.items[item_idx].get_name().to_owned();
@@ -816,23 +992,30 @@ impl GameState {
 
                 chlog!(
                     cn,
-                    "Deposited {} into depot (cost {}G {}S per tick)",
+                    "Deposited {} into depot tab {} (cost {}G {}S per tick)",
                     item_name,
+                    active_tab + 1,
                     storage_cost / 100,
                     storage_cost % 100
+                );
+            } else {
+                self.do_character_log(
+                    cn,
+                    FontColor::Green,
+                    &format!("Depot tab {} is full.\n", active_tab + 1),
                 );
             }
         } else {
             // Withdrawing or examining items
             if nr < 62 {
-                // Withdraw item from depot
-                let item_idx = self.characters[co].depot[nr as usize];
+                // Withdraw item from active depot tab
+                let item_idx = self.depot_slot(co, active_tab, nr as usize);
 
                 if item_idx != 0 {
                     let gave_success = God::give_character_item(self, cn, item_idx as usize);
 
                     if gave_success {
-                        self.characters[co].depot[nr as usize] = 0;
+                        self.set_depot_slot(co, active_tab, nr as usize, 0);
 
                         let item_ref =
                             c_string_to_str(&self.items[item_idx as usize].reference).to_owned();
@@ -845,7 +1028,7 @@ impl GameState {
                             &format!("You took the {} from your depot.\n", item_ref),
                         );
 
-                        chlog!(cn, "Took {} from depot", item_name);
+                        chlog!(cn, "Took {} from depot tab {}", item_name, active_tab + 1);
                     } else {
                         let item_ref =
                             c_string_to_str(&self.items[item_idx as usize].reference).to_owned();
@@ -861,9 +1044,9 @@ impl GameState {
                     }
                 }
             } else {
-                // Examine item in depot
+                // Examine item in active depot tab
                 let exam_slot = (nr - 62) as usize;
-                let item_idx = self.characters[co].depot[exam_slot];
+                let item_idx = self.depot_slot(co, active_tab, exam_slot);
 
                 if item_idx != 0 {
                     let item_name = self.items[item_idx as usize].get_name().to_owned();
@@ -932,6 +1115,95 @@ mod tests {
             gs.do_depot_char(cn, cn, 0);
             assert_eq!(gs.characters[cn].depot[0], 0);
             assert!(gs.characters[cn].item.contains(&10));
+        });
+    }
+
+    #[test]
+    fn depot_tab_unlock_spends_bank_first_then_inventory_sequentially() {
+        with_test_gs(|gs| {
+            let (cn, nr) = add_test_player(gs);
+            attach_test_socket(gs, nr);
+            gs.characters[cn].flags |= CharacterFlags::God.bits();
+
+            assert_eq!(gs.depot_unlocked_tabs(cn), 1);
+            assert_eq!(gs.depot_active_tab(cn), 0);
+
+            // Tab 2 costs 1g (100s). Bank has 40s, inventory has 100s -> takes 40s bank + 60s inv.
+            gs.characters[cn].data[13] = 40;
+            gs.characters[cn].gold = 100;
+            gs.do_depot_unlock_tab(cn, 1);
+            assert_eq!(gs.depot_unlocked_tabs(cn), 2);
+            assert_eq!(gs.depot_active_tab(cn), 1);
+            assert_eq!(gs.characters[cn].data[13], 0);
+            assert_eq!(gs.characters[cn].gold, 40);
+
+            // Duplicate click for tab 1 is ignored without charging.
+            gs.do_depot_unlock_tab(cn, 1);
+            assert_eq!(gs.depot_unlocked_tabs(cn), 2);
+            assert_eq!(gs.characters[cn].gold, 40);
+
+            // Skipping ahead to tab 3 (index 3) is ignored.
+            gs.characters[cn].data[13] = 5_000;
+            gs.do_depot_unlock_tab(cn, 3);
+            assert_eq!(gs.depot_unlocked_tabs(cn), 2);
+            assert_eq!(gs.characters[cn].data[13], 5_000);
+
+            // Unlock Tab 3 (5g = 500s) purely from bank balance.
+            gs.do_depot_unlock_tab(cn, 2);
+            assert_eq!(gs.depot_unlocked_tabs(cn), 3);
+            assert_eq!(gs.depot_active_tab(cn), 2);
+            assert_eq!(gs.characters[cn].data[13], 4_500);
+            assert_eq!(gs.characters[cn].gold, 40);
+
+            // Insufficient funds for Tab 4 (10g = 1,000s).
+            gs.characters[cn].data[13] = 500;
+            gs.characters[cn].gold = 400;
+            gs.do_depot_unlock_tab(cn, 3);
+            assert_eq!(gs.depot_unlocked_tabs(cn), 3);
+            assert_eq!(gs.characters[cn].data[13], 500);
+            assert_eq!(gs.characters[cn].gold, 400);
+        });
+    }
+
+    #[test]
+    fn depot_sort_merges_stacks_and_orders_active_tab_like_inventory() {
+        with_test_gs(|gs| {
+            let (cn, nr) = add_test_player(gs);
+            attach_test_socket(gs, nr);
+            gs.characters[cn].flags |= CharacterFlags::God.bits();
+
+            // Unlock Tab 2 and switch to it.
+            gs.characters[cn].data[13] = 100;
+            gs.do_depot_unlock_tab(cn, 1);
+            assert_eq!(gs.depot_active_tab(cn), 1);
+
+            // Create two stackable potions (value 10) and one valuable sword (value 500).
+            gs.item_templates[5].future3[core::constants::ITEM_STACK_MAX_IDX] = 10;
+            for (idx, val, temp, count) in [(10, 10, 5, 3), (11, 500, 9, 1), (12, 10, 5, 4)] {
+                gs.items[idx].used = core::constants::USE_ACTIVE;
+                gs.items[idx].value = val;
+                gs.items[idx].temp = temp;
+                gs.items[idx].carried = cn as u16;
+                gs.items[idx].set_stack_count(count);
+            }
+
+            // Place sparsely in Tab 2.
+            gs.set_depot_slot(cn, 1, 5, 10);
+            gs.set_depot_slot(cn, 1, 12, 11);
+            gs.set_depot_slot(cn, 1, 20, 12);
+            // Put an item in Tab 1 to confirm sorting Tab 2 doesn't touch Tab 1.
+            gs.characters[cn].depot[10] = 99;
+
+            gs.do_depot_sort_tab(cn, 1);
+
+            // Higher-value item first, merged stack second, trailing slots empty.
+            assert_eq!(gs.depot_slot(cn, 1, 0), 11);
+            assert_eq!(gs.depot_slot(cn, 1, 1), 10);
+            assert_eq!(gs.items[10].stack_count(), 7);
+            assert_eq!(gs.items[12].used, core::constants::USE_EMPTY);
+            assert_eq!(gs.depot_slot(cn, 1, 2), 0);
+            // Tab 1 untouched.
+            assert_eq!(gs.characters[cn].depot[10], 99);
         });
     }
 }

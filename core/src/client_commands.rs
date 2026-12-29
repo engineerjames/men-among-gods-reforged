@@ -63,6 +63,14 @@ pub enum ClientCommandType {
     /// * bytes 1..5: [`AutolootConfig::to_wire_bytes`](crate::autoloot::AutolootConfig::to_wire_bytes)
     /// * bytes 5..16: zero-padding
     CmdAutolootConfig = 40,
+    /// Bank depot tab management (select tab, unlock next tab, sort active tab).
+    ///
+    /// Wire format:
+    /// * byte 0: opcode `41`
+    /// * byte 1: [`crate::depot::DepotActionKind`] as `u8`
+    /// * byte 2: target 0-based tab index (`0..7`)
+    /// * bytes 3..16: zero-padding
+    CmdDepotAction = 41,
     CmdCTick = 255,
 }
 
@@ -103,6 +111,7 @@ impl From<u8> for ClientCommandType {
             38 => ClientCommandType::CmdResetTalents,
             39 => ClientCommandType::CmdSetActiveRune,
             40 => ClientCommandType::CmdAutolootConfig,
+            41 => ClientCommandType::CmdDepotAction,
             255 => ClientCommandType::CmdCTick,
             _ => {
                 log::error!("Unknown client command type: {}", value);
@@ -639,6 +648,22 @@ impl ClientCommand {
         ));
         cmd
     }
+
+    /// Creates a bank depot action command (select tab, unlock tab, or sort tab).
+    ///
+    /// # Arguments
+    ///
+    /// * `action` - Depot action to perform.
+    /// * `tab` - 0-based depot tab index (`0..7`).
+    ///
+    /// # Returns
+    ///
+    /// * A new instance configured by `new_depot_action`.
+    pub fn new_depot_action(action: crate::depot::DepotActionKind, tab: u8) -> Self {
+        let mut cmd = Self::new(ClientCommandType::CmdDepotAction, vec![action as u8, tab]);
+        cmd.context = Some(format!("action={action:?} tab={tab}"));
+        cmd
+    }
 }
 
 #[cfg(test)]
@@ -892,5 +917,21 @@ mod tests {
     fn retired_opcodes_decode_as_empty() {
         assert_eq!(ClientCommandType::from(4u8), ClientCommandType::_Empty);
         assert_eq!(ClientCommandType::from(19u8), ClientCommandType::_Empty);
+    }
+
+    #[test]
+    fn depot_action_opcode_and_payload() {
+        let cmd = ClientCommand::new_depot_action(crate::depot::DepotActionKind::UnlockTab, 2);
+        let bytes = cmd.to_bytes();
+        assert_eq!(bytes.len(), 16);
+        assert_eq!(bytes[0], 41u8);
+        assert_eq!(bytes[0], ClientCommandType::CmdDepotAction as u8);
+        assert_eq!(bytes[1], crate::depot::DepotActionKind::UnlockTab as u8);
+        assert_eq!(bytes[2], 2);
+        assert!(bytes[3..].iter().all(|&b| b == 0));
+        assert_eq!(
+            ClientCommandType::from(41u8),
+            ClientCommandType::CmdDepotAction
+        );
     }
 }

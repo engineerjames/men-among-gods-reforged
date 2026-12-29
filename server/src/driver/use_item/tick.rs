@@ -558,7 +558,7 @@ pub fn item_tick_gc(gs: &mut GameState) {
                         }
                     }
 
-                    // Check depot for players
+                    // Check depot (Tab 1 + extra tabs) for players
                     if !found {
                         let is_player =
                             (gs.characters[cn].flags & CharacterFlags::Player.bits()) != 0;
@@ -568,6 +568,18 @@ pub fn item_tick_gc(gs: &mut GameState) {
                                 if depot_id == n as u32 {
                                     found = true;
                                     break;
+                                }
+                            }
+                            if !found
+                                && let Some(extra) = gs.depot_tabs.get(&(cn as u32))
+                            {
+                                'extra_tabs: for tab in &extra.tabs {
+                                    for &depot_id in tab {
+                                        if depot_id == n as u32 {
+                                            found = true;
+                                            break 'extra_tabs;
+                                        }
+                                    }
                                 }
                             }
                         }

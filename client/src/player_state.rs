@@ -35,6 +35,12 @@ pub struct PlayerState {
     /// bank tiles closes it. Gods may open the depot anywhere, which leaves
     /// this `false`.
     depot_needs_bank: bool,
+    /// Active 0-based bank depot tab index (`0..7`).
+    depot_active_tab: u8,
+    /// Total unlocked bank depot tabs (`1..=7`).
+    depot_unlocked_tabs: u8,
+    /// Player's bank balance in silver (`data[13]`), refreshed with depot updates.
+    depot_bank_balance: i32,
     shop_refresh_requested: bool,
     look_timer: f32,
     character_info: ClientPlayer,
@@ -87,6 +93,9 @@ impl Default for PlayerState {
             should_show_shop: false,
             shop_is_grave: false,
             depot_needs_bank: false,
+            depot_active_tab: 0,
+            depot_unlocked_tabs: 1,
+            depot_bank_balance: 0,
             shop_refresh_requested: false,
             look_timer: 0.0,
             character_info: ClientPlayer::default(),
@@ -227,6 +236,21 @@ impl PlayerState {
     /// * `true` when `shop_is_grave` succeeds or the condition is met, otherwise `false`.
     pub fn shop_is_grave(&self) -> bool {
         self.shop_is_grave
+    }
+
+    /// Returns the currently displayed 0-based bank depot tab (`0..7`).
+    pub fn depot_active_tab(&self) -> u8 {
+        self.depot_active_tab
+    }
+
+    /// Returns how many bank depot tabs this character has unlocked (`1..=7`).
+    pub fn depot_unlocked_tabs(&self) -> u8 {
+        self.depot_unlocked_tabs
+    }
+
+    /// Returns the character's latest known bank balance in silver (`100` = 1g).
+    pub fn depot_bank_balance(&self) -> i32 {
+        self.depot_bank_balance
     }
 
     /// Closes the shop overlay if it is open.
@@ -683,6 +707,16 @@ impl PlayerState {
                 ItemCountArea::Cursor => self.character_info.citem_count = *count,
                 ItemCountArea::Look => self.incoming_look.set_count(*index as usize, *count),
             },
+            ServerCommandData::SetDepotMeta {
+                active_tab,
+                unlocked_tabs,
+                bank_balance,
+            } => {
+                let unlocked = (*unlocked_tabs).clamp(1, mag_core::depot::DEPOT_TAB_COUNT as u8);
+                self.depot_unlocked_tabs = unlocked;
+                self.depot_active_tab = (*active_tab).min(unlocked - 1);
+                self.depot_bank_balance = *bank_balance;
+            }
             ServerCommandData::Tick { ctick } => {
                 self.server_ctick = *ctick;
                 self.server_ctick_pending = true;
@@ -824,14 +858,28 @@ impl PlayerState {
                         self.incoming_look.autoflag() == 0 || is_same_open_shop;
 
                     if should_commit_shop {
-                        self.should_show_shop = true;
+                        let is_depot = self.incoming_look.nr() & 0x8000 != 0;
+                        let is_empty = (0..62usize).all(|i| self.incoming_look.item(i) == 0);
+                        let is_grave = if is_same_open_shop && !is_depot && !self.shop_is_grave {
+                            // Keep an already-open merchant classified as a merchant
+                            // even if its last item is bought out.
+                            false
+                        } else {
+                            !is_depot
+                                && !(0..62usize).any(|i| {
+                                    self.incoming_look.item(i) != 0
+                                        && self.incoming_look.price(i) != 0
+                                })
+                        };
+
                         self.shop_target = self.incoming_look;
-                        let is_depot = self.shop_target.nr() & 0x8000 != 0;
-                        self.shop_is_grave = !is_depot
-                            && !(0..62usize).any(|i| {
-                                self.shop_target.item(i) != 0 && self.shop_target.price(i) != 0
-                            });
-                        self.depot_needs_bank = is_depot && self.on_bank_tile();
+                        if is_same_open_shop && is_grave && is_empty {
+                            self.close_shop();
+                        } else {
+                            self.should_show_shop = true;
+                            self.shop_is_grave = is_grave;
+                            self.depot_needs_bank = is_depot && self.on_bank_tile();
+                        }
                     }
                 }
             }
@@ -1152,16 +1200,66 @@ mod tests {
             0,
             17,
             33,
+            vec![
+                Look6Entry {
+                    index: 0,
+                    item: 170,
+                    price: 0,
+                },
+                Look6Entry {
+                    index: 1,
+                    item: 171,
+                    price: 0,
+                },
+            ],
+        );
+        apply_commands(&mut ps, &manual_open);
+
+        // Removing one item while another remains keeps the grave open and updated.
+        let partial_refresh = shop_sequence(
+            1,
+            17,
+            33,
+            vec![
+                Look6Entry {
+                    index: 0,
+                    item: 0,
+                    price: 0,
+                },
+                Look6Entry {
+                    index: 1,
+                    item: 171,
+                    price: 0,
+                },
+            ],
+        );
+        apply_commands(&mut ps, &partial_refresh);
+
+        assert!(ps.should_show_shop());
+        assert_eq!(ps.shop_target().item(0), 0);
+        assert_eq!(ps.shop_target().item(1), 171);
+        assert!(ps.shop_is_grave());
+    }
+
+    #[test]
+    fn grave_auto_closes_when_all_items_are_removed() {
+        let mut ps = PlayerState::default();
+        let open_grave = shop_sequence(
+            0,
+            17,
+            33,
             vec![Look6Entry {
                 index: 0,
                 item: 170,
                 price: 0,
             }],
         );
-        apply_commands(&mut ps, &manual_open);
+        apply_commands(&mut ps, &open_grave);
+        assert!(ps.should_show_shop());
+        assert!(ps.shop_is_grave());
 
-        let auto_refresh = shop_sequence(
-            1,
+        let emptied_grave = shop_sequence(
+            0,
             17,
             33,
             vec![Look6Entry {
@@ -1170,11 +1268,53 @@ mod tests {
                 price: 0,
             }],
         );
-        apply_commands(&mut ps, &auto_refresh);
+        apply_commands(&mut ps, &emptied_grave);
 
+        assert!(!ps.should_show_shop());
+    }
+
+    #[test]
+    fn merchant_and_depot_stay_open_when_emptied() {
+        // Merchant whose last item is bought out stays open.
+        let mut ps = PlayerState::default();
+        apply_commands(
+            &mut ps,
+            &shop_sequence(
+                0,
+                17,
+                33,
+                vec![Look6Entry {
+                    index: 0,
+                    item: 170,
+                    price: 50,
+                }],
+            ),
+        );
         assert!(ps.should_show_shop());
-        assert_eq!(ps.shop_target().item(0), 0);
-        assert!(ps.shop_is_grave());
+        assert!(!ps.shop_is_grave());
+
+        apply_commands(&mut ps, &shop_sequence(0, 17, 33, vec![]));
+        assert!(ps.should_show_shop());
+        assert!(!ps.shop_is_grave());
+
+        // Depot whose last item is withdrawn stays open.
+        let mut ps = PlayerState::default();
+        apply_commands(
+            &mut ps,
+            &shop_sequence(
+                0,
+                0x8001,
+                33,
+                vec![Look6Entry {
+                    index: 0,
+                    item: 170,
+                    price: 0,
+                }],
+            ),
+        );
+        apply_commands(&mut ps, &shop_sequence(0, 0x8001, 33, vec![]));
+        assert!(ps.should_show_shop());
+        assert!(!ps.shop_is_grave());
     }
 
     /// Marks the player's center map tile as a bank tile.
@@ -1288,6 +1428,10 @@ mod tests {
             citem: 0,
             visible: ps.should_show_shop(),
             is_grave: ps.shop_is_grave(),
+            depot_active_tab: ps.depot_active_tab(),
+            depot_unlocked_tabs: ps.depot_unlocked_tabs(),
+            depot_bank_balance: ps.depot_bank_balance(),
+            player_gold: ps.character_info().gold,
         });
         let mut inventory =
             InventoryPanel::new(Bounds::new(500, 100, 250, 300), Color::RGBA(0, 0, 0, 180));

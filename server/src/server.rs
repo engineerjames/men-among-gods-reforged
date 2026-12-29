@@ -1380,7 +1380,7 @@ impl Server {
             }
         }
 
-        // Validate depot items
+        // Validate depot items across Tab 1 and any extra depot tabs
         for slot in 0..62 {
             let in_id = gs.characters[cn].depot[slot] as usize;
             if in_id != 0 {
@@ -1396,6 +1396,29 @@ impl Server {
                         gs.characters[cn].get_name()
                     );
                     gs.characters[cn].depot[slot] = 0;
+                }
+            }
+        }
+        if let Some(extra) = gs.depot_tabs.get_mut(&(cn as u32)) {
+            for (tab_idx, tab) in extra.tabs.iter_mut().enumerate() {
+                for slot in 0..62 {
+                    let in_id = tab[slot] as usize;
+                    if in_id != 0 {
+                        let bad = gs.items[in_id].carried as usize != cn
+                            || gs.items[in_id].used != core::constants::USE_ACTIVE;
+                        if bad {
+                            log::warn!(
+                                "Reset depot tab {} item {} ({},{}) from char {} ({})",
+                                tab_idx + 2,
+                                in_id,
+                                gs.items[in_id].get_name(),
+                                gs.items[in_id].used,
+                                cn,
+                                gs.characters[cn].get_name()
+                            );
+                            tab[slot] = 0;
+                        }
+                    }
                 }
             }
         }
@@ -1536,7 +1559,11 @@ impl Server {
                     continue;
                 }
 
-                let uniques = crate::driver::count_uniques(&gs.characters[cn], &gs.items);
+                let uniques = crate::driver::count_uniques(
+                    &gs.characters[cn],
+                    &gs.items,
+                    gs.depot_tabs.get(&(cn as u32)),
+                );
 
                 if uniques > 1 {
                     // reduce luck for multi-unique holders if active
@@ -1639,9 +1666,13 @@ impl Server {
     fn enqueue_save_cycle(saver: &BackgroundSaver, cycle: u32, gs: &GameState) {
         match cycle {
             0 => {
-                // Characters
-                let data = gs.characters.clone();
-                saver.send(SaveJob::Characters(data));
+                // Characters + extra depot tabs
+                let characters = gs.characters.clone();
+                let depot_tabs = gs.depot_tabs.clone();
+                saver.send(SaveJob::Characters {
+                    characters,
+                    depot_tabs,
+                });
             }
             1 => {
                 // Items first half
@@ -1903,6 +1934,7 @@ impl Server {
                     characters: gs.characters.clone(),
                     effects: gs.effects.clone(),
                     globals: gs.globals.clone(),
+                    depot_tabs: gs.depot_tabs.clone(),
                     completion: completion.clone(),
                     request_id: request.request_id.clone(),
                     message: message.clone(),

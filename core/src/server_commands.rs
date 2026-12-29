@@ -126,7 +126,45 @@ pub enum ServerCommandType {
     /// (1) + count (u16 LE) = **5 bytes**. Build with [`encode_item_count`].
     /// A count of `0` or `1` means a single, unstacked item.
     SetItemCount = 83,
+    /// Bank depot metadata sent before depot `Look1..Look6` updates.
+    ///
+    /// Wire format: opcode (1) + active_tab (1) + unlocked_tabs (1) +
+    /// reserved (1) + bank_balance_silver (i32 LE) = **8 bytes**. Build with
+    /// [`encode_depot_meta`].
+    SetDepotMeta = 84,
     SetMap = 128,
+}
+
+/// Byte length of a [`ServerCommandType::SetDepotMeta`] packet.
+pub const DEPOT_META_PACKET_LEN: usize = 8;
+
+/// Encode a [`ServerCommandType::SetDepotMeta`] packet.
+///
+/// # Arguments
+///
+/// * `active_tab` - 0-based index of the depot tab currently displayed (`0..7`).
+/// * `unlocked_tabs` - Number of unlocked depot tabs (`1..=7`).
+/// * `bank_balance` - Character's bank balance in silver (`data[13]`).
+///
+/// # Returns
+///
+/// * The encoded 8-byte packet.
+pub fn encode_depot_meta(
+    active_tab: u8,
+    unlocked_tabs: u8,
+    bank_balance: i32,
+) -> [u8; DEPOT_META_PACKET_LEN] {
+    let bank = bank_balance.to_le_bytes();
+    [
+        ServerCommandType::SetDepotMeta as u8,
+        active_tab,
+        unlocked_tabs,
+        0,
+        bank[0],
+        bank[1],
+        bank[2],
+        bank[3],
+    ]
 }
 
 /// Byte length of a [`ServerCommandType::SetItemCount`] packet.
@@ -374,6 +412,7 @@ impl ServerCommandType {
             ServerCommandType::SetCharSpell => 13,
             ServerCommandType::SetCharObj => 5,
             ServerCommandType::SetItemCount => ITEM_COUNT_PACKET_LEN,
+            ServerCommandType::SetDepotMeta => DEPOT_META_PACKET_LEN,
             ServerCommandType::SetLight8 => {
                 if bytes.len() < 4 {
                     return Err("SV_SETLIGHT8 truncated (need 4 header bytes)".to_owned());
@@ -502,6 +541,7 @@ impl From<u8> for ServerCommandType {
             81 => ServerCommandType::SetLightSources,
             82 => ServerCommandType::Announcement,
             83 => ServerCommandType::SetItemCount,
+            84 => ServerCommandType::SetDepotMeta,
             128 => ServerCommandType::SetMap,
             _ => {
                 log::error!("Unknown server command opcode: {value}");
@@ -779,6 +819,12 @@ pub enum ServerCommandData {
         area: ItemCountArea,
         index: u8,
         count: u16,
+    },
+    /// Bank depot metadata; see [`ServerCommandType::SetDepotMeta`].
+    SetDepotMeta {
+        active_tab: u8,
+        unlocked_tabs: u8,
+        bank_balance: i32,
     },
 }
 
@@ -1407,6 +1453,14 @@ fn from_bytes(bytes: &[u8]) -> Option<(ServerCommandType, ServerCommandData)> {
                 count: read_u16(bytes, 3)?,
             },
         )),
+        84 => Some((
+            ServerCommandType::SetDepotMeta,
+            ServerCommandData::SetDepotMeta {
+                active_tab: *bytes.get(1)?,
+                unlocked_tabs: *bytes.get(2)?,
+                bank_balance: read_i32(bytes, 4)?,
+            },
+        )),
         _ => None,
     }
 }
@@ -1561,6 +1615,26 @@ mod tests {
         let mut bad_area = pkt;
         bad_area[1] = 9;
         assert!(ServerCommand::from_bytes(&bad_area).is_none());
+    }
+
+    #[test]
+    fn depot_meta_encode_parse_roundtrip() {
+        let pkt = encode_depot_meta(2, 4, 123_456);
+        let mut last = -1;
+        assert_eq!(
+            ServerCommandType::get_expected_length(&pkt, &mut last).unwrap(),
+            DEPOT_META_PACKET_LEN
+        );
+        match ServerCommand::from_bytes(&pkt).unwrap().structured_data {
+            ServerCommandData::SetDepotMeta {
+                active_tab,
+                unlocked_tabs,
+                bank_balance,
+            } => {
+                assert_eq!((active_tab, unlocked_tabs, bank_balance), (2, 4, 123_456));
+            }
+            other => panic!("Expected SetDepotMeta, got {other:?}"),
+        }
     }
 
     #[test]
