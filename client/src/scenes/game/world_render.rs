@@ -228,7 +228,6 @@ enum HoverHighlight {
     Item {
         x: usize,
         y: usize,
-        sprite_id: i32,
         alpha: u8,
     },
     Floor {
@@ -660,15 +659,6 @@ impl GameScene {
                 return None;
             }
 
-            let sprite_id = if tile.obj1 > 0 {
-                tile.obj1
-            } else if tile.it_sprite > 0 {
-                i32::from(tile.it_sprite)
-            } else if tile.back > 0 {
-                tile.back
-            } else {
-                i32::from(tile.ba_sprite)
-            };
             let alpha = if (tile.flags & ISUSABLE) != 0 {
                 150
             } else {
@@ -678,7 +668,6 @@ impl GameScene {
             Some(HoverHighlight::Item {
                 x: sx,
                 y: sy,
-                sprite_id,
                 alpha,
             })
         } else {
@@ -920,7 +909,17 @@ impl GameScene {
         canvas.copy_f(texture, None, Some(layout.dst_rect()))
     }
 
-    /// Applies the autohide substitution to a tile's object sprite.
+    /// Applies the hide-walls substitution to a tile's object sprite, matching
+    /// `eng_display()` in the original `engine.c`.
+    ///
+    /// - When `hide` is off or [`Self::autohide`] keeps the tile at full height,
+    ///   returns `obj` unchanged.
+    /// - For `ISITEM` tiles (which include mine walls), mine-wall sprites that
+    ///   the player is not directly facing are replaced with their low cutaway
+    ///   stub via [`mine_wall_sprite`]; all other items (including a faced mine
+    ///   wall) stay at `obj`.
+    /// - For non-`ISITEM` tiles (static scenery/wall `fsprite`s), returns
+    ///   `obj + 1` (the paired hidden cutaway sprite).
     fn resolve_object_sprite(
         obj: i32,
         is_item: bool,
@@ -929,13 +928,43 @@ impl GameScene {
         dir: i32,
         hide: bool,
     ) -> i32 {
-        if !hide || is_item || Self::autohide(x, y) {
+        if !hide || Self::autohide(x, y) {
             return obj;
         }
-        match mine_wall_sprite(obj) {
-            Some(sprite) if !Self::facing(x, y, dir) => sprite,
-            _ => obj + 1,
+        if is_item {
+            if let Some(sprite) = mine_wall_sprite(obj)
+                && !Self::facing(x, y, dir)
+            {
+                return sprite;
+            }
+            return obj;
         }
+        obj + 1
+    }
+
+    /// Returns the resolved object sprite for a tile if it should be considered
+    /// as a nameplate occluder in [`Self::character_occluded`].
+    ///
+    /// Invisible tiles and non-mine-wall items are ignored; static scenery
+    /// (`!ISITEM`) and mine walls (`ISITEM` with a [`mine_wall_sprite`] match)
+    /// resolve through [`Self::resolve_object_sprite`] so full-height mine walls
+    /// occlude characters behind them while hidden cutaway stubs do not.
+    fn occluding_object_sprite(
+        obj1: i32,
+        flags: u32,
+        x: usize,
+        y: usize,
+        dir: i32,
+        hide: bool,
+    ) -> Option<i32> {
+        if obj1 <= 0 || (flags & INVIS) != 0 {
+            return None;
+        }
+        let is_item = (flags & ISITEM) != 0;
+        if is_item && mine_wall_sprite(obj1).is_none() {
+            return None;
+        }
+        Some(Self::resolve_object_sprite(obj1, is_item, x, y, dir, hide))
     }
 
     /// Render all world tiles in two painter-order passes (backgrounds, then
@@ -1302,10 +1331,11 @@ impl GameScene {
                 let Some(other) = map.tile_at_xy(ox, oy) else {
                     continue;
                 };
-                if other.obj1 <= 0 || (other.flags & (INVIS | ISITEM)) != 0 {
+                let Some(obj) =
+                    Self::occluding_object_sprite(other.obj1, other.flags, ox, oy, dir, hide)
+                else {
                     continue;
-                }
-                let obj = Self::resolve_object_sprite(other.obj1, false, ox, oy, dir, hide);
+                };
                 let obj_rect =
                     Self::world_sprite_rect(gfx, obj, ox, oy, pos.cam_xoff, pos.cam_yoff);
                 if let Some(overlap) = ch_rect.intersection(obj_rect)
@@ -1350,14 +1380,13 @@ impl GameScene {
         if let Some(HoverHighlight::Item {
             x: hx,
             y: hy,
-            sprite_id,
             alpha,
         }) = hover_highlight
             && hx == x
             && hy == y
         {
             Self::draw_world_sprite_highlight(
-                canvas, gfx, sprite_id, x, y, cam_xoff, cam_yoff, 0, 0, alpha,
+                canvas, gfx, obj, x, y, cam_xoff, cam_yoff, 0, 0, alpha,
             )?;
         }
         Ok(())
@@ -1657,14 +1686,145 @@ impl GameScene {
 #[cfg(test)]
 mod tests {
     use super::{
-        DANGER_GLYPH_GAP, danger_glyph_width, death_sprite, injured_sprite, magic_effect_params,
-        mine_wall_sprite, nameplate_layout, nameplate_text, tile_delta_for_offset, tomb_sprite,
+        DANGER_GLYPH_GAP, GameScene, danger_glyph_width, death_sprite, injured_sprite,
+        magic_effect_params, mine_wall_sprite, nameplate_layout, nameplate_text,
+        tile_delta_for_offset, tomb_sprite,
     };
     use crate::font_cache::{self, BITMAP_GLYPH_ADVANCE};
     use crate::types::map::SUBPIXEL_UNIT;
-    use mag_core::constants::{EMAGIC, GMAGIC, INJURED, INJURED1, INJURED2};
+    use mag_core::constants::{
+        EMAGIC, GMAGIC, INJURED, INJURED1, INJURED2, INVIS, ISITEM, TILEX, TILEY,
+    };
 
     const DANGER_GLYPH_SIZE: i32 = 16;
+
+    #[test]
+    fn resolve_object_sprite_hides_isitem_mine_walls_matching_c_engine() {
+        let cx = TILEX / 2;
+        let cy = TILEY / 2;
+        let front = (cx + 1, cy); // !autohide, east of player
+        let behind = (cx - 1, cy + 1); // autohide == true (behind player)
+
+        // Hide disabled: everything stays full height.
+        assert_eq!(
+            GameScene::resolve_object_sprite(16350, true, front.0, front.1, 3, false),
+            16350
+        );
+        assert_eq!(
+            GameScene::resolve_object_sprite(1200, false, front.0, front.1, 3, false),
+            1200
+        );
+
+        // Hide enabled, ISITEM mine wall not faced and not in autohide quadrant -> stub.
+        assert_eq!(
+            GameScene::resolve_object_sprite(16350, true, front.0, front.1, 3, true),
+            457
+        );
+        assert_eq!(
+            GameScene::resolve_object_sprite(16358, true, front.0, front.1, 3, true),
+            456
+        );
+
+        // Hide enabled, ISITEM mine wall directly faced in each cardinal direction -> full wall.
+        assert_eq!(
+            GameScene::resolve_object_sprite(16350, true, cx + 1, cy, 1, true),
+            16350
+        );
+        assert_eq!(
+            GameScene::resolve_object_sprite(16350, true, cx - 1, cy, 2, true),
+            16350
+        );
+        assert_eq!(
+            GameScene::resolve_object_sprite(16350, true, cx, cy - 1, 3, true),
+            16350
+        );
+        assert_eq!(
+            GameScene::resolve_object_sprite(16350, true, cx, cy + 1, 4, true),
+            16350
+        );
+
+        // Hide enabled, ISITEM mine wall in autohide quadrant -> full wall.
+        assert_eq!(
+            GameScene::resolve_object_sprite(16350, true, behind.0, behind.1, 1, true),
+            16350
+        );
+
+        // Hide enabled, excluded rubble stage or regular ISITEM -> unchanged.
+        assert_eq!(
+            GameScene::resolve_object_sprite(16357, true, front.0, front.1, 3, true),
+            16357
+        );
+        assert_eq!(
+            GameScene::resolve_object_sprite(500, true, front.0, front.1, 3, true),
+            500
+        );
+
+        // Hide enabled, non-ISITEM scenery/wall (even in mine-wall sprite range) -> obj + 1.
+        assert_eq!(
+            GameScene::resolve_object_sprite(1200, false, front.0, front.1, 3, true),
+            1201
+        );
+        assert_eq!(
+            GameScene::resolve_object_sprite(16350, false, front.0, front.1, 3, true),
+            16351
+        );
+        // Non-ISITEM in autohide quadrant -> unchanged.
+        assert_eq!(
+            GameScene::resolve_object_sprite(1200, false, behind.0, behind.1, 3, true),
+            1200
+        );
+    }
+
+    #[test]
+    fn occluding_object_sprite_includes_mine_walls_and_skips_other_items() {
+        let cx = TILEX / 2;
+        let cy = TILEY / 2;
+        let front = (cx + 1, cy);
+
+        // Regular static wall resolves normally.
+        assert_eq!(
+            GameScene::occluding_object_sprite(1200, 0, front.0, front.1, 3, false),
+            Some(1200)
+        );
+        assert_eq!(
+            GameScene::occluding_object_sprite(1200, 0, front.0, front.1, 3, true),
+            Some(1201)
+        );
+
+        // Non-mine-wall items and rubble stages are ignored.
+        assert_eq!(
+            GameScene::occluding_object_sprite(500, ISITEM, front.0, front.1, 3, false),
+            None
+        );
+        assert_eq!(
+            GameScene::occluding_object_sprite(16357, ISITEM, front.0, front.1, 3, false),
+            None
+        );
+
+        // Mine walls participate in occlusion using their resolved sprite (full vs stub).
+        assert_eq!(
+            GameScene::occluding_object_sprite(16350, ISITEM, front.0, front.1, 3, false),
+            Some(16350)
+        );
+        assert_eq!(
+            GameScene::occluding_object_sprite(16350, ISITEM, front.0, front.1, 1, true),
+            Some(16350)
+        );
+        assert_eq!(
+            GameScene::occluding_object_sprite(16350, ISITEM, front.0, front.1, 3, true),
+            Some(457)
+        );
+
+        // Invisible or empty tiles never occlude.
+        assert_eq!(
+            GameScene::occluding_object_sprite(16350, ISITEM | INVIS, front.0, front.1, 3, false),
+            None
+        );
+        assert_eq!(
+            GameScene::occluding_object_sprite(0, 0, front.0, front.1, 3, false),
+            None
+        );
+    }
 
     #[test]
     fn tile_delta_for_offset_snaps_to_nearest_tile() {
