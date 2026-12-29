@@ -1550,11 +1550,103 @@ pub fn populate(gs: &mut GameState) {
     log::info!("World populated");
 }
 
+/// Summary returned by [`populate_initial_world`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InitialPopulationStats {
+    /// Number of respawnable NPCs spawned and placed on the map.
+    pub spawned: usize,
+    /// Number of respawnable templates that could not be spawned/placed.
+    pub failed: usize,
+}
+
+/// Returns whether any live or inactive character occupies slots `1..MAXCHARS`.
+///
+/// Slot `0` is ignored because it is reserved/sentinel. Used during server
+/// startup to detect a freshly seeded, character-free world that needs
+/// one-time initial lighting rebuild and NPC population.
+///
+/// # Arguments
+///
+/// * `gs` - Game state to inspect.
+///
+/// # Returns
+///
+/// * `true` if at least one slot in `1..MAXCHARS` has `used != USE_EMPTY`.
+pub fn has_any_characters(gs: &GameState) -> bool {
+    gs.characters[1..MAXCHARS]
+        .iter()
+        .any(|ch| ch.used != USE_EMPTY)
+}
+
+/// Rebuilds map lighting and synchronously spawns every respawnable NPC template.
+///
+/// Intended for first-boot initialization when the loaded world has zero
+/// characters (e.g., freshly imported from a `prepare-seed` snapshot). Running
+/// [`init_lights`] before spawning ensures static indoor daylight and map-item
+/// lights are computed cleanly, after which each spawned NPC computes its
+/// derived stats and adds its own light on top via `really_update_char`.
+///
+/// # Arguments
+///
+/// * `gs` - Active game state to populate.
+///
+/// # Returns
+///
+/// * An [`InitialPopulationStats`] count of spawned and unplaceable templates.
+pub fn populate_initial_world(gs: &mut GameState) -> InitialPopulationStats {
+    // 1. Rebuild static map lighting (indoor dlight + map item lights) before
+    //    placing any characters so NPC-contributed lights are layered cleanly on top.
+    init_lights(gs);
+
+    // 2. Synchronously spawn every active respawnable character template.
+    let mut spawned = 0usize;
+    let mut failed = 0usize;
+
+    for n in 1..MAXTCHARS {
+        let used = gs.character_templates[n].used;
+        let has_respawn = (gs.character_templates[n].flags & CharacterFlags::Respawn.bits()) != 0;
+        if used != USE_ACTIVE || !has_respawn {
+            continue;
+        }
+
+        let points_tot = points::calculate_points_tot(&gs.character_templates[n]);
+        gs.character_templates[n].points_tot = points_tot;
+
+        if let Some(cn) = pop_create_char(gs, n, true) {
+            gs.really_update_char(cn);
+            gs.characters[cn].flags &= !CharacterFlags::Update.bits();
+            spawned += 1;
+        } else {
+            failed += 1;
+        }
+    }
+
+    gs.globals.character_cnt = gs.characters[1..MAXCHARS]
+        .iter()
+        .filter(|ch| ch.used != USE_EMPTY)
+        .count() as i32;
+    gs.globals.item_cnt = gs.items[1..MAXITEM]
+        .iter()
+        .filter(|it| it.used != USE_EMPTY)
+        .count() as i32;
+    gs.globals.effect_cnt = gs.effects[1..MAXEFFECT]
+        .iter()
+        .filter(|fx| fx.used != USE_EMPTY)
+        .count() as i32;
+
+    InitialPopulationStats { spawned, failed }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{clear_map_item, despawn_pentagram_enemies, place_map_item_from_template};
+    use super::{
+        clear_map_item, despawn_pentagram_enemies, has_any_characters,
+        place_map_item_from_template, populate_initial_world,
+    };
     use crate::test_helpers::with_test_gs;
-    use core::constants::{CharacterFlags, SERVER_MAPX, USE_ACTIVE, USE_EMPTY};
+    use core::constants::{
+        CharacterFlags, MAXCHARS, SERVER_MAPX, USE_ACTIVE, USE_EMPTY, USE_NONACTIVE,
+    };
 
     #[test]
     fn despawn_pentagram_enemies_only_removes_linked_enemies() {
@@ -1627,6 +1719,142 @@ mod tests {
 
             assert_eq!(gs.map[map_index].it, 0);
             assert_eq!(gs.items[item_id].used, USE_EMPTY);
+        });
+    }
+
+    #[test]
+    fn has_any_characters_ignores_slot_zero_and_detects_active_or_inactive() {
+        with_test_gs(|gs| {
+            assert!(!has_any_characters(gs));
+
+            gs.characters[0].used = USE_ACTIVE;
+            assert!(!has_any_characters(gs));
+
+            gs.characters[42].used = USE_NONACTIVE;
+            assert!(has_any_characters(gs));
+
+            gs.characters[42].used = USE_EMPTY;
+            gs.characters[MAXCHARS - 1].used = USE_ACTIVE;
+            assert!(has_any_characters(gs));
+        });
+    }
+
+    #[test]
+    fn populate_initial_world_rebuilds_lights_and_spawns_respawnable_templates() {
+        with_test_gs(|gs| {
+            let mapx = SERVER_MAPX as usize;
+
+            // Place a light-emitting map item to verify init_lights runs.
+            let lamp_x = 12;
+            let lamp_y = 12;
+            gs.items[1].used = USE_ACTIVE;
+            gs.items[1].x = lamp_x as u16;
+            gs.items[1].y = lamp_y as u16;
+            gs.items[1].light[0] = 64;
+            gs.map[lamp_x + lamp_y * mapx].it = 1;
+
+            // Stale light on an unlit tile should be cleared by init_lights.
+            let stale_tile = 200 + 200 * mapx;
+            gs.map[stale_tile].light = 99;
+
+            // Template 10: active + Respawn + worn torch item template 20.
+            gs.item_templates[20].used = USE_ACTIVE;
+            gs.item_templates[20].light[0] = 32;
+            gs.character_templates[10].used = USE_ACTIVE;
+            gs.character_templates[10].flags = CharacterFlags::Respawn.bits();
+            gs.character_templates[10].x = 40;
+            gs.character_templates[10].y = 40;
+            gs.character_templates[10].worn[0] = 20;
+
+            // Template 11: active without Respawn — must be skipped.
+            gs.character_templates[11].used = USE_ACTIVE;
+            gs.character_templates[11].flags = 0;
+            gs.character_templates[11].x = 42;
+            gs.character_templates[11].y = 40;
+
+            // Template 12: active + Respawn on an occupied/blocked tile — fails cleanly.
+            gs.character_templates[12].used = USE_ACTIVE;
+            gs.character_templates[12].flags = CharacterFlags::Respawn.bits();
+            gs.character_templates[12].x = 40;
+            gs.character_templates[12].y = 40;
+
+            let stats = populate_initial_world(gs);
+
+            assert_eq!(stats.spawned, 1);
+            assert_eq!(stats.failed, 1);
+            assert!(has_any_characters(gs));
+            assert_eq!(gs.globals.character_cnt, 1);
+            assert_eq!(gs.globals.item_cnt, 2); // map lamp + NPC worn torch
+
+            // Static map light rebuilt and stale light cleared.
+            assert!(gs.map[lamp_x + lamp_y * mapx].light > 0);
+            assert_eq!(gs.map[stale_tile].light, 0);
+
+            // Spawned NPC is on the map with derived light applied and Update flag cleared.
+            let npc_tile = 40 + 40 * mapx;
+            let cn = gs.map[npc_tile].ch as usize;
+            assert_ne!(cn, 0);
+            assert_eq!(gs.characters[cn].temp, 10);
+            assert_eq!(gs.characters[cn].flags & CharacterFlags::Update.bits(), 0);
+            assert!(gs.characters[cn].light > 0);
+            assert!(gs.map[npc_tile].light > 0);
+        });
+    }
+
+    #[test]
+    fn seed_world_starts_empty_and_populates_cleanly_on_first_boot() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/world_seed.wsnap");
+        let seed = server::valkey::snapshot::WorldSnapshot::from_file(&path).unwrap();
+
+        with_test_gs(|gs| {
+            gs.map = seed.map;
+            gs.items = seed.items;
+            gs.item_templates = seed.item_templates;
+            gs.characters = seed.characters;
+            gs.character_templates = seed.character_templates;
+            gs.effects = seed.effects;
+            gs.globals = seed.globals;
+
+            assert!(
+                !has_any_characters(gs),
+                "world_seed.wsnap should contain zero characters before first-boot population"
+            );
+            assert!(
+                !gs.globals.is_dirty(),
+                "world_seed.wsnap should not be dirty"
+            );
+
+            let stats = populate_initial_world(gs);
+
+            assert!(
+                stats.spawned >= 1000,
+                "expected >1000 respawnable NPCs spawned, got {}",
+                stats.spawned
+            );
+            assert!(has_any_characters(gs));
+            assert_eq!(gs.globals.character_cnt, stats.spawned as i32);
+
+            let mapx = SERVER_MAPX as usize;
+            let mut active_chars = 0usize;
+            let mut lit_npcs = 0usize;
+            for cn in 1..MAXCHARS {
+                if gs.characters[cn].used == USE_EMPTY {
+                    continue;
+                }
+                active_chars += 1;
+                assert_eq!(gs.characters[cn].used, USE_ACTIVE);
+                let m = gs.characters[cn].x as usize + gs.characters[cn].y as usize * mapx;
+                assert_eq!(gs.map[m].ch as usize, cn);
+                if gs.characters[cn].light > 0 {
+                    lit_npcs += 1;
+                }
+            }
+            assert_eq!(active_chars as i32, gs.globals.character_cnt);
+            assert!(lit_npcs > 0, "expected some spawned NPCs to emit light");
+            assert!(
+                gs.map.iter().any(|t| t.light > 0),
+                "expected rebuilt map lighting to illuminate tiles"
+            );
         });
     }
 }

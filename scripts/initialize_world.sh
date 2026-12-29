@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# initialize_world.sh — spawn missing NPCs, rebuild lighting, and write a clean
-# world_seed.wsnap from the running server's world.
+# initialize_world.sh — refresh the running server's world, export it, and
+# write a clean character-free world_seed.wsnap.
 #
 # Usage:
 #   ./scripts/initialize_world.sh [--output FILE] [--reset-char ID]...
@@ -9,9 +9,13 @@
 # Steps:
 #   1. mag-admin world populate (or reset-char for each --reset-char ID)
 #   2. wait for the 10s respawn timer so spawned NPCs exist in memory
-#   3. mag-admin world rebuild-lights (also persists the spawned NPCs to Valkey)
-#   4. world-snapshot export -> clear-players -> verify
-#   5. move the verified snapshot to --output
+#   3. mag-admin world rebuild-lights (also persists live map/world state to Valkey)
+#   4. world-snapshot export -> prepare-seed -> verify
+#   5. move the verified seed snapshot to --output
+#
+# On first boot against a Valkey database seeded from the resulting snapshot,
+# the game server detects that no characters exist, rebuilds map lighting,
+# synchronously spawns all respawnable NPCs, and persists the initialized world.
 #
 # Requirements:
 #   The game server, API, and Valkey must be running, with the new templates
@@ -107,8 +111,8 @@ mag_admin world rebuild-lights --wait --timeout-seconds "${TIMEOUT}"
 echo "==> Exporting world from Valkey"
 world_snapshot export --output "${WORK_DIR}/full.wsnap"
 
-echo "==> Removing player characters"
-world_snapshot clear-players --input "${WORK_DIR}/full.wsnap" --output "${WORK_DIR}/seed.wsnap"
+echo "==> Preparing clean character-free seed snapshot"
+world_snapshot prepare-seed --input "${WORK_DIR}/full.wsnap" --output "${WORK_DIR}/seed.wsnap"
 
 echo "==> Verifying snapshot"
 world_snapshot verify --input "${WORK_DIR}/seed.wsnap"
