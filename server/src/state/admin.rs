@@ -62,11 +62,8 @@ impl GameState {
         let bank_balance = self.characters[co].data[13];
 
         // Send SV_SETDEPOTMETA before Look1..Look6 so the client knows which tab is displayed.
-        let meta_pkt = core::server_commands::encode_depot_meta(
-            active_tab,
-            unlocked_tabs,
-            bank_balance,
-        );
+        let meta_pkt =
+            core::server_commands::encode_depot_meta(active_tab, unlocked_tabs, bank_balance);
         network_manager::xsend(self, player_id as usize, &meta_pkt, meta_pkt.len());
 
         let mut buf = [0u8; 16];

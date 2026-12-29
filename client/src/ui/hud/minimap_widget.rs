@@ -375,8 +375,8 @@ impl MinimapWidget {
 
     /// Creates the clickable clock display filling the remaining width to the right of `+` and `-`.
     fn make_clock_button(panel_w: u32) -> RectButton {
-        let clock_w = panel_w
-            .saturating_sub(ZOOM_BUTTON_W * 2 + ZOOM_BUTTON_GAP as u32 + CLOCK_GAP as u32);
+        let clock_w =
+            panel_w.saturating_sub(ZOOM_BUTTON_W * 2 + ZOOM_BUTTON_GAP as u32 + CLOCK_GAP as u32);
         RectButton::new(
             Bounds::new(0, 0, clock_w, ZOOM_BUTTON_H),
             Background::SolidColor(Color::RGBA(20, 20, 40, 200)),
@@ -996,7 +996,10 @@ mod tests {
 
         assert!(clock.x >= zoom_out.x + zoom_out.width as i32);
         assert_eq!(clock.y, zoom_out.y);
-        assert_eq!(clock.x + clock.width as i32, expanded.x + expanded.width as i32);
+        assert_eq!(
+            clock.x + clock.width as i32,
+            expanded.x + expanded.width as i32
+        );
         assert!(!w.use_24h_clock);
 
         let click = click_in_bounds(clock);

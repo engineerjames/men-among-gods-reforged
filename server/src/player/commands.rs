@@ -2236,8 +2236,14 @@ mod tests {
             plr_cmd_look(gs, nr, false);
             let meta_len = core::server_commands::DEPOT_META_PACKET_LEN;
             assert!(gs.players[nr].tptr >= meta_len + 16);
-            assert_eq!(gs.players[nr].tbuf[0], ServerCommandType::SetDepotMeta as u8);
-            assert_eq!(gs.players[nr].tbuf[meta_len], ServerCommandType::Look1 as u8);
+            assert_eq!(
+                gs.players[nr].tbuf[0],
+                ServerCommandType::SetDepotMeta as u8
+            );
+            assert_eq!(
+                gs.players[nr].tbuf[meta_len],
+                ServerCommandType::Look1 as u8
+            );
         });
     }
 
