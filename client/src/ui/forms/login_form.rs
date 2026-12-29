@@ -123,6 +123,18 @@ pub enum LoginFormAction {
     OpenKeyboard(usize),
 }
 
+/// Cached OS keyring state for the last-checked account username.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KnownKeyringEntry {
+    /// No keyring lookup has completed for this account yet, or the last
+    /// lookup failed (e.g. access denied), so whether an entry exists is unknown.
+    Unknown,
+    /// Confirmed no password hash is stored in the OS keyring for this account.
+    Absent,
+    /// A password hash is stored in the OS keyring for this account.
+    Present(String),
+}
+
 // ---------------------------------------------------------------------------
 // Widget
 // ---------------------------------------------------------------------------
@@ -144,8 +156,8 @@ pub struct LoginForm {
     remember_checkbox: Checkbox,
     /// Normalized username the OS keyring was last checked for.
     keyring_user: String,
-    /// Remembered password hash for `keyring_user`, if one is stored.
-    keyring_hash: Option<String>,
+    /// Cached OS keyring state for `keyring_user`.
+    keyring_entry: KnownKeyringEntry,
     /// Login button.
     login_button: RectButton,
     /// Create-account button.
@@ -326,7 +338,7 @@ impl LoginForm {
             password_input,
             remember_checkbox,
             keyring_user: String::new(),
-            keyring_hash: None,
+            keyring_entry: KnownKeyringEntry::Unknown,
             login_button,
             create_button,
             reset_button,
@@ -387,13 +399,66 @@ impl LoginForm {
     ///
     /// # Arguments
     ///
-    /// * `hash` - Hash loaded from the OS keyring, or `None`.
+    /// * `hash` - Hash loaded from the OS keyring, or `None` when confirmed absent.
     pub fn set_saved_password(&mut self, hash: Option<String>) {
-        if hash.is_some() {
+        let entry = match hash {
+            Some(hash) => KnownKeyringEntry::Present(hash),
+            None => KnownKeyringEntry::Absent,
+        };
+        self.set_keyring_lookup(entry);
+    }
+
+    /// Records the OS keyring lookup result for the current username,
+    /// preserving whether an absence was confirmed or caused by an error.
+    ///
+    /// Ticks "Remember password" when a hash was found; otherwise leaves the
+    /// checkbox as the player set it.
+    ///
+    /// # Arguments
+    ///
+    /// * `entry` - Lookup state from the OS keyring.
+    pub fn set_keyring_lookup(&mut self, entry: KnownKeyringEntry) {
+        if matches!(entry, KnownKeyringEntry::Present(_)) {
             self.remember_checkbox.set_checked(true);
         }
         self.keyring_user = normalized_username(self.username());
-        self.keyring_hash = hash;
+        self.keyring_entry = entry;
+    }
+
+    /// Updates the cached OS keyring state for `username` without altering the
+    /// "Remember password" checkbox (e.g. after a login thread persists or
+    /// removes the credential).
+    ///
+    /// # Arguments
+    ///
+    /// * `username` - Account name whose keyring entry changed.
+    /// * `entry` - Updated OS keyring state for `username`.
+    pub fn record_keyring_entry(&mut self, username: &str, entry: KnownKeyringEntry) {
+        self.keyring_user = normalized_username(username);
+        self.keyring_entry = entry;
+    }
+
+    /// Returns the cached OS keyring state for `username`, or
+    /// [`KnownKeyringEntry::Unknown`] if the keyring has not been checked for
+    /// that account.
+    ///
+    /// # Arguments
+    ///
+    /// * `username` - Account name to look up in the cached keyring state.
+    ///
+    /// # Returns
+    ///
+    /// * Cached [`KnownKeyringEntry`] for `username`.
+    pub fn known_keyring_entry(&self, username: &str) -> KnownKeyringEntry {
+        let normalized = normalized_username(username);
+        if normalized.is_empty() {
+            return KnownKeyringEntry::Absent;
+        }
+        if normalized == self.keyring_user {
+            self.keyring_entry.clone()
+        } else {
+            KnownKeyringEntry::Unknown
+        }
     }
 
     /// Returns whether the OS keyring should be checked again: the player
@@ -401,10 +466,25 @@ impl LoginForm {
     ///
     /// # Returns
     ///
-    /// * `true` when [`Self::set_saved_password`] should be called with a
+    /// * `true` when [`Self::set_keyring_lookup`] should be called with a
     ///   fresh lookup for [`Self::username`].
     pub fn saved_password_stale(&self) -> bool {
         self.focused_field != 0 && normalized_username(self.username()) != self.keyring_user
+    }
+
+    /// Returns whether the OS keyring has not yet been checked for the
+    /// currently entered username.
+    ///
+    /// Unlike [`Self::saved_password_stale`], this does not wait for the
+    /// username field to lose focus, making it suitable when entering the
+    /// login scene.
+    ///
+    /// # Returns
+    ///
+    /// * `true` when the keyring should be queried for [`Self::username`].
+    pub fn needs_keyring_lookup(&self) -> bool {
+        let current = normalized_username(self.username());
+        !current.is_empty() && current != self.keyring_user
     }
 
     /// Returns the remembered hash to log in with: only when the password
@@ -418,7 +498,10 @@ impl LoginForm {
         {
             return None;
         }
-        self.keyring_hash.clone()
+        match &self.keyring_entry {
+            KnownKeyringEntry::Present(hash) => Some(hash.clone()),
+            KnownKeyringEntry::Absent | KnownKeyringEntry::Unknown => None,
+        }
     }
 
     /// Returns whether the "Remember password" checkbox is ticked.
@@ -1187,6 +1270,54 @@ mod tests {
         assert!(form.saved_password_stale());
         form.set_saved_password(Some("hash_a".to_owned()));
         assert_eq!(form.saved_hash().as_deref(), Some("hash_a"));
+    }
+
+    #[test]
+    fn keyring_cache_tracks_known_state_and_skips_redundant_lookup() {
+        let mut form = make_form();
+        assert!(form.needs_keyring_lookup());
+        assert_eq!(
+            form.known_keyring_entry("testuser"),
+            KnownKeyringEntry::Unknown
+        );
+        assert_eq!(form.known_keyring_entry("   "), KnownKeyringEntry::Absent);
+
+        // Recording a lookup for the current user satisfies scene-entry checks.
+        form.set_keyring_lookup(KnownKeyringEntry::Present("hash_a".to_owned()));
+        assert!(!form.needs_keyring_lookup());
+        assert_eq!(
+            form.known_keyring_entry(" TESTUSER "),
+            KnownKeyringEntry::Present("hash_a".to_owned())
+        );
+        assert_eq!(
+            form.known_keyring_entry("other"),
+            KnownKeyringEntry::Unknown
+        );
+
+        // Recording a post-login removal updates cached state without touching checkbox.
+        form.record_keyring_entry("testuser", KnownKeyringEntry::Absent);
+        assert!(!form.needs_keyring_lookup());
+        assert_eq!(
+            form.known_keyring_entry("testuser"),
+            KnownKeyringEntry::Absent
+        );
+        assert_eq!(form.saved_hash(), None);
+        assert!(form.remember_password());
+
+        // An unreadable keyring records the user as checked (no prompt loop)
+        // while keeping the known entry Unknown so an uncheck can still delete.
+        form.set_keyring_lookup(KnownKeyringEntry::Unknown);
+        assert!(!form.needs_keyring_lookup());
+        assert!(!form.saved_password_stale());
+        assert_eq!(
+            form.known_keyring_entry("testuser"),
+            KnownKeyringEntry::Unknown
+        );
+
+        // Editing the username marks a lookup needed again on scene entry.
+        form.set_text_focus(0);
+        form.inject_char('2');
+        assert!(form.needs_keyring_lookup());
     }
 
     #[test]

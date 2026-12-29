@@ -14,7 +14,7 @@ use crate::{
         controller_nav::ControllerNavState,
         forms::{
             cert_dialog::{CertDialog, CertDialogAction},
-            login_form::{LoginForm, LoginFormAction},
+            login_form::{KnownKeyringEntry, LoginForm, LoginFormAction},
             motd_panel::MotdPanel,
         },
         keymodifiers::KeyModifiers,
@@ -23,6 +23,61 @@ use crate::{
     },
 };
 use sdl2::{controller::Button as Btn, event::Event, keyboard::Mod, render::Canvas, video::Window};
+
+/// Payload returned by the background login thread on success.
+struct LoginSuccess {
+    /// Authenticated API JWT.
+    token: String,
+    /// Updated OS keyring state for the account when a write or delete
+    /// succeeded, so `LoginForm` stays in sync without re-reading the keyring.
+    keyring_update: Option<(String, KnownKeyringEntry)>,
+}
+
+/// OS keyring mutation needed after a successful login.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyringSyncAction {
+    /// The OS keyring already matches the desired state; skip accessing it.
+    Noop,
+    /// Store the new or changed password hash in the OS keyring.
+    Save,
+    /// Remove any stored password hash from the OS keyring.
+    Delete,
+}
+
+/// Decides whether the OS keyring needs to be written or deleted after login.
+///
+/// Skipping redundant writes avoids extra OS authorization dialogs (especially
+/// on macOS, where `keyring::Entry::set_password` performs both a Keychain read
+/// and a modify).
+///
+/// # Arguments
+/// * `remember` - Whether the player asked to remember the password.
+/// * `password_hash` - Hash that just succeeded at login.
+/// * `known_entry` - Cached OS keyring state for the account before login.
+///
+/// # Returns
+/// * The [`KeyringSyncAction`] to perform.
+fn plan_keyring_sync(
+    remember: bool,
+    password_hash: &str,
+    known_entry: &KnownKeyringEntry,
+) -> KeyringSyncAction {
+    if remember {
+        match known_entry {
+            KnownKeyringEntry::Present(existing) if existing == password_hash => {
+                KeyringSyncAction::Noop
+            }
+            KnownKeyringEntry::Present(_)
+            | KnownKeyringEntry::Absent
+            | KnownKeyringEntry::Unknown => KeyringSyncAction::Save,
+        }
+    } else {
+        match known_entry {
+            KnownKeyringEntry::Absent => KeyringSyncAction::Noop,
+            KnownKeyringEntry::Present(_) | KnownKeyringEntry::Unknown => KeyringSyncAction::Delete,
+        }
+    }
+}
 
 /// Scene that presents the account login form.
 ///
@@ -39,7 +94,7 @@ pub struct LoginScene {
 
     // -- Async login state (unchanged from the egui version) --
     is_submitting: bool,
-    api_result_rx: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
+    api_result_rx: Option<std::sync::mpsc::Receiver<Result<LoginSuccess, String>>>,
     login_thread: Option<std::thread::JoinHandle<()>>,
 
     // -- Mouse position for SDL-->UiEvent conversion --
@@ -113,13 +168,17 @@ impl LoginScene {
     /// Reloads the remembered password for the entered username from the OS
     /// keyring into the form.
     fn refresh_saved_password(&mut self) {
-        let hash = preferences::load_password_hash(self.login_form.username());
-        self.login_form.set_saved_password(hash);
+        let entry = match preferences::lookup_password_hash(self.login_form.username()) {
+            preferences::PasswordHashLookup::Found(hash) => KnownKeyringEntry::Present(hash),
+            preferences::PasswordHashLookup::NotFound => KnownKeyringEntry::Absent,
+            preferences::PasswordHashLookup::Unavailable => KnownKeyringEntry::Unknown,
+        };
+        self.login_form.set_keyring_lookup(entry);
     }
 
     /// Starts an asynchronous login request using the current form values.
     ///
-    /// Hashing, the API call, and the OS keyring update all run on a
+    /// Hashing, the API call, and any needed OS keyring update all run on a
     /// background thread since each may block.
     ///
     /// # Arguments
@@ -141,7 +200,7 @@ impl LoginScene {
         saved_hash: Option<String>,
         remember: bool,
     ) {
-        let (sender, receiver) = mpsc::channel::<Result<String, String>>();
+        let (sender, receiver) = mpsc::channel::<Result<LoginSuccess, String>>();
 
         self.login_form.set_error(None);
         self.is_submitting = true;
@@ -149,6 +208,7 @@ impl LoginScene {
         self.api_result_rx = Some(receiver);
 
         let base_url = api_base_url;
+        let known_entry = self.login_form.known_keyring_entry(&username);
 
         app_state.api.base_url = base_url.clone();
         app_state.api.username = Some(username.clone());
@@ -158,15 +218,33 @@ impl LoginScene {
                 .map_or_else(|| account_api::hash_password(&username, &password), Ok)
                 .and_then(|hash| {
                     let token = account_api::login(&base_url, &username, &hash)?;
-                    let stored = if remember {
-                        preferences::save_password_hash(&username, &hash)
-                    } else {
-                        preferences::delete_password_hash(&username)
+                    let keyring_update = match plan_keyring_sync(remember, &hash, &known_entry) {
+                        KeyringSyncAction::Noop => None,
+                        KeyringSyncAction::Save => {
+                            match preferences::save_password_hash(&username, &hash) {
+                                Ok(()) => {
+                                    Some((username.clone(), KnownKeyringEntry::Present(hash)))
+                                }
+                                Err(err) => {
+                                    log::warn!("{err}");
+                                    None
+                                }
+                            }
+                        }
+                        KeyringSyncAction::Delete => {
+                            match preferences::delete_password_hash(&username) {
+                                Ok(()) => Some((username.clone(), KnownKeyringEntry::Absent)),
+                                Err(err) => {
+                                    log::warn!("{err}");
+                                    None
+                                }
+                            }
+                        }
                     };
-                    if let Err(err) = stored {
-                        log::warn!("{err}");
-                    }
-                    Ok(token)
+                    Ok(LoginSuccess {
+                        token,
+                        keyring_update,
+                    })
                 });
             if let Err(error) = sender.send(result) {
                 log::error!("Failed to send login result: {}", error);
@@ -245,7 +323,9 @@ impl Scene for LoginScene {
     }
 
     fn on_enter(&mut self, app_state: &mut AppState<'_>) {
-        self.refresh_saved_password();
+        if self.login_form.needs_keyring_lookup() {
+            self.refresh_saved_password();
+        }
         self.motd_feed.refresh();
         if app_state.api.take_session_expired() {
             self.login_form.set_error(Some(
@@ -482,9 +562,13 @@ impl Scene for LoginScene {
                 self.api_result_rx = None;
 
                 match result {
-                    Ok(token) => {
+                    Ok(success) => {
                         log::info!("Login successful!");
-                        app_state.api.token = Some(token);
+                        app_state.api.token = Some(success.token);
+                        if let Some((keyring_user, keyring_entry)) = success.keyring_update {
+                            self.login_form
+                                .record_keyring_entry(&keyring_user, keyring_entry);
+                        }
                         let username = self.login_form.username().to_owned();
                         if let Err(err) = preferences::save_last_username(&username) {
                             log::warn!("Failed to save last username: {}", err);
@@ -537,5 +621,53 @@ impl Scene for LoginScene {
         }
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plan_keyring_sync_skips_redundant_write_when_hash_matches() {
+        let known = KnownKeyringEntry::Present("$argon2id$same".to_owned());
+        assert_eq!(
+            plan_keyring_sync(true, "$argon2id$same", &known),
+            KeyringSyncAction::Noop
+        );
+    }
+
+    #[test]
+    fn plan_keyring_sync_saves_when_hash_changes_or_missing_or_unknown() {
+        let changed = KnownKeyringEntry::Present("$argon2id$old".to_owned());
+        assert_eq!(
+            plan_keyring_sync(true, "$argon2id$new", &changed),
+            KeyringSyncAction::Save
+        );
+        assert_eq!(
+            plan_keyring_sync(true, "$argon2id$new", &KnownKeyringEntry::Absent),
+            KeyringSyncAction::Save
+        );
+        assert_eq!(
+            plan_keyring_sync(true, "$argon2id$new", &KnownKeyringEntry::Unknown),
+            KeyringSyncAction::Save
+        );
+    }
+
+    #[test]
+    fn plan_keyring_sync_skips_delete_only_when_confirmed_absent() {
+        assert_eq!(
+            plan_keyring_sync(false, "$argon2id$any", &KnownKeyringEntry::Absent),
+            KeyringSyncAction::Noop
+        );
+        let present = KnownKeyringEntry::Present("$argon2id$old".to_owned());
+        assert_eq!(
+            plan_keyring_sync(false, "$argon2id$any", &present),
+            KeyringSyncAction::Delete
+        );
+        assert_eq!(
+            plan_keyring_sync(false, "$argon2id$any", &KnownKeyringEntry::Unknown),
+            KeyringSyncAction::Delete
+        );
     }
 }
