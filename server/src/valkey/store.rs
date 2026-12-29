@@ -719,6 +719,24 @@ pub fn save_live_status(
         .map_err(|e| format!("Valkey SETEX {LIVE_STATUS_KEY}: {e}"))
 }
 
+/// Remove the public live-status snapshot key
+/// ([`core::live_status_store::LIVE_STATUS_KEY`]) from Valkey so the public API
+/// reports the server offline immediately on clean shutdown rather than waiting
+/// for the key's TTL to expire.
+///
+/// # Arguments
+///
+/// * `con` - An open Redis/Valkey connection.
+///
+/// # Returns
+///
+/// * `Ok(())` on success, or an `Err` describing the failure.
+pub fn clear_live_status(con: &mut Connection) -> Result<(), String> {
+    use core::live_status_store::LIVE_STATUS_KEY;
+    con.del::<_, ()>(LIVE_STATUS_KEY)
+        .map_err(|e| format!("Valkey DEL {LIVE_STATUS_KEY}: {e}"))
+}
+
 /// Save text data (bad names, bad words, MOTD) to Valkey.
 ///
 /// Bad-name and bad-word lists are bincode-encoded `Vec<String>` blobs.

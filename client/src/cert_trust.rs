@@ -36,6 +36,66 @@ pub struct FingerprintMismatch {
     pub received_fingerprint: String,
 }
 
+/// Per-client slot for capturing a TLS fingerprint mismatch without racing
+/// with concurrent background requests (such as server status or MOTD polls).
+#[derive(Debug, Clone, Default)]
+pub struct MismatchCapture {
+    slot: Arc<Mutex<Option<FingerprintMismatch>>>,
+}
+
+impl MismatchCapture {
+    /// Creates an empty mismatch capture slot.
+    ///
+    /// # Returns
+    ///
+    /// * A new empty [`MismatchCapture`].
+    pub fn new() -> Self {
+        Self {
+            slot: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// Stores a newly detected fingerprint mismatch in this slot.
+    fn store(&self, mismatch: FingerprintMismatch) {
+        if let Ok(mut slot) = self.slot.lock() {
+            *slot = Some(mismatch);
+        }
+    }
+
+    /// Clears any previously captured mismatch in this slot.
+    fn clear(&self) {
+        if let Ok(mut slot) = self.slot.lock() {
+            *slot = None;
+        }
+    }
+
+    /// Returns and clears the captured fingerprint mismatch, if any.
+    ///
+    /// # Returns
+    ///
+    /// * `Some(FingerprintMismatch)` when the associated verifier rejected a
+    ///   changed certificate, or `None` otherwise.
+    pub fn take(&self) -> Option<FingerprintMismatch> {
+        self.slot.lock().ok().and_then(|mut slot| slot.take())
+    }
+}
+
+/// Process-wide in-memory cache of `known_hosts.json`, serialized across all
+/// concurrent TOFU verifiers and explicit `trust_fingerprint` updates.
+fn shared_known_hosts() -> &'static Mutex<KnownHostsStore> {
+    static STORE: OnceLock<Mutex<KnownHostsStore>> = OnceLock::new();
+    STORE.get_or_init(|| Mutex::new(KnownHostsStore::load()))
+}
+
+#[cfg(test)]
+fn test_known_hosts_path() -> &'static Mutex<Option<PathBuf>> {
+    static PATH: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
+    PATH.get_or_init(|| Mutex::new(None))
+}
+
+/// Monotonic counter used to give temporary known-hosts files unique names.
+static NEXT_KNOWN_HOSTS_TMP_ID: AtomicU64 = AtomicU64::new(0);
+
 fn mismatch_slot() -> &'static Mutex<Option<FingerprintMismatch>> {
     static SLOT: OnceLock<Mutex<Option<FingerprintMismatch>>> = OnceLock::new();
     SLOT.get_or_init(|| Mutex::new(None))
@@ -99,9 +159,13 @@ pub fn trust_fingerprint(host: &str, fingerprint: &str) -> Result<(), String> {
         return Err("Fingerprint is empty".to_owned());
     }
 
-    let mut store = KnownHostsStore::load();
-    store.hosts.insert(host.to_owned(), fingerprint);
-    store.save()?;
+    let mut store = shared_known_hosts()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut updated = store.clone();
+    updated.hosts.insert(host.to_owned(), fingerprint);
+    updated.save()?;
+    *store = updated;
     TRUST_GENERATION.fetch_add(1, Ordering::Relaxed);
     Ok(())
 }
@@ -137,6 +201,14 @@ struct KnownHostsStore {
 
 impl KnownHostsStore {
     fn path() -> PathBuf {
+        #[cfg(test)]
+        if let Some(override_path) = test_known_hosts_path()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+        {
+            return override_path;
+        }
         crate::preferences::known_hosts_file_path()
     }
 
@@ -152,19 +224,21 @@ impl KnownHostsStore {
         let path = Self::path();
         let data = serde_json::to_string_pretty(self)
             .map_err(|e| format!("Failed to serialise known-hosts: {e}"))?;
-        let tmp = path.with_extension("json.tmp");
+        let tmp_id = NEXT_KNOWN_HOSTS_TMP_ID.fetch_add(1, Ordering::Relaxed);
+        let tmp = path.with_extension(format!("json.{}.{tmp_id}.tmp", std::process::id()));
         fs::write(&tmp, &data).map_err(|e| {
             format!(
                 "Failed to write known-hosts tmp file '{}': {e}",
                 tmp.display()
             )
         })?;
-        fs::rename(&tmp, &path).map_err(|e| {
-            format!(
+        if let Err(e) = fs::rename(&tmp, &path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!(
                 "Failed to update known-hosts file '{}': {e}",
                 path.display()
-            )
-        })?;
+            ));
+        }
         Ok(())
     }
 }
@@ -176,7 +250,9 @@ impl KnownHostsStore {
 /// A [`ServerCertVerifier`] that implements Trust-On-First-Use.
 #[derive(Debug)]
 pub struct TofuVerifier {
-    store: Mutex<KnownHostsStore>,
+    /// Optional per-client mismatch capture; when `None`, mismatches are
+    /// reported via the process-wide slot for backwards compatibility.
+    capture: Option<MismatchCapture>,
 }
 
 impl Default for TofuVerifier {
@@ -186,14 +262,46 @@ impl Default for TofuVerifier {
 }
 
 impl TofuVerifier {
-    /// Create a new verifier, loading any previously-saved fingerprints.
+    /// Create a new verifier that reports mismatches to the process-wide slot.
     ///
     /// # Returns
     ///
     /// * A new instance configured by `new`.
     pub fn new() -> Self {
+        Self { capture: None }
+    }
+
+    /// Create a new verifier that reports mismatches only to `capture`.
+    ///
+    /// # Arguments
+    ///
+    /// * `capture` - Per-client slot receiving any detected mismatch.
+    ///
+    /// # Returns
+    ///
+    /// * A new [`TofuVerifier`] bound to `capture`.
+    pub fn with_mismatch_capture(capture: MismatchCapture) -> Self {
         Self {
-            store: Mutex::new(KnownHostsStore::load()),
+            capture: Some(capture),
+        }
+    }
+
+    /// Record a mismatch in either the per-client slot or the process-wide slot.
+    fn record_mismatch(&self, mismatch: FingerprintMismatch) {
+        if let Some(capture) = &self.capture {
+            capture.store(mismatch);
+        } else {
+            store_fingerprint_mismatch(mismatch);
+        }
+    }
+
+    /// Clear any previous mismatch in either the per-client slot or the
+    /// process-wide slot.
+    fn clear_mismatch(&self) {
+        if let Some(capture) = &self.capture {
+            capture.clear();
+        } else {
+            clear_fingerprint_mismatch();
         }
     }
 
@@ -225,16 +333,18 @@ impl ServerCertVerifier for TofuVerifier {
             _ => "unknown".to_owned(),
         };
 
-        let mut store = self.store.lock().unwrap();
+        let mut store = shared_known_hosts()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
 
         if let Some(saved) = store.hosts.get(&key) {
             if *saved == fp {
-                clear_fingerprint_mismatch();
+                self.clear_mismatch();
                 log::debug!("TOFU: fingerprint match for {key}");
                 return Ok(ServerCertVerified::assertion());
             }
 
-            store_fingerprint_mismatch(FingerprintMismatch {
+            self.record_mismatch(FingerprintMismatch {
                 host: key.clone(),
                 expected_fingerprint: saved.clone(),
                 received_fingerprint: fp.clone(),
@@ -261,7 +371,7 @@ impl ServerCertVerifier for TofuVerifier {
         if let Err(e) = store.save() {
             log::error!("TOFU: failed to persist known-hosts: {e}");
         }
-        clear_fingerprint_mismatch();
+        self.clear_mismatch();
 
         Ok(ServerCertVerified::assertion())
     }
@@ -306,6 +416,19 @@ impl ServerCertVerifier for TofuVerifier {
 // Public helpers
 // ---------------------------------------------------------------------------
 
+fn build_rustls_client_config_with_verifier(verifier: Arc<TofuVerifier>) -> ClientConfig {
+    if let Err(err) = ensure_crypto_provider_installed() {
+        panic!("{err}");
+    }
+
+    ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()
+        .expect("aws-lc-rs supports the default TLS protocol versions")
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_no_client_auth()
+}
+
 /// Build a `rustls::ClientConfig` that uses the shared TOFU verifier.
 ///
 /// # Returns
@@ -317,17 +440,47 @@ impl ServerCertVerifier for TofuVerifier {
 /// * If the rustls crypto provider cannot be installed or does not support
 ///   the safe default protocol versions.
 pub fn build_rustls_client_config() -> ClientConfig {
-    if let Err(err) = ensure_crypto_provider_installed() {
-        panic!("{err}");
-    }
+    build_rustls_client_config_with_verifier(Arc::new(TofuVerifier::new()))
+}
 
-    let verifier = Arc::new(TofuVerifier::new());
-    ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
-        .with_safe_default_protocol_versions()
-        .expect("aws-lc-rs supports the default TLS protocol versions")
-        .dangerous()
-        .with_custom_certificate_verifier(verifier)
-        .with_no_client_auth()
+/// Build a `rustls::ClientConfig` whose TOFU verifier records certificate
+/// mismatches into an isolated [`MismatchCapture`] instead of the process-wide
+/// slot.
+///
+/// # Returns
+///
+/// * `(ClientConfig, MismatchCapture)` pair for the caller's exclusive use.
+///
+/// # Panics
+///
+/// * If the rustls crypto provider cannot be installed or does not support
+///   the safe default protocol versions.
+pub fn build_rustls_client_config_with_mismatch_capture() -> (ClientConfig, MismatchCapture) {
+    let capture = MismatchCapture::new();
+    let verifier = Arc::new(TofuVerifier::with_mismatch_capture(capture.clone()));
+    (build_rustls_client_config_with_verifier(verifier), capture)
+}
+
+/// Build a `reqwest::blocking::Client` that uses TOFU for HTTPS and captures
+/// any certificate mismatch into an isolated [`MismatchCapture`].
+///
+/// # Arguments
+///
+/// * `timeout` - Per-request timeout applied to the constructed client.
+///
+/// # Returns
+///
+/// * `Ok((client, capture))` on success, or `Err` with failure details.
+pub fn build_reqwest_client_with_mismatch_capture(
+    timeout: std::time::Duration,
+) -> Result<(reqwest::blocking::Client, MismatchCapture), String> {
+    let (tls_config, capture) = build_rustls_client_config_with_mismatch_capture();
+    let client = reqwest::blocking::Client::builder()
+        .timeout(timeout)
+        .use_preconfigured_tls(tls_config)
+        .build()
+        .map_err(|e| format!("Failed to build HTTP client: {e}"))?;
+    Ok((client, capture))
 }
 
 /// Build a `reqwest::blocking::Client` that uses TOFU for HTTPS.
@@ -411,16 +564,40 @@ mod tests {
     where
         F: FnOnce(&Path),
     {
-        let _guard = cwd_test_lock().lock().unwrap();
+        let _guard = cwd_test_lock()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let original_cwd = std::env::current_dir().unwrap();
         let test_dir = unique_test_dir(prefix);
         std::fs::create_dir_all(&test_dir).unwrap();
         std::env::set_current_dir(&test_dir).unwrap();
+        {
+            let mut override_path = test_known_hosts_path()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *override_path = Some(test_dir.join("known_hosts.json"));
+        }
+        {
+            let mut store = shared_known_hosts()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *store = KnownHostsStore::default();
+        }
 
-        f(&test_dir);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&test_dir)));
 
+        {
+            let mut override_path = test_known_hosts_path()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *override_path = None;
+        }
         std::env::set_current_dir(original_cwd).unwrap();
         let _ = std::fs::remove_dir_all(&test_dir);
+
+        if let Err(payload) = result {
+            std::panic::resume_unwind(payload);
+        }
     }
 
     #[test]
@@ -488,6 +665,63 @@ mod tests {
                 UnixTime::since_unix_epoch(Duration::from_secs(1)),
             );
             assert!(changed.is_err());
+        });
+    }
+
+    #[test]
+    fn scoped_mismatch_capture_does_not_clobber_global_slot() {
+        with_temp_cwd("tofu-scoped-capture", |_| {
+            let _ = take_last_fingerprint_mismatch();
+            let host = unique_test_host("tofu-scoped");
+            let server_name = ServerName::try_from(host.clone()).unwrap();
+            let cert_a = CertificateDer::from(vec![1, 3, 5]);
+            let cert_b = CertificateDer::from(vec![2, 4, 6]);
+
+            let capture = MismatchCapture::new();
+            let verifier = TofuVerifier::with_mismatch_capture(capture.clone());
+
+            verifier
+                .verify_server_cert(
+                    &cert_a,
+                    &[],
+                    &server_name,
+                    &[],
+                    UnixTime::since_unix_epoch(Duration::from_secs(0)),
+                )
+                .unwrap();
+
+            assert!(
+                verifier
+                    .verify_server_cert(
+                        &cert_b,
+                        &[],
+                        &server_name,
+                        &[],
+                        UnixTime::since_unix_epoch(Duration::from_secs(1)),
+                    )
+                    .is_err()
+            );
+
+            // Global slot remains untouched; scoped capture holds the mismatch.
+            assert!(take_last_fingerprint_mismatch().is_none());
+            let mismatch = capture.take().expect("scoped mismatch should be captured");
+            assert_eq!(mismatch.host, host);
+            assert!(capture.take().is_none());
+
+            // Trusting the new fingerprint is immediately visible to the
+            // existing verifier without restarting or rebuilding it.
+            trust_fingerprint(&mismatch.host, &mismatch.received_fingerprint).unwrap();
+            assert!(
+                verifier
+                    .verify_server_cert(
+                        &cert_b,
+                        &[],
+                        &server_name,
+                        &[],
+                        UnixTime::since_unix_epoch(Duration::from_secs(2)),
+                    )
+                    .is_ok()
+            );
         });
     }
 }
