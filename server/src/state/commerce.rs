@@ -202,12 +202,9 @@ impl GameState {
             // Update item template statistics
             let temp_id = self.items[item_idx].temp as usize;
             if temp_id > 0 && temp_id < core::constants::MAXTITEM {
-                log::warn!(
-                    "TODO: Should update t_sold for template {} after selling item {}",
-                    temp_id,
-                    item_name
-                );
-                // self.item_templates[temp_id].t_sold += 1;
+                self.item_templates[temp_id].t_sold = self.item_templates[temp_id]
+                    .t_sold
+                    .saturating_add(count as i32);
             }
         } else {
             // Handle buying/taking/examining items
@@ -286,12 +283,8 @@ impl GameState {
                                 // Update template statistics
                                 let temp_id = self.items[item_idx].temp as usize;
                                 if temp_id > 0 && temp_id < core::constants::MAXTITEM {
-                                    log::warn!(
-                                        "TODO: Should update t_bought for template {} after buying item {}",
-                                        temp_id,
-                                        item_name
-                                    );
-                                    // self.item_templates[temp_id].t_bought += 1;
+                                    self.item_templates[temp_id].t_bought =
+                                        self.item_templates[temp_id].t_bought.saturating_add(1);
                                 }
                             } else {
                                 let item_name = self.items[item_idx].get_name().to_owned();
@@ -1204,6 +1197,61 @@ mod tests {
             assert_eq!(gs.depot_slot(cn, 1, 2), 0);
             // Tab 1 untouched.
             assert_eq!(gs.characters[cn].depot[10], 99);
+        });
+    }
+
+    #[test]
+    fn shop_buy_and_sell_update_template_statistics() {
+        with_test_gs(|gs| {
+            let (player, _nr) = add_test_player(gs);
+            let merchant = player + 1;
+
+            let mapx = core::constants::SERVER_MAPX as usize;
+            gs.globals.dlight = 255;
+
+            gs.characters[player].x = 50;
+            gs.characters[player].y = 50;
+            gs.characters[player].gold = 10_000;
+            gs.characters[player].flags |= CharacterFlags::Infrared.bits();
+            gs.map[50 + 50 * mapx].ch = player as u32;
+            gs.map[50 + 50 * mapx].light = 255;
+
+            gs.characters[merchant].used = core::constants::USE_ACTIVE;
+            gs.characters[merchant].flags = CharacterFlags::Merchant.bits();
+            gs.characters[merchant].x = 51;
+            gs.characters[merchant].y = 50;
+            gs.characters[merchant].gold = 10_000;
+            gs.characters[merchant].data[0] = 51;
+            gs.map[51 + 50 * mapx].ch = merchant as u32;
+            gs.map[51 + 50 * mapx].light = 255;
+
+            // Template 51: stackable misc item worth 100s each.
+            gs.item_templates[51].used = core::constants::USE_ACTIVE;
+            gs.item_templates[51].flags = ItemFlags::IF_MISC.bits() | ItemFlags::IF_TAKE.bits();
+            gs.item_templates[51].value = 100;
+            gs.item_templates[51].future3[core::constants::ITEM_STACK_MAX_IDX] = 10;
+
+            let merch_item = God::create_item(gs, 51).expect("create merchant item");
+            gs.items[merch_item].carried = merchant as u16;
+            gs.items[merch_item].set_stack_count(3);
+            gs.characters[merchant].item[0] = merch_item as u32;
+
+            // Buying from a merchant stack buys 1 item and increments t_bought by 1.
+            gs.do_shop_char(player, merchant, 0, 0);
+            assert_eq!(gs.item_templates[51].t_bought, 1);
+            assert_eq!(gs.item_templates[51].t_sold, 0);
+
+            // Selling a stack of 4 items increments t_sold by 4.
+            let player_stack = God::create_item(gs, 51).expect("create player stack");
+            assert_eq!(gs.items[player_stack].t_bought, 0);
+            assert_eq!(gs.items[player_stack].t_sold, 0);
+            gs.items[player_stack].carried = player as u16;
+            gs.items[player_stack].set_stack_count(4);
+            gs.characters[player].citem = player_stack as u32;
+
+            gs.do_shop_char(player, merchant, 62, 0);
+            assert_eq!(gs.item_templates[51].t_bought, 1);
+            assert_eq!(gs.item_templates[51].t_sold, 4);
         });
     }
 }

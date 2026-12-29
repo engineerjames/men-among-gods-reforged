@@ -544,8 +544,10 @@ impl Server {
             );
             let stats = populate::populate_initial_world(gs);
             log::info!(
-                "Initial world population complete: spawned {} NPCs ({} templates could not be placed), character_cnt={}, item_cnt={}.",
+                "Initial world population complete: spawned {} NPCs ({} via fuzzy placement, {} scheduled for retry, {} permanently skipped), character_cnt={}, item_cnt={}.",
                 stats.spawned,
+                stats.fuzzy_spawned,
+                stats.scheduled_retries,
                 stats.failed,
                 gs.globals.character_cnt,
                 gs.globals.item_cnt,

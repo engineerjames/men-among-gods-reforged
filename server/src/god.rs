@@ -129,6 +129,8 @@ impl God {
         gs.items[free_item_id] = template_copy;
         gs.items[free_item_id].temp = template_id as u16;
         gs.items[free_item_id].future3[core::constants::ITEM_STACK_MAX_IDX] = 0;
+        gs.items[free_item_id].t_bought = 0;
+        gs.items[free_item_id].t_sold = 0;
 
         Some(free_item_id)
     }
