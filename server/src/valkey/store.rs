@@ -515,9 +515,8 @@ pub fn load_depot_tabs(con: &mut Connection) -> Result<BTreeMap<u32, DepotExtraT
         .map_err(|e| format!("Valkey GET {DEPOT_TABS_KEY} failed: {e}"))?;
     match raw {
         Some(bytes) if !bytes.is_empty() => {
-            let (tabs, _consumed) =
-                bincode::decode_from_slice(&bytes, bincode::config::standard())
-                    .map_err(|e| format!("Decode {DEPOT_TABS_KEY}: {e}"))?;
+            let (tabs, _consumed) = bincode::decode_from_slice(&bytes, bincode::config::standard())
+                .map_err(|e| format!("Decode {DEPOT_TABS_KEY}: {e}"))?;
             Ok(tabs)
         }
         _ => Ok(BTreeMap::new()),

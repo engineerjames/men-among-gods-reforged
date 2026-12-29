@@ -570,9 +570,7 @@ pub fn item_tick_gc(gs: &mut GameState) {
                                     break;
                                 }
                             }
-                            if !found
-                                && let Some(extra) = gs.depot_tabs.get(&(cn as u32))
-                            {
+                            if !found && let Some(extra) = gs.depot_tabs.get(&(cn as u32)) {
                                 'extra_tabs: for tab in &extra.tabs {
                                     for &depot_id in tab {
                                         if depot_id == n as u32 {
