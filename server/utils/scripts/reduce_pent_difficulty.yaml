@@ -1,10 +1,11 @@
 # template-search --ops file; run via reduce_pent_difficulty.sh.
-# Weapon values (WV) for the weapons grolms and sea golems carry; edit and re-run to retune.
+# Weapon values (WV) for the weapons pentagram enemies carry; edit and re-run to retune.
 - {ids: 501, set-wv: 2}   # Bronze Axe, was 10
 - {ids: 158, set-wv: 4}   # Steel Axe, was 20
 - {ids: 502, set-wv: 8}   # Gold Axe, was 30 (id 1207 Tower Golden Axe is deliberately left alone)
-- {ids: 442, set-wv: 10}  # Lava Sword, was 42
-- {ids: 813, set-wv: 40}  # Ice Sword, was 80
+- {ids: 442, set-wv: 10}  # Lava Two-Handed Sword, was 42
+- {ids: 503, set-wv: 15}  # Burning Two-Handed Sword, was 60
+- {ids: 813, set-wv: 20}  # Ice Two-Handed Sword, was 80
 
 # Non-gargoyles (grolms 364-374, sea golems 1094-1096): keep weapon, zero bonuses
 - chars: true

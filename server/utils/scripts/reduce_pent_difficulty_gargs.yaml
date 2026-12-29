@@ -1,9 +1,17 @@
 # template-search --ops file; run via reduce_pent_difficulty_gargs.sh.
-# Gargoyles (375-381) and ice gargoyles (539-542).
-# Original slot 8 weapons:
-# 375-377: item 442, Lava Two-Handed Sword
-# 378-381: item 503, Burning Two-Handed Sword
-# 539-542: item 813, Ice Two-Handed Sword
+# Pentagram gargoyles (375-381) and ice gargoyles (539-542):
+# keep their original RHAND weapons, but cut their weapon values (WV) to ~25%.
+- {ids: 442, set-wv: 10}  # Lava Two-Handed Sword, was 42
+- {ids: 503, set-wv: 15}  # Burning Two-Handed Sword, was 60
+- {ids: 813, set-wv: 20}  # Ice Two-Handed Sword, was 80
+
+# Restore original slot 8 (RHAND) weapons.
 - chars: true
-  ids: 375-381,539-542
-  clear-worn: [RHAND]
+  ids: 375-377
+  set-worn: [RHAND=442]
+- chars: true
+  ids: 378-381
+  set-worn: [RHAND=503]
+- chars: true
+  ids: 539-542
+  set-worn: [RHAND=813]
