@@ -775,7 +775,9 @@ impl GameState {
         } else if (tab as usize) < DEPOT_TAB_COUNT {
             self.depot_tabs
                 .get(&(cn as u32))
-                .map_or([0; DEPOT_SLOTS_PER_TAB], |extra| extra.tabs[tab as usize - 1])
+                .map_or([0; DEPOT_SLOTS_PER_TAB], |extra| {
+                    extra.tabs[tab as usize - 1]
+                })
         } else {
             [0; DEPOT_SLOTS_PER_TAB]
         }
