@@ -37,6 +37,7 @@ pub mod character_store;
 pub mod circular_buffer;
 pub mod client_commands;
 pub mod constants;
+pub mod depot;
 pub mod item_store;
 pub mod lighting;
 pub mod live_status_store;

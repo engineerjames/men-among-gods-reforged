@@ -425,6 +425,18 @@ fn destroy_character_items(snapshot: &mut WorldSnapshot, char_id: usize) -> usiz
                 destroyed += 1;
             }
         }
+        if let Some(extra) = snapshot.depot_tabs.remove(&(char_id as u32)) {
+            for tab in extra.tabs {
+                for depot_id in tab {
+                    let depot_id = depot_id as usize;
+                    if core::types::v2::Item::is_sane_item(depot_id) {
+                        snapshot.items[depot_id] = core::types::v2::Item::default();
+                        snapshot.items[depot_id].used = core::constants::USE_EMPTY;
+                        destroyed += 1;
+                    }
+                }
+            }
+        }
     }
 
     destroyed
@@ -525,7 +537,8 @@ fn cmd_export(output: &PathBuf) {
         data.bad_names,
         data.bad_words,
         data.message_of_the_day,
-    );
+    )
+    .with_depot_tabs(data.depot_tabs);
 
     println!("{}", snapshot.summary());
     println!("Writing snapshot to {}...", output.display());
@@ -606,6 +619,11 @@ fn cmd_import(input: &Path, skip_if_seeded: bool, force: bool) {
 
     store::save_characters(&mut con, &snapshot.characters).unwrap_or_else(|e| {
         eprintln!("Failed to save characters: {e}");
+        process::exit(1);
+    });
+
+    store::save_depot_tabs(&mut con, &snapshot.depot_tabs).unwrap_or_else(|e| {
+        eprintln!("Failed to save depot tabs: {e}");
         process::exit(1);
     });
 

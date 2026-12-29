@@ -699,6 +699,33 @@ impl GameScene {
                         ps.close_shop();
                     }
                 }
+                WidgetAction::DepotSelectTab(tab) => {
+                    if let Some(net) = app_state.network.as_ref() {
+                        self.play_click_sound(app_state);
+                        net.send(ClientCommand::new_depot_action(
+                            mag_core::depot::DepotActionKind::SelectTab,
+                            tab,
+                        ));
+                    }
+                }
+                WidgetAction::DepotUnlockTab(tab) => {
+                    if let Some(net) = app_state.network.as_ref() {
+                        self.play_click_sound(app_state);
+                        net.send(ClientCommand::new_depot_action(
+                            mag_core::depot::DepotActionKind::UnlockTab,
+                            tab,
+                        ));
+                    }
+                }
+                WidgetAction::DepotSortTab(tab) => {
+                    if let Some(net) = app_state.network.as_ref() {
+                        self.play_click_sound(app_state);
+                        net.send(ClientCommand::new_depot_action(
+                            mag_core::depot::DepotActionKind::SortTab,
+                            tab,
+                        ));
+                    }
+                }
                 _ => {}
             }
         }
@@ -896,6 +923,10 @@ impl GameScene {
             && self.helper_window.handle_event(ui_event)
                 == crate::ui::widget::EventResponse::Consumed
         {
+            if self.helper_window.was_close_requested() {
+                app_state.settings.show_helper_window = false;
+                self.save_active_profile(app_state);
+            }
             // A click may have changed the tracked objective.
             self.compass.set_target(self.helper_window.compass_target());
             return UiHandleResult::Consumed;
@@ -931,6 +962,22 @@ impl GameScene {
         // --- Dispatch to skill bar ---
         if self.skill_bar.handle_event(ui_event) == crate::ui::widget::EventResponse::Consumed {
             self.process_skill_bar_actions(app_state);
+            return UiHandleResult::Consumed;
+        }
+
+        // --- Dispatch to helper window `?` toggle button next to skill bar ---
+        if let UiEvent::MouseDown { x, y, .. } = ui_event
+            && self.helper_toggle_button.bounds().contains_point(*x, *y)
+        {
+            return UiHandleResult::Consumed;
+        }
+        if self.helper_toggle_button.handle_event(ui_event)
+            == crate::ui::widget::EventResponse::Consumed
+        {
+            if matches!(ui_event, UiEvent::MouseClick { .. }) {
+                app_state.settings.show_helper_window = !app_state.settings.show_helper_window;
+                self.save_active_profile(app_state);
+            }
             return UiHandleResult::Consumed;
         }
 

@@ -172,6 +172,15 @@ impl God {
                         }
                     }
                     ch.set_do_update_flags();
+                    if let Some(extra) = gs.depot_tabs.get_mut(&(carried as u32)) {
+                        for tab in &mut extra.tabs {
+                            for slot in tab.iter_mut() {
+                                if *slot as usize == item_id {
+                                    *slot = 0;
+                                }
+                            }
+                        }
+                    }
                 }
 
                 gs.items[item_id].carried = 0;
@@ -735,7 +744,7 @@ impl God {
             }
         }
 
-        // If player, destroy depot/storage items (62 slots)
+        // If player, destroy depot/storage items (Tab 1 + extra tabs)
         if gs.characters[char_id].is_player() {
             for n in 0..62 {
                 let depot_id = gs.characters[char_id].depot[n] as usize;
@@ -746,6 +755,17 @@ impl God {
                     }
                 }
             }
+            if let Some(extra) = gs.depot_tabs.remove(&(char_id as u32)) {
+                for tab in extra.tabs {
+                    for depot_id in tab {
+                        let depot_id = depot_id as usize;
+                        if depot_id != 0 && core::types::Item::is_sane_item(depot_id) {
+                            gs.items[depot_id].used = core::constants::USE_EMPTY;
+                        }
+                    }
+                }
+            }
+            gs.active_depot_tab.remove(&char_id);
         }
 
         gs.characters[char_id].set_do_update_flags();

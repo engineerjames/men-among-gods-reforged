@@ -15,12 +15,18 @@
 /// - `game:badwords`         — 1 key (bincode `Vec<String>`)
 /// - `game:motd`             — 1 key (UTF-8 string)
 /// - `game:meta:version`     — schema version integer
+use std::collections::BTreeMap;
+
 use bincode::{Decode, Encode};
+use core::depot::DepotExtraTabs;
 use core::map_store::{
     MAP_CHUNK_BAND_TILES, MAP_CHUNK_KEY_PREFIX, MAP_CHUNKS_X, MAP_CHUNKS_Y, decode_map_chunk,
     encode_map_chunk, gather_chunk, map_chunk_key, scatter_chunk,
 };
 use redis::{Commands, Connection, pipe};
+
+/// Valkey key storing per-character extra bank depot tabs (Tabs 2..=7).
+pub const DEPOT_TABS_KEY: &str = "game:depot_tabs";
 
 /// Current schema version written to the `game:meta:version` key.
 ///
@@ -363,6 +369,7 @@ pub struct GameData {
     pub bad_names: Vec<String>,
     pub bad_words: Vec<String>,
     pub message_of_the_day: String,
+    pub depot_tabs: BTreeMap<u32, DepotExtraTabs>,
 }
 
 /// Load ALL game data from Valkey into a [`GameData`] struct.
@@ -390,7 +397,10 @@ pub fn load_all(con: &mut Connection) -> Result<GameData, String> {
     let version: u32 = con
         .get("game:meta:version")
         .map_err(|e| format!("Valkey GET game:meta:version: {e}"))?;
-    if version != SCHEMA_VERSION {
+    // Accept v3 datasets seamlessly: the only v4 addition is the optional
+    // `game:depot_tabs` key, which defaults to empty when absent and is written
+    // on subsequent saves.
+    if version != SCHEMA_VERSION && version != 3 {
         return Err(format!(
             "Unsupported Valkey schema version {version} (expected {SCHEMA_VERSION})"
         ));
@@ -464,6 +474,12 @@ pub fn load_all(con: &mut Connection) -> Result<GameData, String> {
         message_of_the_day.len()
     );
 
+    let depot_tabs = load_depot_tabs(con)?;
+    log::info!(
+        "  Loaded extra depot tabs for {} character(s).",
+        depot_tabs.len()
+    );
+
     log::info!("Game data loaded from Valkey successfully.");
 
     Ok(GameData {
@@ -477,7 +493,55 @@ pub fn load_all(con: &mut Connection) -> Result<GameData, String> {
         bad_names,
         bad_words,
         message_of_the_day,
+        depot_tabs,
     })
+}
+
+/// Load per-character extra bank depot tabs from [`DEPOT_TABS_KEY`].
+///
+/// Returns an empty map when the key does not exist yet (e.g. migrating from a
+/// v3 Valkey dataset).
+///
+/// # Arguments
+///
+/// * `con` - An open Redis/Valkey connection.
+///
+/// # Returns
+///
+/// * Decoded map of character slot index to [`DepotExtraTabs`].
+pub fn load_depot_tabs(con: &mut Connection) -> Result<BTreeMap<u32, DepotExtraTabs>, String> {
+    let raw: Option<Vec<u8>> = con
+        .get(DEPOT_TABS_KEY)
+        .map_err(|e| format!("Valkey GET {DEPOT_TABS_KEY} failed: {e}"))?;
+    match raw {
+        Some(bytes) if !bytes.is_empty() => {
+            let (tabs, _consumed) =
+                bincode::decode_from_slice(&bytes, bincode::config::standard())
+                    .map_err(|e| format!("Decode {DEPOT_TABS_KEY}: {e}"))?;
+            Ok(tabs)
+        }
+        _ => Ok(BTreeMap::new()),
+    }
+}
+
+/// Save per-character extra bank depot tabs to [`DEPOT_TABS_KEY`].
+///
+/// # Arguments
+///
+/// * `con` - An open Redis/Valkey connection.
+/// * `depot_tabs` - Per-character extra depot tabs keyed by character slot index.
+///
+/// # Returns
+///
+/// * `Ok(())` on success, or an `Err` describing encode/write failure.
+pub fn save_depot_tabs(
+    con: &mut Connection,
+    depot_tabs: &BTreeMap<u32, DepotExtraTabs>,
+) -> Result<(), String> {
+    let bytes = encode(depot_tabs)?;
+    con.set::<_, _, ()>(DEPOT_TABS_KEY, bytes)
+        .map_err(|e| format!("Valkey SET {DEPOT_TABS_KEY}: {e}"))?;
+    Ok(())
 }
 
 /// Save mutable runtime game data to Valkey, excluding templates.
@@ -505,12 +569,14 @@ pub fn save_runtime_data(
     characters: &[core::types::Character],
     effects: &[core::types::Effect],
     globals: &core::types::Global,
+    depot_tabs: &BTreeMap<u32, DepotExtraTabs>,
 ) -> Result<(), String> {
     log::info!("Saving runtime game data to Valkey (templates excluded)...");
 
     save_map(con, map)?;
     save_items(con, items)?;
     save_characters(con, characters)?;
+    save_depot_tabs(con, depot_tabs)?;
     save_effects(con, effects)?;
     save_globals(con, globals)?;
 

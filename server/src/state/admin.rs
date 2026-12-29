@@ -57,6 +57,18 @@ impl GameState {
             }
         }
 
+        let active_tab = self.depot_active_tab(co);
+        let unlocked_tabs = self.depot_unlocked_tabs(co);
+        let bank_balance = self.characters[co].data[13];
+
+        // Send SV_SETDEPOTMETA before Look1..Look6 so the client knows which tab is displayed.
+        let meta_pkt = core::server_commands::encode_depot_meta(
+            active_tab,
+            unlocked_tabs,
+            bank_balance,
+        );
+        network_manager::xsend(self, player_id as usize, &meta_pkt, meta_pkt.len());
+
         let mut buf = [0u8; 16];
 
         // Send SV_LOOK1 packet - all equipment slots obscured (sprite 35)
@@ -175,8 +187,9 @@ impl GameState {
         network_manager::xsend(self, player_id as usize, &buf, 16);
 
         // Stack sizes must arrive before the final Look6, which commits the window.
+        let tab_items = self.depot_tab_items(co, active_tab);
         let stacks: Vec<(usize, u32)> = (0..62)
-            .map(|m| (m, self.characters[co].depot[m] as usize))
+            .map(|m| (m, tab_items[m] as usize))
             .filter(|&(_, idx)| core::types::Item::is_sane_item(idx))
             .map(|(m, idx)| (m, self.items[idx].stack_count()))
             .filter(|&(_, count)| count > 1)
@@ -196,7 +209,7 @@ impl GameState {
             buf[1] = n as u8;
 
             for m in n..std::cmp::min(62, n + 2) {
-                let item_idx = self.characters[co].depot[m];
+                let item_idx = tab_items[m];
                 let (sprite, cost) = if item_idx != 0 {
                     let spr = self.items[item_idx as usize].sprite[0];
                     let item_cost = self.do_depot_cost(item_idx as usize);
@@ -234,20 +247,23 @@ impl GameState {
         }
 
         let co_name = self.characters[co].get_name().to_owned();
+        let unlocked = self.depot_unlocked_tabs(co);
         let mut depot_items = Vec::new();
 
-        for m in 0..62 {
-            let item_idx = self.characters[co].depot[m];
-            if item_idx != 0 {
-                let item_name = self.items[item_idx as usize].get_name().to_owned();
-                depot_items.push((item_idx, item_name));
+        for tab in 0..unlocked {
+            for m in 0..62 {
+                let item_idx = self.depot_slot(co, tab, m);
+                if item_idx != 0 {
+                    let item_name = self.items[item_idx as usize].get_name().to_owned();
+                    depot_items.push((tab + 1, item_idx, item_name));
+                }
             }
         }
 
         self.do_character_log(
             cn,
             FontColor::Yellow,
-            &format!("Depot contents for : {}\n", co_name),
+            &format!("Depot contents for : {} ({} tabs)\n", co_name, unlocked),
         );
         self.do_character_log(
             cn,
@@ -255,11 +271,11 @@ impl GameState {
             "-----------------------------------\n",
         );
 
-        for (item_idx, item_name) in &depot_items {
+        for (tab_num, item_idx, item_name) in &depot_items {
             self.do_character_log(
                 cn,
                 FontColor::Yellow,
-                &format!("{:6}: {}\n", item_idx, item_name),
+                &format!("[T{}] {:6}: {}\n", tab_num, item_idx, item_name),
             );
         }
 

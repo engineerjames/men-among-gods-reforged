@@ -2090,6 +2090,30 @@ pub fn plr_cmd_set_active_rune(gs: &mut GameState, nr: usize) {
     send_set_char_rune_state(gs, nr);
 }
 
+/// Handle the `CmdDepotAction` packet (select tab, unlock next tab, sort active tab).
+///
+/// # Arguments
+///
+/// * `gs` - Active game state.
+/// * `nr` - Player slot index issuing the depot action.
+pub fn plr_cmd_depot_action(gs: &mut GameState, nr: usize) {
+    let action_byte = gs.players[nr].inbuf[1];
+    let tab = gs.players[nr].inbuf[2];
+    let cn = gs.players[nr].usnr;
+
+    match core::depot::DepotActionKind::from_u8(action_byte) {
+        Some(core::depot::DepotActionKind::SelectTab) => gs.do_depot_select_tab(cn, tab),
+        Some(core::depot::DepotActionKind::UnlockTab) => gs.do_depot_unlock_tab(cn, tab),
+        Some(core::depot::DepotActionKind::SortTab) => gs.do_depot_sort_tab(cn, tab),
+        None => log::warn!(
+            "Unknown CmdDepotAction action={} from player {} (cn={})",
+            action_byte,
+            nr,
+            cn
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2210,8 +2234,10 @@ mod tests {
             gs.map[map_index(10, 10)].flags |= u64::from(MF_BANK);
             write_inbuf(gs, nr, &build_u16_packet((cn as u16) | 0x8000));
             plr_cmd_look(gs, nr, false);
-            assert!(gs.players[nr].tptr >= 16);
-            assert_eq!(gs.players[nr].tbuf[0], ServerCommandType::Look1 as u8);
+            let meta_len = core::server_commands::DEPOT_META_PACKET_LEN;
+            assert!(gs.players[nr].tptr >= meta_len + 16);
+            assert_eq!(gs.players[nr].tbuf[0], ServerCommandType::SetDepotMeta as u8);
+            assert_eq!(gs.players[nr].tbuf[meta_len], ServerCommandType::Look1 as u8);
         });
     }
 

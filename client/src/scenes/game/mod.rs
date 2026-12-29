@@ -86,12 +86,13 @@ use crate::{
         hud::skills_panel::SkillsPanel,
         hud::talent_panel::{TALENT_PANEL_H, TALENT_PANEL_W, TalentPanel},
         hud::weapon_armor_panel::WeaponArmorPanel,
-        style::Padding,
+        style::{Background, Border, Padding},
         visuals::rank_progress_line::RankProgressLine,
         visuals::rank_sigil::RankSigil,
         visuals::spell_effect_icons::SpellEffectIcons,
         visuals::vitality_bars::VitalityChevrons,
         widget::{Bounds, HudPanel, UiEvent, Widget, WidgetAction},
+        widgets::button::RectButton,
         widgets::on_screen_keyboard::OnScreenKeyboard,
     },
 };
@@ -569,7 +570,14 @@ const COMPASS_CY: i32 = MODE_BTN_CY;
 /// Default left edge of the helper window, just left of the HUD button column.
 const HELPER_WINDOW_X: i32 = HUD_BTN_CX - HUD_BUTTON_RADIUS as i32 - 8 - HELPER_WINDOW_W as i32;
 /// Default top edge of the helper window, just below the chat box.
-const HELPER_WINDOW_Y: i32 = CHATBOX_Y + CHATBOX_H as i32 + 6;
+const HELPER_WINDOW_Y: i32 = CHATBOX_Y + CHATBOX_H as i32;
+/// Size (width and height) of the small `?` button next to the skill bar.
+const HELPER_TOGGLE_BTN_SIZE: u32 = 20;
+/// Left edge of the `?` toggle button, just right of the bottom skill bar.
+const HELPER_TOGGLE_BTN_X: i32 =
+    (crate::constants::TARGET_WIDTH_INT as i32 + SkillBar::width() as i32) / 2 - 10;
+/// Top edge of the `?` toggle button, vertically aligned with the skill-bar cells.
+const HELPER_TOGGLE_BTN_Y: i32 = crate::constants::TARGET_HEIGHT_INT as i32 - 21;
 
 // ---- Look panel (center-right) ---- //
 
@@ -752,8 +760,10 @@ pub struct GameScene {
     pub(super) mode_button: ModeButton,
     /// N/E/W/S compass (lower-right by default; draggable, position persisted).
     pub(super) compass: Compass,
-    /// Control hints + "what to do next" window (hideable via Display Settings).
+    /// Control hints + "what to do next" window (closed via `(X)`, reopened via `?`).
     pub(super) helper_window: HelperWindow,
+    /// Small `?` button next to the bottom skill bar to toggle [`Self::helper_window`].
+    pub(super) helper_toggle_button: RectButton,
     /// Completion snapshot and total points the quest log was last built
     /// from; the log is rebuilt only when these change.
     quest_log_inputs: Option<(CompletionSnapshot, i32)>,
@@ -1018,6 +1028,20 @@ impl GameScene {
             mode_button: ModeButton::new(MODE_BTN_CX, MODE_BTN_CY, MODE_BTN_RADIUS),
             compass: Compass::new(COMPASS_CX, COMPASS_CY),
             helper_window: HelperWindow::new(HELPER_WINDOW_X, HELPER_WINDOW_Y),
+            helper_toggle_button: RectButton::new(
+                Bounds::new(
+                    HELPER_TOGGLE_BTN_X,
+                    HELPER_TOGGLE_BTN_Y,
+                    HELPER_TOGGLE_BTN_SIZE,
+                    HELPER_TOGGLE_BTN_SIZE,
+                ),
+                Background::SolidColor(HUD_PANEL_BG),
+            )
+            .with_border(Border {
+                color: Color::RGBA(120, 120, 140, 200),
+                width: 1,
+            })
+            .with_label("?", 1),
             quest_log_inputs: None,
             vitality_bars: VitalityChevrons::new(VITALITY_BARS_X, VITALITY_BARS_Y),
             spell_effect_icons: SpellEffectIcons::new(
@@ -1936,6 +1960,9 @@ impl GameScene {
         if self.skill_bar.bounds().contains_point(mx, my) {
             return true;
         }
+        if self.helper_toggle_button.bounds().contains_point(mx, my) {
+            return true;
+        }
         if self.minimap_widget.is_visible() && self.minimap_widget.bounds().contains_point(mx, my) {
             return true;
         }
@@ -2024,6 +2051,12 @@ impl GameScene {
             return self.draw_cursor_helper_text(canvas, gfx, &text);
         }
         if let Some(text) = self.skill_bar.hover_text() {
+            return self.draw_cursor_helper_text(canvas, gfx, &text);
+        }
+        if self.helper_toggle_button.is_hovered() {
+            return self.draw_cursor_helper_text(canvas, gfx, "Helper Window");
+        }
+        if let Some(text) = self.shop_panel.hovered_depot_tooltip() {
             return self.draw_cursor_helper_text(canvas, gfx, &text);
         }
         if let Some(text) = self.hud_buttons.hover_text(keybindings) {
@@ -2224,6 +2257,130 @@ impl GameScene {
         self.certificate_mismatch = None;
         Ok(())
     }
+
+    /// Handles an Escape key press in the game scene.
+    ///
+    /// Dismisses any active modal/chat focus/skill picker or open HUD menus.
+    /// When no item is currently selected on the cursor and no active menu was
+    /// open, opens the settings menu instead.
+    ///
+    /// # Arguments
+    ///
+    /// * `app_state` - Shared application state.
+    fn handle_escape_key(&mut self, app_state: &mut AppState<'_>) {
+        if self.cert_dialog.is_some() {
+            return;
+        }
+
+        if self.chat_box.is_focused() {
+            self.chat_box.handle_event(&UiEvent::KeyDown {
+                keycode: Keycode::Escape,
+                modifiers: KeyModifiers::default(),
+            });
+            return;
+        }
+
+        if self.announcement_window.is_some() {
+            self.announcement_window = None;
+            return;
+        }
+
+        if self.skill_picker.is_visible() {
+            self.skill_picker.hide();
+            return;
+        }
+
+        if self.pending_skill_assignment.take().is_some() {
+            return;
+        }
+
+        // Send CmdReset to cancel ongoing movement/actions (preserving legacy behavior).
+        if let Some(net) = app_state.network.as_ref() {
+            self.play_click_sound(app_state);
+            net.send(ClientCommand::new_reset());
+        }
+
+        let closed_any_menu = self.close_open_menus_on_escape(app_state.player_state.as_mut());
+        let has_selected_item = app_state
+            .player_state
+            .as_ref()
+            .is_some_and(|ps| ps.character_info().citem != 0);
+
+        if !closed_any_menu && !has_selected_item {
+            self.settings_panel.toggle();
+            let data = self.build_settings_panel_data(app_state);
+            self.settings_panel.sync_state(&data);
+        }
+    }
+
+    /// Closes any active HUD menus when Escape is pressed.
+    ///
+    /// # Arguments
+    ///
+    /// * `player_state` - Optional active player state (for closing shop/look flags).
+    ///
+    /// # Returns
+    ///
+    /// * `true` if at least one active menu or overlay was closed.
+    fn close_open_menus_on_escape(&mut self, mut player_state: Option<&mut PlayerState>) -> bool {
+        let mut closed_any_menu = false;
+
+        let shop_open = self.shop_panel.is_visible()
+            || player_state
+                .as_deref()
+                .is_some_and(PlayerState::should_show_shop);
+        if shop_open {
+            // Closing the shop requires resetting the PlayerState flag as well;
+            // the ShopPanelData snapshot is rebuilt from it every frame.
+            if let Some(ps) = player_state.as_deref_mut() {
+                ps.close_shop();
+            }
+            if self.shop_panel.is_visible() {
+                self.shop_panel.toggle();
+            }
+            closed_any_menu = true;
+        }
+
+        if self.settings_panel.handle_escape() {
+            closed_any_menu = true;
+        }
+
+        if self.inventory_panel.is_visible() {
+            self.inventory_panel.toggle();
+            self.inventory_panel.clear_controller_selection();
+            closed_any_menu = true;
+        }
+
+        if self.skills_panel.is_visible() {
+            self.skills_panel.toggle();
+            self.skills_panel.clear_controller_focus();
+            closed_any_menu = true;
+        }
+
+        if self.talent_panel.is_visible() {
+            self.talent_panel.toggle();
+            closed_any_menu = true;
+        }
+
+        if self.journal_panel.is_visible() {
+            self.journal_panel.toggle();
+            closed_any_menu = true;
+        }
+
+        if self.minimap_widget.is_visible() {
+            self.minimap_widget.toggle();
+            closed_any_menu = true;
+        }
+
+        if let Some(ps) = player_state
+            && ps.should_show_look()
+        {
+            ps.close_look();
+            closed_any_menu = true;
+        }
+
+        closed_any_menu
+    }
 }
 
 impl Default for GameScene {
@@ -2409,46 +2566,13 @@ impl Scene for GameScene {
             return None;
         }
 
-        // --- Escape key: always processed regardless of menu state ---
+        // --- Escape key: close active menus, or open Settings when idle ---
         if let Event::KeyDown {
             keycode: Some(Keycode::Escape),
             ..
         } = event
         {
-            // Always send CmdReset (preserving legacy behavior for now...).
-            if let Some(net) = app_state.network.as_ref() {
-                self.play_click_sound(app_state);
-                net.send(ClientCommand::new_reset());
-            }
-
-            // If any windows are open, close them.
-            if self.shop_panel.is_visible() {
-                // Closing the shop requires resetting the PlayerState flag as well;
-                // the ShopPanelData snapshot is rebuilt from it every frame.
-                if let Some(ps) = app_state.player_state.as_mut() {
-                    ps.close_shop();
-                }
-                self.shop_panel.toggle();
-            }
-
-            if self.settings_panel.is_visible() {
-                self.settings_panel.toggle();
-            }
-
-            if self.inventory_panel.is_visible() {
-                self.inventory_panel.toggle();
-                self.inventory_panel.clear_controller_selection();
-            }
-
-            if self.skills_panel.is_visible() {
-                self.skills_panel.toggle();
-                self.skills_panel.clear_controller_focus();
-            }
-
-            if self.minimap_widget.is_visible() {
-                self.minimap_widget.toggle();
-            }
-
+            self.handle_escape_key(app_state);
             return None;
         }
 
@@ -3072,6 +3196,7 @@ impl Scene for GameScene {
             );
             self.compass.render(&mut ctx)?;
             self.skill_bar.render(&mut ctx)?;
+            self.helper_toggle_button.render(&mut ctx)?;
             self.weapon_armor_panel.render(&mut ctx)?;
             self.rank_progress_line.render(&mut ctx)?;
             // The talent panel is taller than the other HUD panels and
@@ -3119,6 +3244,10 @@ impl Scene for GameScene {
                     citem: ps.character_info().citem,
                     visible: ps.should_show_shop(),
                     is_grave: ps.shop_is_grave(),
+                    depot_active_tab: ps.depot_active_tab(),
+                    depot_unlocked_tabs: ps.depot_unlocked_tabs(),
+                    depot_bank_balance: ps.depot_bank_balance(),
+                    player_gold: ps.character_info().gold,
                 });
             }
             let mut ctx = RenderContext {
@@ -3450,5 +3579,22 @@ mod tests {
 
         assert_eq!(history, &active[3..]);
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn close_open_menus_on_escape_closes_all_hud_panels() {
+        let mut scene = GameScene::new();
+        assert!(!scene.close_open_menus_on_escape(None));
+
+        scene.inventory_panel.toggle();
+        scene.talent_panel.toggle();
+        scene.journal_panel.toggle();
+        scene.minimap_widget.toggle();
+        assert!(scene.close_open_menus_on_escape(None));
+        assert!(!scene.inventory_panel.is_visible());
+        assert!(!scene.talent_panel.is_visible());
+        assert!(!scene.journal_panel.is_visible());
+        assert!(!scene.minimap_widget.is_visible());
+        assert!(!scene.close_open_menus_on_escape(None));
     }
 }

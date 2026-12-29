@@ -20,6 +20,7 @@
 //! struct, converts to the live shape (`impl From<vN::Foo> for crate::types::Foo`),
 //! and returns the current representation.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -54,7 +55,8 @@ const MAX_DECOMPRESSED_BYTES: usize = 1024 * 1024 * 1024;
 ///   Harakim ability slots and future-class headroom.
 /// - **3** — attribute/skill values widened from `u8`/`i8` to `u16`/`i16`
 ///   and the global `cap` field became authoritative.
-pub const SNAPSHOT_SCHEMA_VERSION: u32 = 3;
+/// - **4** — added per-character multi-tab bank depot storage (`depot_tabs`).
+pub const SNAPSHOT_SCHEMA_VERSION: u32 = 4;
 
 /// Complete portable snapshot of all server game-world data.
 ///
@@ -103,6 +105,9 @@ pub struct WorldSnapshot {
 
     /// Message of the day shown to players at login.
     pub motd: String,
+
+    /// Per-character extra bank depot tabs (Tabs 2..=7), keyed by character slot index.
+    pub depot_tabs: BTreeMap<u32, core::depot::DepotExtraTabs>,
 }
 
 impl WorldSnapshot {
@@ -158,7 +163,25 @@ impl WorldSnapshot {
             bad_names,
             bad_words,
             motd,
+            depot_tabs: BTreeMap::new(),
         }
+    }
+
+    /// Attach extra depot-tab storage to this snapshot.
+    ///
+    /// # Arguments
+    ///
+    /// * `depot_tabs` - Per-character extra depot tabs keyed by character slot index.
+    ///
+    /// # Returns
+    ///
+    /// * `self` with `depot_tabs` populated.
+    pub fn with_depot_tabs(
+        mut self,
+        depot_tabs: BTreeMap<u32, core::depot::DepotExtraTabs>,
+    ) -> Self {
+        self.depot_tabs = depot_tabs;
+        self
     }
 
     /// Encode and write this snapshot to a file.
@@ -238,6 +261,7 @@ impl WorldSnapshot {
             }
             1 => migrate_v1_to_current(&bytes, path),
             2 => migrate_v2_to_current(&bytes, path),
+            3 => migrate_v3_to_current(&bytes, path),
             other => Err(format!(
                 "Unsupported snapshot schema version {} in {} (expected {}). \
                  A migration tool is required.",
@@ -340,6 +364,7 @@ fn migrate_v1_to_current(bytes: &[u8], path: &Path) -> Result<WorldSnapshot, Str
         bad_names: v1.bad_names,
         bad_words: v1.bad_words,
         motd: v1.motd,
+        depot_tabs: BTreeMap::new(),
     })
 }
 
@@ -402,6 +427,54 @@ fn migrate_v2_to_current(bytes: &[u8], path: &Path) -> Result<WorldSnapshot, Str
         bad_names: v2.bad_names,
         bad_words: v2.bad_words,
         motd: v2.motd,
+        depot_tabs: BTreeMap::new(),
+    })
+}
+
+/// Frozen on-disk shape of [`WorldSnapshot`] at schema version 3.
+///
+/// Differs from v4 only in omitting `depot_tabs`.
+#[derive(Decode)]
+struct WorldSnapshotV3 {
+    #[allow(dead_code)]
+    magic: [u8; 4],
+    #[allow(dead_code)]
+    schema_version: u32,
+    created_unix_secs: i64,
+    map: Vec<core::types::v2::Map>,
+    items: Vec<core::types::v2::Item>,
+    item_templates: Vec<core::types::v2::Item>,
+    characters: Vec<core::types::v2::Character>,
+    character_templates: Vec<core::types::v2::Character>,
+    effects: Vec<core::types::v2::Effect>,
+    globals: core::types::v2::Global,
+    bad_names: Vec<String>,
+    bad_words: Vec<String>,
+    motd: String,
+}
+
+/// Decode legacy v3 snapshot bytes and promote to the current v4 shape with
+/// empty extra depot tabs.
+fn migrate_v3_to_current(bytes: &[u8], path: &Path) -> Result<WorldSnapshot, String> {
+    let (v3, _consumed): (WorldSnapshotV3, usize) =
+        bincode::decode_from_slice(bytes, bincode::config::standard())
+            .map_err(|e| format!("WorldSnapshot v3 decode {}: {e}", path.display()))?;
+
+    Ok(WorldSnapshot {
+        magic: SNAPSHOT_MAGIC,
+        schema_version: SNAPSHOT_SCHEMA_VERSION,
+        created_unix_secs: v3.created_unix_secs,
+        map: v3.map,
+        items: v3.items,
+        item_templates: v3.item_templates,
+        characters: v3.characters,
+        character_templates: v3.character_templates,
+        effects: v3.effects,
+        globals: v3.globals,
+        bad_names: v3.bad_names,
+        bad_words: v3.bad_words,
+        motd: v3.motd,
+        depot_tabs: BTreeMap::new(),
     })
 }
 
@@ -532,7 +605,7 @@ mod tests {
 
     /// Snapshot schema version constant guard — mirrors valkey_store's schema test.
     #[test]
-    fn snapshot_schema_version_is_three() {
-        assert_eq!(SNAPSHOT_SCHEMA_VERSION, 3);
+    fn snapshot_schema_version_is_four() {
+        assert_eq!(SNAPSHOT_SCHEMA_VERSION, 4);
     }
 }

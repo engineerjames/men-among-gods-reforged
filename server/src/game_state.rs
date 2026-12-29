@@ -2,9 +2,10 @@ use crate::path_finding::PathFinder;
 use crate::server::ServerPlayer;
 
 use core::constants::{CharacterFlags, ItemFlags, USE_EMPTY};
+use core::depot::{DEPOT_EXTRA_TAB_COUNT, DEPOT_SLOTS_PER_TAB, DEPOT_TAB_COUNT, DepotExtraTabs};
 use core::talent_trees::total_points_spent;
 use redis::Commands;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// Runtime state for the Harakim Element Switching passive.
 ///
@@ -80,6 +81,10 @@ pub struct GameState {
     pub item_templates: Vec<core::types::Item>,
     /// All character instances — players and NPCs (size `MAXCHARS`).
     pub characters: Vec<core::types::Character>,
+    /// Persistent extra bank depot tabs (Tabs 2..=7), keyed by character slot index.
+    pub depot_tabs: BTreeMap<u32, DepotExtraTabs>,
+    /// Runtime-only active bank depot tab (`0..7`) per character slot index.
+    pub active_depot_tab: HashMap<usize, u8>,
     /// Character templates for NPC spawning (size `MAXTCHARS`).
     pub character_templates: Vec<core::types::Character>,
     /// Transient/persistent world effects (size `MAXEFFECT`).
@@ -206,6 +211,8 @@ impl GameState {
             items: vec![core::types::Item::default(); core::constants::MAXITEM],
             item_templates: vec![core::types::Item::default(); core::constants::MAXTITEM],
             characters: vec![core::types::Character::default(); core::constants::MAXCHARS],
+            depot_tabs: BTreeMap::new(),
+            active_depot_tab: HashMap::new(),
             character_templates: vec![
                 core::types::Character::default();
                 core::constants::MAXTCHARS
@@ -318,6 +325,8 @@ impl GameState {
         self.items = data.items;
         self.item_templates = data.item_templates;
         self.characters = data.characters;
+        self.depot_tabs = data.depot_tabs;
+        self.active_depot_tab.clear();
         self.character_templates = data.character_templates;
         self.effects = data.effects;
         self.globals = data.globals;
@@ -643,7 +652,172 @@ impl GameState {
             &self.characters,
             &self.effects,
             &self.globals,
+            &self.depot_tabs,
         )
+    }
+
+    /// Returns how many bank depot tabs are unlocked for character `cn` (`1..=7`).
+    ///
+    /// # Arguments
+    ///
+    /// * `cn` - Character slot index.
+    ///
+    /// # Returns
+    ///
+    /// * Total unlocked depot tabs (`1` = only Tab 1; `7` = all tabs unlocked).
+    pub(crate) fn depot_unlocked_tabs(&self, cn: usize) -> u8 {
+        self.depot_tabs
+            .get(&(cn as u32))
+            .map_or(1, DepotExtraTabs::total_unlocked)
+    }
+
+    /// Returns the active 0-based bank depot tab index for character `cn`,
+    /// clamped to `0..self.depot_unlocked_tabs(cn)`.
+    ///
+    /// # Arguments
+    ///
+    /// * `cn` - Character slot index.
+    ///
+    /// # Returns
+    ///
+    /// * Active 0-based tab index (`0..=6`).
+    pub(crate) fn depot_active_tab(&self, cn: usize) -> u8 {
+        let max_tab = self.depot_unlocked_tabs(cn).saturating_sub(1);
+        self.active_depot_tab
+            .get(&cn)
+            .copied()
+            .unwrap_or(0)
+            .min(max_tab)
+    }
+
+    /// Sets the active 0-based bank depot tab index for character `cn` if unlocked.
+    ///
+    /// # Arguments
+    ///
+    /// * `cn` - Character slot index.
+    /// * `tab` - 0-based tab index (`0..self.depot_unlocked_tabs(cn)`).
+    ///
+    /// # Returns
+    ///
+    /// * `true` if `tab` is unlocked and now active, `false` otherwise.
+    pub(crate) fn set_depot_active_tab(&mut self, cn: usize, tab: u8) -> bool {
+        if tab >= self.depot_unlocked_tabs(cn) {
+            return false;
+        }
+        self.active_depot_tab.insert(cn, tab);
+        true
+    }
+
+    /// Returns the item ID stored at `(tab, slot)` in `cn`'s bank depot.
+    ///
+    /// # Arguments
+    ///
+    /// * `cn` - Character slot index.
+    /// * `tab` - 0-based depot tab index (`0..7`).
+    /// * `slot` - Slot index within the tab (`0..62`).
+    ///
+    /// # Returns
+    ///
+    /// * Stored item ID (`0` when empty or out of bounds).
+    pub(crate) fn depot_slot(&self, cn: usize, tab: u8, slot: usize) -> u32 {
+        if slot >= DEPOT_SLOTS_PER_TAB || tab as usize >= DEPOT_TAB_COUNT {
+            return 0;
+        }
+        if tab == 0 {
+            self.characters[cn].depot[slot]
+        } else {
+            self.depot_tabs
+                .get(&(cn as u32))
+                .map_or(0, |extra| extra.tabs[tab as usize - 1][slot])
+        }
+    }
+
+    /// Sets the item ID stored at `(tab, slot)` in `cn`'s bank depot.
+    ///
+    /// # Arguments
+    ///
+    /// * `cn` - Character slot index.
+    /// * `tab` - 0-based depot tab index (`0..7`).
+    /// * `slot` - Slot index within the tab (`0..62`).
+    /// * `item_id` - Item ID (`0` to clear).
+    pub(crate) fn set_depot_slot(&mut self, cn: usize, tab: u8, slot: usize, item_id: u32) {
+        if slot >= DEPOT_SLOTS_PER_TAB || tab as usize >= DEPOT_TAB_COUNT {
+            return;
+        }
+        if tab == 0 {
+            self.characters[cn].depot[slot] = item_id;
+        } else {
+            let tab_idx = tab as usize - 1;
+            if item_id == 0 {
+                if let Some(extra) = self.depot_tabs.get_mut(&(cn as u32)) {
+                    extra.tabs[tab_idx][slot] = 0;
+                }
+            } else {
+                let extra = self.depot_tabs.entry(cn as u32).or_default();
+                extra.tabs[tab_idx][slot] = item_id;
+            }
+        }
+    }
+
+    /// Copies the 62 item IDs of `tab` for character `cn`.
+    ///
+    /// # Arguments
+    ///
+    /// * `cn` - Character slot index.
+    /// * `tab` - 0-based depot tab index (`0..7`).
+    ///
+    /// # Returns
+    ///
+    /// * Copy of the tab's 62-slot item ID array (all zeroes if unallocated).
+    pub(crate) fn depot_tab_items(&self, cn: usize, tab: u8) -> [u32; DEPOT_SLOTS_PER_TAB] {
+        if tab == 0 {
+            self.characters[cn].depot
+        } else if (tab as usize) < DEPOT_TAB_COUNT {
+            self.depot_tabs
+                .get(&(cn as u32))
+                .map_or([0; DEPOT_SLOTS_PER_TAB], |extra| extra.tabs[tab as usize - 1])
+        } else {
+            [0; DEPOT_SLOTS_PER_TAB]
+        }
+    }
+
+    /// Overwrites all 62 item IDs of `tab` for character `cn`.
+    ///
+    /// # Arguments
+    ///
+    /// * `cn` - Character slot index.
+    /// * `tab` - 0-based depot tab index (`0..7`).
+    /// * `items` - Replacement 62-slot array.
+    pub(crate) fn set_depot_tab_items(
+        &mut self,
+        cn: usize,
+        tab: u8,
+        items: [u32; DEPOT_SLOTS_PER_TAB],
+    ) {
+        if tab == 0 {
+            self.characters[cn].depot = items;
+        } else if (tab as usize) < DEPOT_TAB_COUNT {
+            let extra = self.depot_tabs.entry(cn as u32).or_default();
+            extra.tabs[tab as usize - 1] = items;
+        }
+    }
+
+    /// Unlocks one additional depot tab for `cn` (incrementing `unlocked_extra`,
+    /// capped at [`DEPOT_EXTRA_TAB_COUNT`]).
+    ///
+    /// # Arguments
+    ///
+    /// * `cn` - Character slot index.
+    ///
+    /// # Returns
+    ///
+    /// * New total unlocked tab count (`1..=7`).
+    pub(crate) fn unlock_next_depot_tab(&mut self, cn: usize) -> u8 {
+        let extra = self.depot_tabs.entry(cn as u32).or_default();
+        if (extra.unlocked_extra as usize) < DEPOT_EXTRA_TAB_COUNT {
+            extra.unlocked_extra += 1;
+        }
+        extra.total_unlocked()
     }
 
     /// Mirror an online character's selection metadata into its API-side record.

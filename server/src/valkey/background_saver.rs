@@ -20,8 +20,11 @@
 ///
 /// At default settings (`SAVE_INTERVAL_TICKS = 4_320`, 36 TPS) each cycle
 /// fires every ~2 minutes, so a full rotation ≈ 12 minutes.
+use std::collections::BTreeMap;
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
+
+use core::depot::DepotExtraTabs;
 
 use super::{connection, store};
 
@@ -51,8 +54,11 @@ pub const QUEUE_CAPACITY: usize = 16;
 /// so the game loop can hand off ownership and continue immediately.
 #[allow(clippy::large_enum_variant)]
 pub enum SaveJob {
-    /// Persist all character slots (`game:char:*`).
-    Characters(Vec<core::types::Character>),
+    /// Persist all character slots (`game:char:*`) and extra depot tabs (`game:depot_tabs`).
+    Characters {
+        characters: Vec<core::types::Character>,
+        depot_tabs: BTreeMap<u32, DepotExtraTabs>,
+    },
     /// Persist a sub-range of item slots (`game:item:*`).
     ///
     /// The `usize` is the absolute starting index used in the key.
@@ -81,6 +87,8 @@ pub enum SaveJob {
         effects: Vec<core::types::Effect>,
         /// Global runtime state.
         globals: core::types::Global,
+        /// Per-character extra depot tabs.
+        depot_tabs: BTreeMap<u32, DepotExtraTabs>,
         /// Completion channel carrying the request id, message, and result.
         completion: mpsc::Sender<SaveCompletion>,
         /// Admin request identifier.
@@ -276,16 +284,23 @@ fn saver_thread_main(rx: mpsc::Receiver<SaveJob>) {
         }
 
         match job {
-            SaveJob::Characters(data) => {
+            SaveJob::Characters {
+                characters: data,
+                depot_tabs,
+            } => {
                 let t = std::time::Instant::now();
                 if let Some(connection) = con.as_mut() {
                     if let Err(e) = store::save_characters(connection, &data) {
                         log::error!("Background save characters failed: {e}");
                         con = None;
+                    } else if let Err(e) = store::save_depot_tabs(connection, &depot_tabs) {
+                        log::error!("Background save depot tabs failed: {e}");
+                        con = None;
                     } else {
                         log::debug!(
-                            "Background save: {} characters in {:.2?}",
+                            "Background save: {} characters + {} depot tab sets in {:.2?}",
                             data.len(),
+                            depot_tabs.len(),
                             t.elapsed()
                         );
                     }
@@ -356,6 +371,7 @@ fn saver_thread_main(rx: mpsc::Receiver<SaveJob>) {
                 characters,
                 effects,
                 globals,
+                depot_tabs,
                 completion,
                 request_id,
                 message,
@@ -368,6 +384,7 @@ fn saver_thread_main(rx: mpsc::Receiver<SaveJob>) {
                         &characters,
                         &effects,
                         &globals,
+                        &depot_tabs,
                     )
                 } else {
                     Err("Valkey unavailable for full runtime save".to_owned())
@@ -421,7 +438,10 @@ mod tests {
     /// `SaveJob::Characters` can be constructed with an empty vec.
     #[test]
     fn save_job_characters_empty() {
-        let _job = SaveJob::Characters(vec![]);
+        let _job = SaveJob::Characters {
+            characters: vec![],
+            depot_tabs: BTreeMap::new(),
+        };
     }
 
     /// `SaveJob::Items` carries both the data and the start index.
@@ -511,9 +531,19 @@ mod tests {
             handle: None,
         };
 
-        assert!(saver.send_checked(SaveJob::Characters(vec![])).is_ok());
+        assert!(
+            saver
+                .send_checked(SaveJob::Characters {
+                    characters: vec![],
+                    depot_tabs: BTreeMap::new(),
+                })
+                .is_ok()
+        );
         let err = saver
-            .send_checked(SaveJob::Characters(vec![]))
+            .send_checked(SaveJob::Characters {
+                characters: vec![],
+                depot_tabs: BTreeMap::new(),
+            })
             .expect_err("second send should fail when full");
         assert!(err.contains("full"));
     }

@@ -2,6 +2,7 @@
 
 use std::ops::Range;
 
+use chrono::{Local, Timelike};
 use mag_core::constants::{INVIS, SPR_EMPTY};
 use sdl2::pixels::Color;
 
@@ -58,6 +59,44 @@ const ZOOM_LABEL_OFFSET_X: i32 = 1;
 
 /// Vertical pixel offset applied to the minimap zoom button labels.
 const ZOOM_LABEL_OFFSET_Y: i32 = 1;
+
+/// Horizontal gap between the zoom-out button and the local clock display.
+const CLOCK_GAP: i32 = 4;
+
+/// Formats a local wall-clock time as either 12-hour (`"7:45 PM"`) or 24-hour (`"19:45"`).
+///
+/// # Arguments
+///
+/// * `hour24` - Hour of the day in `0..=23`.
+/// * `minute` - Minute of the hour in `0..=59`.
+/// * `use_24h` - `true` for 24-hour format, `false` for 12-hour AM/PM format.
+///
+/// # Returns
+///
+/// * Formatted clock text ready for rendering inside the minimap header row.
+fn format_local_time(hour24: u32, minute: u32, use_24h: bool) -> String {
+    if use_24h {
+        format!("{hour24:02}:{minute:02}")
+    } else {
+        let (is_pm, hour12) = if hour24 == 0 {
+            (false, 12)
+        } else if hour24 < 12 {
+            (false, hour24)
+        } else if hour24 == 12 {
+            (true, 12)
+        } else {
+            (true, hour24 - 12)
+        };
+        let suffix = if is_pm { "PM" } else { "AM" };
+        format!("{hour12}:{minute:02} {suffix}")
+    }
+}
+
+/// Returns the formatted current IRL local time for the minimap clock.
+fn current_local_time_label(use_24h: bool) -> String {
+    let now = Local::now();
+    format_local_time(now.hour(), now.minute(), use_24h)
+}
 
 /// World-window sizes sampled into the fixed minimap viewport for each zoom level.
 const ZOOM_SAMPLE_SIZES: [u32; 5] = [64, 96, 128, 160, 192];
@@ -148,6 +187,10 @@ pub struct MinimapWidget {
     zoom_in_button: RectButton,
     /// Button that increases the sampled world area, zooming the minimap out.
     zoom_out_button: RectButton,
+    /// Clickable clock showing the player's IRL local time (toggles 12h / 24h).
+    clock_button: RectButton,
+    /// Whether the minimap clock renders in 24-hour format (`false` = 12-hour AM/PM).
+    use_24h_clock: bool,
     /// Drag-only title bar for the expanded minimap window.
     title_bar: TitleBar,
     /// Whether the expanded map panel is currently shown.
@@ -215,6 +258,8 @@ impl MinimapWidget {
         let mut widget = Self {
             zoom_in_button: Self::make_zoom_button("+"),
             zoom_out_button: Self::make_zoom_button("-"),
+            clock_button: Self::make_clock_button(panel_w),
+            use_24h_clock: false,
             title_bar: TitleBar::new_drag_only("Minimap", window_x, window_y, panel_w),
             visible: false,
             zoom_level: DEFAULT_ZOOM_LEVEL,
@@ -240,13 +285,14 @@ impl MinimapWidget {
         self.visible = !self.visible;
         self.zoom_in_button.set_hovered(false);
         self.zoom_out_button.set_hovered(false);
+        self.clock_button.set_hovered(false);
     }
 
     /// Named automation targets for the visible minimap window.
     ///
     /// # Returns
     ///
-    /// * `minimap_zoom_in` / `minimap_zoom_out` bounds; empty while hidden.
+    /// * `minimap_zoom_in`, `minimap_zoom_out`, and `minimap_clock` bounds; empty while hidden.
     pub fn automation_targets(&self) -> Vec<(&'static str, Bounds)> {
         if !self.visible {
             return Vec::new();
@@ -254,6 +300,7 @@ impl MinimapWidget {
         vec![
             ("minimap_zoom_in", *self.zoom_in_button.bounds()),
             ("minimap_zoom_out", *self.zoom_out_button.bounds()),
+            ("minimap_clock", *self.clock_button.bounds()),
         ]
     }
 
@@ -326,16 +373,33 @@ impl MinimapWidget {
         }
     }
 
-    /// Recomputes the minimap panel, zoom-button, and window hit-test bounds.
+    /// Creates the clickable clock display filling the remaining width to the right of `+` and `-`.
+    fn make_clock_button(panel_w: u32) -> RectButton {
+        let clock_w = panel_w
+            .saturating_sub(ZOOM_BUTTON_W * 2 + ZOOM_BUTTON_GAP as u32 + CLOCK_GAP as u32);
+        RectButton::new(
+            Bounds::new(0, 0, clock_w, ZOOM_BUTTON_H),
+            Background::SolidColor(Color::RGBA(20, 20, 40, 200)),
+        )
+        .with_border(Border {
+            color: Color::RGBA(120, 120, 140, 220),
+            width: 1,
+        })
+        .with_label("", 1)
+    }
+
+    /// Recomputes the minimap panel, zoom-button, clock, and window hit-test bounds.
     fn recompute_layout(&mut self) {
         self.title_bar
             .set_bar_bounds(self.window_x, self.window_y, self.panel_w);
         let zoom_y = self.window_y + TITLE_BAR_H + ZOOM_BUTTON_OFFSET_Y;
         let zoom_in_x = self.window_x;
         let zoom_out_x = zoom_in_x + ZOOM_BUTTON_W as i32 + ZOOM_BUTTON_GAP;
+        let clock_x = zoom_out_x + ZOOM_BUTTON_W as i32 + CLOCK_GAP;
 
         self.zoom_in_button.set_position(zoom_in_x, zoom_y);
         self.zoom_out_button.set_position(zoom_out_x, zoom_y);
+        self.clock_button.set_position(clock_x, zoom_y);
 
         self.panel_x = self.window_x;
         self.panel_y = self.window_y + TITLE_BAR_H + ZOOM_ROW_H;
@@ -457,6 +521,7 @@ impl Widget for MinimapWidget {
             if self.visible {
                 self.zoom_in_button.handle_event(event);
                 self.zoom_out_button.handle_event(event);
+                self.clock_button.handle_event(event);
             }
         }
 
@@ -468,6 +533,10 @@ impl Widget for MinimapWidget {
                 }
                 if self.zoom_out_button.handle_event(event) == EventResponse::Consumed {
                     self.zoom_out();
+                    return EventResponse::Consumed;
+                }
+                if self.clock_button.handle_event(event) == EventResponse::Consumed {
+                    self.use_24h_clock = !self.use_24h_clock;
                     return EventResponse::Consumed;
                 }
             }
@@ -552,6 +621,9 @@ impl Widget for MinimapWidget {
 
         self.zoom_in_button.render(ctx)?;
         self.zoom_out_button.render(ctx)?;
+        self.clock_button
+            .set_label(&current_local_time_label(self.use_24h_clock));
+        self.clock_button.render(ctx)?;
 
         Ok(())
     }
@@ -901,5 +973,37 @@ mod tests {
             ((MINIMAP_WIDGET_VIEW_SIZE as usize * MINIMAP_WIDGET_VIEW_SIZE as usize) - 1) * 4;
         assert_eq!(w.viewport_pixels[last], 190);
         assert_eq!(w.viewport_pixels[last + 1], 190);
+    }
+
+    #[test]
+    fn format_local_time_supports_12h_and_24h() {
+        assert_eq!(format_local_time(0, 5, false), "12:05 AM");
+        assert_eq!(format_local_time(9, 30, false), "9:30 AM");
+        assert_eq!(format_local_time(12, 0, false), "12:00 PM");
+        assert_eq!(format_local_time(19, 45, false), "7:45 PM");
+        assert_eq!(format_local_time(0, 5, true), "00:05");
+        assert_eq!(format_local_time(19, 45, true), "19:45");
+    }
+
+    #[test]
+    fn clock_button_sits_right_of_zoom_buttons_and_toggles_format() {
+        let mut w = MinimapWidget::new(200, 30, 14);
+        w.toggle();
+
+        let expanded = *w.bounds();
+        let zoom_out = *w.zoom_out_button.bounds();
+        let clock = *w.clock_button.bounds();
+
+        assert!(clock.x >= zoom_out.x + zoom_out.width as i32);
+        assert_eq!(clock.y, zoom_out.y);
+        assert_eq!(clock.x + clock.width as i32, expanded.x + expanded.width as i32);
+        assert!(!w.use_24h_clock);
+
+        let click = click_in_bounds(clock);
+        assert_eq!(w.handle_event(&click), EventResponse::Consumed);
+        assert!(w.use_24h_clock);
+
+        assert_eq!(w.handle_event(&click), EventResponse::Consumed);
+        assert!(!w.use_24h_clock);
     }
 }
