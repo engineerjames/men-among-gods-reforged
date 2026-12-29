@@ -22,7 +22,7 @@
 //! ```
 //!
 //! Character templates can also be edited (`--chars` plus `--clear-worn`,
-//! `--set-armor-bonus`, `--set-weapon-bonus`). Edits apply to every matched
+//! `--set-worn`, `--set-armor-bonus`, `--set-weapon-bonus`). Edits apply to every matched
 //! template and are only reported unless `--write` is given. Item templates
 //! picked by `--ids` can be edited with `--set-wv`, `--set-min-rank`, `--copy-active-attribs`
 //! and `--copy-attrib FROM=TO`.
@@ -106,6 +106,12 @@ struct Cli {
     /// Accepts `HEAD NECK BODY ARMS BELT LEGS FEET LHAND RHAND CLOAK LRING RRING` or an index.
     #[arg(long = "clear-worn")]
     clear_worn: Vec<String>,
+
+    /// Edit: set a worn slot on matched character templates to an item template ID
+    /// (`SLOT=ID`, e.g. `RHAND=442`; repeatable). Accepts the same slot names/indices as
+    /// `--clear-worn`; ID `0` clears the slot.
+    #[arg(long = "set-worn")]
+    set_worn: Vec<String>,
 
     /// Edit: copy this worn slot (same names as `--clear-worn`) from `--restore-from` onto
     /// matched character templates (repeatable).
@@ -317,6 +323,20 @@ fn parse_worn_slot(raw: &str) -> Option<usize> {
         "RRING" => WN_RRING,
         _ => return None,
     })
+}
+
+/// Parse a `SLOT=ITEM_ID` worn-slot assignment into its resolved slot index and template ID.
+///
+/// # Arguments
+///
+/// * `raw` - The user-supplied `SLOT=ITEM_ID` token (e.g. `RHAND=442`).
+///
+/// # Returns
+///
+/// * `Some((slot, item_id))` when the slot resolves and the item ID is a `u32`.
+fn parse_worn_assignment(raw: &str) -> Option<(usize, u32)> {
+    let (slot, id) = raw.split_once('=')?;
+    Some((parse_worn_slot(slot)?, id.trim().parse::<u32>().ok()?))
 }
 
 /// Parse a `NAME=VALUE` cap into its resolved slot index and value.
@@ -555,6 +575,7 @@ fn run(cli: &Cli, snapshot: &mut WorldSnapshot) -> Option<usize> {
     let desc_needle = cli.desc.as_deref().map(str::to_ascii_lowercase);
 
     let editing = !cli.clear_worn.is_empty()
+        || !cli.set_worn.is_empty()
         || !cli.restore_worn.is_empty()
         || cli.restore_points_tot
         || cli.set_armor_bonus.is_some()
@@ -611,6 +632,27 @@ fn run(cli: &Cli, snapshot: &mut WorldSnapshot) -> Option<usize> {
             }
         }
     }
+    let set_worn_slots: Vec<(usize, u32)> = cli
+        .set_worn
+        .iter()
+        .map(|raw| {
+            let (slot, item_id) = parse_worn_assignment(raw).unwrap_or_else(|| {
+                eprintln!("bad --set-worn (expected SLOT=ITEM_ID): {raw}");
+                std::process::exit(2);
+            });
+            if item_id != 0 {
+                let valid = snapshot
+                    .item_templates
+                    .get(item_id as usize)
+                    .is_some_and(|item| item.used != 0);
+                if !valid {
+                    eprintln!("unknown or unused item template ID in --set-worn: {raw}");
+                    std::process::exit(2);
+                }
+            }
+            (slot, item_id)
+        })
+        .collect();
     let restore_src = cli.restore_from.as_ref().map(|path| {
         WorldSnapshot::from_file(path).unwrap_or_else(|err| {
             eprintln!("failed to load {}: {err}", path.display());
@@ -731,6 +773,28 @@ fn run(cli: &Cli, snapshot: &mut WorldSnapshot) -> Option<usize> {
                         .map_or("?", |i| i.get_name());
                     changes.push(format!("worn[{slot}] {tmpl} ({item_name}) -> 0"));
                     ch.worn[slot] = 0;
+                }
+            }
+            for &(slot, item_id) in &set_worn_slots {
+                let old = ch.worn[slot];
+                if old != item_id {
+                    let fmt_slot = |id: u32| -> String {
+                        if id == 0 {
+                            "0".to_owned()
+                        } else {
+                            let name = snapshot
+                                .item_templates
+                                .get(id as usize)
+                                .map_or("?", |i| i.get_name());
+                            format!("{id} ({name})")
+                        }
+                    };
+                    changes.push(format!(
+                        "worn[{slot}] {} -> {}",
+                        fmt_slot(old),
+                        fmt_slot(item_id)
+                    ));
+                    ch.worn[slot] = item_id;
                 }
             }
             if let Some(src) = &restore_src {
@@ -981,6 +1045,12 @@ mod tests {
         assert_eq!(parse_worn_slot("8"), Some(8));
         assert_eq!(parse_worn_slot("20"), None);
         assert_eq!(parse_worn_slot("bogus"), None);
+
+        assert_eq!(parse_worn_assignment("RHAND=442"), Some((WN_RHAND, 442)));
+        assert_eq!(parse_worn_assignment("8=0"), Some((8, 0)));
+        assert_eq!(parse_worn_assignment("RHAND"), None);
+        assert_eq!(parse_worn_assignment("bogus=442"), None);
+        assert_eq!(parse_worn_assignment("RHAND=abc"), None);
     }
 
     #[test]
@@ -1037,13 +1107,14 @@ mod tests {
     #[test]
     fn yaml_op_becomes_cli() {
         let ops: Vec<BTreeMap<String, serde_yaml::Value>> = serde_yaml::from_str(
-            "- {chars: true, ids: 364-374, clear-worn: [RHAND, LHAND], set-armor-bonus: 0, verbose: false}\n- {write: true}",
+            "- {chars: true, ids: 364-374, clear-worn: [RHAND, LHAND], set-worn: [RHAND=442], set-armor-bonus: 0, verbose: false}\n- {write: true}",
         )
         .unwrap();
         let cli = Cli::try_parse_from(op_args(&ops[0]).unwrap()).unwrap();
         assert!(cli.chars && !cli.verbose);
         assert_eq!(cli.ids, vec![(364, 374)]);
         assert_eq!(cli.clear_worn, vec!["RHAND", "LHAND"]);
+        assert_eq!(cli.set_worn, vec!["RHAND=442"]);
         assert_eq!(cli.set_armor_bonus, Some(0));
         assert!(op_args(&ops[1]).is_err());
     }
