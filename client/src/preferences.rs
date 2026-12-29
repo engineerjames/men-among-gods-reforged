@@ -589,8 +589,19 @@ fn password_hash_entry(username: &str) -> Result<Option<keyring::Entry>, keyring
     keyring::Entry::new(KEYRING_SERVICE, &username).map(Some)
 }
 
-/// Loads the remembered Argon2 password hash for `username` from the OS
-/// keyring.
+/// Outcome of querying the OS keyring for a remembered password hash.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PasswordHashLookup {
+    /// A password hash is stored for the account.
+    Found(String),
+    /// Confirmed absent (blank username or `keyring::Error::NoEntry`).
+    NotFound,
+    /// The OS keyring could not be read (e.g. user denied access or backend error).
+    Unavailable,
+}
+
+/// Queries the OS keyring for `username`'s remembered Argon2 password hash,
+/// distinguishing a confirmed absence from an unreadable keyring.
 ///
 /// The hash is what the client sends to the API in place of the password,
 /// so it is a password-equivalent credential and never touches disk outside
@@ -600,18 +611,35 @@ fn password_hash_entry(username: &str) -> Result<Option<keyring::Entry>, keyring
 /// * `username` - Account name.
 ///
 /// # Returns
-/// * `Some(hash)` when one is stored, `None` when absent or the keyring
-///   cannot be read (logged).
-pub fn load_password_hash(username: &str) -> Option<String> {
+/// * [`PasswordHashLookup::Found`] when a hash is stored.
+/// * [`PasswordHashLookup::NotFound`] when the username is blank or no entry exists.
+/// * [`PasswordHashLookup::Unavailable`] when reading the keyring failed (logged).
+pub fn lookup_password_hash(username: &str) -> PasswordHashLookup {
     match password_hash_entry(username)
         .and_then(|entry| entry.map(|e| e.get_password()).transpose())
     {
-        Ok(hash) => hash,
-        Err(keyring::Error::NoEntry) => None,
+        Ok(Some(hash)) => PasswordHashLookup::Found(hash),
+        Ok(None) | Err(keyring::Error::NoEntry) => PasswordHashLookup::NotFound,
         Err(err) => {
             log::warn!("Failed to read remembered password from OS keyring: {err}");
-            None
+            PasswordHashLookup::Unavailable
         }
+    }
+}
+
+/// Loads the remembered Argon2 password hash for `username` from the OS
+/// keyring.
+///
+/// # Arguments
+/// * `username` - Account name.
+///
+/// # Returns
+/// * `Some(hash)` when one is stored, `None` when absent or the keyring
+///   cannot be read (logged).
+pub fn load_password_hash(username: &str) -> Option<String> {
+    match lookup_password_hash(username) {
+        PasswordHashLookup::Found(hash) => Some(hash),
+        PasswordHashLookup::NotFound | PasswordHashLookup::Unavailable => None,
     }
 }
 
