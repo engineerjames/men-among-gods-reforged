@@ -460,6 +460,10 @@ impl GameState {
     /// * `cn` - Observer character id
     /// * `in_idx` - Item index to test
     pub(crate) fn do_char_can_see_item(&mut self, cn: usize, in_idx: usize) -> i32 {
+        if !core::types::Item::is_sane_item(in_idx) {
+            return 0;
+        }
+
         // Check if item is active
         if self.items[in_idx].used != core::constants::USE_ACTIVE {
             return 0;

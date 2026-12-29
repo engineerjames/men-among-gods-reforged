@@ -201,6 +201,10 @@ pub fn plr_cmd_look_item(gs: &mut GameState, nr: usize) {
 
     let in_idx = gs.map[(x + y * core::constants::SERVER_MAPX) as usize].it as usize;
 
+    if !core::types::Item::is_sane_item(in_idx) {
+        return;
+    }
+
     gs.do_look_item(cn, in_idx);
 }
 
@@ -2362,6 +2366,56 @@ mod tests {
             plr_cmd_look_item(gs, nr);
             assert_eq!(gs.players[nr].tptr, old_tptr);
             assert_eq!(gs.characters[cn].x, 10);
+        });
+    }
+
+    #[test]
+    fn plr_cmd_look_item_ignores_empty_tile_even_when_sentinel_item_zero_has_data() {
+        with_test_gs(|gs| {
+            let (cn, nr) = add_test_player(gs);
+            attach_test_socket(gs, nr);
+
+            // Populate sentinel slot 0 the way legacy world snapshots can carry
+            // stale tombstone text in `items[0]` with `used == USE_EMPTY`.
+            gs.items[0] = core::types::Item::default();
+            gs.items[0].used = USE_EMPTY;
+            write_ascii_into_fixed(
+                &mut gs.items[0].description,
+                "Here rests the grolm, killed by Bluestorm on the 211th day of the Year 52.",
+            );
+            // Player has empty inventory/worn slots (0), which previously matched `item_idx == 0`.
+            assert_eq!(gs.characters[cn].item[0], 0);
+            assert_eq!(gs.map[map_index(10, 10)].it, 0);
+
+            reset_packets(gs, nr);
+            let mut packet = [0u8; 5];
+            packet[1..3].copy_from_slice(&(10u16).to_le_bytes());
+            packet[3..5].copy_from_slice(&(10u16).to_le_bytes());
+            write_inbuf(gs, nr, &packet);
+            plr_cmd_look_item(gs, nr);
+            assert_eq!(gs.players[nr].tptr, 0);
+
+            // Direct calls to `do_look_item` with sentinel/out-of-range/inactive slots must also no-op.
+            gs.do_look_item(cn, 0);
+            assert_eq!(gs.players[nr].tptr, 0);
+
+            gs.do_look_item(cn, core::constants::MAXITEM);
+            assert_eq!(gs.players[nr].tptr, 0);
+
+            gs.items[12] = core::types::Item::default();
+            gs.items[12].used = USE_EMPTY;
+            write_ascii_into_fixed(&mut gs.items[12].description, "Stale inactive item.");
+            gs.characters[cn].item[0] = 12;
+            gs.do_look_item(cn, 12);
+            assert_eq!(gs.players[nr].tptr, 0);
+            assert!(logged_text(gs, nr).is_empty());
+
+            // Visibility helper must also reject sentinel and out-of-range item indices.
+            gs.items[0].used = USE_ACTIVE;
+            gs.items[0].x = 10;
+            gs.items[0].y = 10;
+            assert_eq!(gs.do_char_can_see_item(cn, 0), 0);
+            assert_eq!(gs.do_char_can_see_item(cn, core::constants::MAXITEM), 0);
         });
     }
 
