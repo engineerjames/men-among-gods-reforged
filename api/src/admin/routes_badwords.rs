@@ -12,7 +12,7 @@ use crate::admin::types::{
 };
 use crate::admin::valkey_helpers::{
     ResponseResult, acquire_lock, bad_request, conflict, enqueue_reload, internal_error,
-    read_reload_status, read_version, release_lock,
+    read_reload_status, read_version, release_lock, validate_request_id,
 };
 use axum::Json;
 use axum::extract::{Query, State};
@@ -169,8 +169,8 @@ pub(crate) async fn get_text_reload_status(
     State(state): State<ApiState>,
     Query(q): Query<TextReloadStatusQuery>,
 ) -> Response {
-    if q.request_id.is_empty() {
-        return bad_request("missing_request_id", "Provide ?request_id=<id>");
+    if let Err(resp) = validate_request_id(&q.request_id) {
+        return *resp;
     }
 
     let key = text_reload_status_key(&q.request_id);
@@ -271,26 +271,24 @@ async fn apply_badwords_mutation(
             Ok(bytes) => bytes,
             Err(err) => return Err(Box::new(text_error_response(err))),
         };
-        if let Err(err) = con.set::<_, _, ()>(BADWORDS_KEY, bytes).await {
-            warn!("admin badwords SET {} failed: {}", BADWORDS_KEY, err);
-            return Err(Box::new(internal_error(
-                "valkey_error",
-                "Failed to write badwords",
-            )));
-        }
-        match con.incr(BADWORDS_VERSION_KEY, 1_i64).await {
-            Ok(version) => version,
+        let (version,): (u64,) = match redis::pipe()
+            .atomic()
+            .set(BADWORDS_KEY, bytes)
+            .ignore()
+            .incr(BADWORDS_VERSION_KEY, 1_i64)
+            .query_async(con)
+            .await
+        {
+            Ok(v) => v,
             Err(err) => {
-                warn!(
-                    "admin badwords INCR {} failed: {}",
-                    BADWORDS_VERSION_KEY, err
-                );
+                warn!("admin badwords atomic SET/INCR failed: {}", err);
                 return Err(Box::new(internal_error(
                     "valkey_error",
-                    "Failed to bump version",
+                    "Failed to write badwords",
                 )));
             }
-        }
+        };
+        version
     } else {
         load_badwords_version(con).await?
     };

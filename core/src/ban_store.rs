@@ -21,6 +21,11 @@ pub const BAN_MUTATION_LOCK_KEY: &str = "admin:bans:lock";
 /// Maximum time in milliseconds for a stale ban mutation lock.
 pub const BAN_MUTATION_LOCK_TTL_MS: u64 = 5_000;
 
+/// Retention period in seconds applied via `EXAT` past a temporary ban's
+/// `expires_at` so recently expired bans remain inspectable via
+/// `--include-expired` while self-pruning instead of growing unboundedly.
+pub const BAN_EXPIRED_RETENTION_SECS: u64 = 30 * 24 * 60 * 60;
+
 /// Durable ban target.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, Encode, Decode)]
 #[serde(tag = "scope", rename_all = "snake_case")]

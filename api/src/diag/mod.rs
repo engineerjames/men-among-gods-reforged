@@ -27,6 +27,18 @@ use redis::AsyncCommands;
 /// Lifetime of a diagnostics token, long enough to cover any play session.
 const DIAG_TOKEN_TTL_SECS: u64 = 24 * 60 * 60;
 
+/// Expected length of a 32-byte URL-safe base64 (no-pad) diagnostics token.
+const DIAG_TOKEN_ENCODED_LEN: usize = 43;
+
+/// Validates that a presented bearer token matches the format of tokens minted
+/// by [`issue_diag_token`] before interpolating it into a Valkey key.
+fn is_valid_diag_token(token: &str) -> bool {
+    token.len() == DIAG_TOKEN_ENCODED_LEN
+        && token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 /// Builds the diagnostics sub-router mounted under `/diag`.
 ///
 /// # Returns
@@ -117,6 +129,10 @@ where
             warn!("Diagnostics request rejected: missing Authorization header");
             return Err(StatusCode::UNAUTHORIZED);
         };
+        if !is_valid_diag_token(&token) {
+            warn!("Diagnostics request rejected: malformed diagnostics token");
+            return Err(StatusCode::UNAUTHORIZED);
+        }
 
         let mut con = ApiState::from_ref(state).con;
         let value: Option<String> = con.get(diag_token_key(&token)).await.map_err(|err| {
@@ -136,7 +152,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::DiagSession;
+    use super::{DiagSession, is_valid_diag_token};
 
     #[test]
     fn diag_session_parse_roundtrip_and_rejects_garbage() {
@@ -150,5 +166,16 @@ mod tests {
         assert_eq!(DiagSession::parse("12"), None);
         assert_eq!(DiagSession::parse("a:1"), None);
         assert_eq!(DiagSession::parse("1:2:3"), None);
+    }
+
+    #[test]
+    fn diag_token_validation_enforces_length_and_charset() {
+        let valid = "a".repeat(43);
+        assert!(is_valid_diag_token(&valid));
+        assert!(is_valid_diag_token(&format!("a-_0{}", "Z".repeat(39))));
+        assert!(!is_valid_diag_token("too-short"));
+        assert!(!is_valid_diag_token(&"a".repeat(44)));
+        assert!(!is_valid_diag_token(&format!("{} ", "a".repeat(42))));
+        assert!(!is_valid_diag_token(&format!("{}:", "a".repeat(42))));
     }
 }

@@ -1,7 +1,23 @@
 //! Synchronous Valkey helpers for durable ban enforcement.
 
-use core::ban_store::{BAN_ACTIVE_INDEX_KEY, BAN_VERSION_KEY, BanRecord, BanTarget};
+use core::ban_store::{
+    BAN_ACTIVE_INDEX_KEY, BAN_EXPIRED_RETENTION_SECS, BAN_VERSION_KEY, BanRecord, BanTarget,
+};
 use redis::Commands;
+use std::sync::LazyLock;
+
+/// Atomically deletes a ban record, removes it from the active index, and
+/// increments the ban version counter only when a record was actually deleted.
+static REMOVE_BAN_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
+    redis::Script::new(
+        r"local removed = redis.call('DEL', KEYS[1])
+          redis.call('SREM', KEYS[2], KEYS[1])
+          if removed > 0 then
+              redis.call('INCR', KEYS[3])
+          end
+          return removed",
+    )
+});
 
 /// Load the active ban record for a target if one exists and has not expired.
 ///
@@ -138,9 +154,20 @@ pub fn upsert_ban_record_with_connection(
 ) -> Result<u64, String> {
     let key = record.target.active_key();
     let bytes = record.to_bytes().map_err(|error| error.to_string())?;
-    let (version,): (u64,) = redis::pipe()
-        .set(&key, bytes)
-        .ignore()
+    let mut pipe = redis::pipe();
+    pipe.atomic();
+    if let Some(expires_at) = record.expires_at {
+        let prune_at = expires_at.saturating_add(BAN_EXPIRED_RETENTION_SECS);
+        pipe.cmd("SET")
+            .arg(&key)
+            .arg(bytes)
+            .arg("EXAT")
+            .arg(prune_at)
+            .ignore();
+    } else {
+        pipe.set(&key, bytes).ignore();
+    }
+    let (version,): (u64,) = pipe
         .sadd(BAN_ACTIVE_INDEX_KEY, &key)
         .ignore()
         .incr(BAN_VERSION_KEY, 1)
@@ -182,13 +209,11 @@ pub fn remove_ban_target_with_connection(
     target: &BanTarget,
 ) -> Result<bool, String> {
     let key = target.active_key();
-    let (removed,): (usize,) = redis::pipe()
-        .del(&key)
-        .srem(BAN_ACTIVE_INDEX_KEY, &key)
-        .ignore()
-        .incr(BAN_VERSION_KEY, 1)
-        .ignore()
-        .query(con)
+    let removed: usize = REMOVE_BAN_SCRIPT
+        .key(&key)
+        .key(BAN_ACTIVE_INDEX_KEY)
+        .key(BAN_VERSION_KEY)
+        .invoke(con)
         .map_err(|error| format!("failed to delete ban {}: {}", key, error))?;
     Ok(removed > 0)
 }

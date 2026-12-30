@@ -8,7 +8,8 @@ use axum::response::{IntoResponse, Response};
 use log::warn;
 use mag_core::admin_store::{
     ADMIN_RELOAD_QUEUE_KEY, AdminReloadKind, AdminReloadRequest, ParsedActionStatus,
-    STATUS_APPLIED, STATUS_PENDING, format_action_status_value, parse_action_status_value,
+    STATUS_APPLIED, STATUS_FAILED, STATUS_PENDING, format_action_status_value,
+    parse_action_status_value,
 };
 use rand::TryRngCore;
 use rand::rngs::OsRng;
@@ -24,6 +25,31 @@ pub(crate) fn now_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs())
         .unwrap_or(0)
+}
+
+/// Maximum accepted byte length for an admin `?request_id=` query parameter.
+const MAX_REQUEST_ID_LEN: usize = 64;
+
+/// Validate a caller-supplied `request_id` before interpolating it into a
+/// Valkey status key.
+pub(crate) fn validate_request_id(request_id: &str) -> Result<(), Box<Response>> {
+    if request_id.is_empty() {
+        return Err(Box::new(bad_request(
+            "missing_request_id",
+            "Provide ?request_id=<id>",
+        )));
+    }
+    if request_id.len() > MAX_REQUEST_ID_LEN
+        || !request_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(Box::new(bad_request(
+            "invalid_request_id",
+            "Invalid request_id format",
+        )));
+    }
+    Ok(())
 }
 
 /// Generate a 24-character lowercase hex request identifier using `OsRng`.
@@ -225,6 +251,7 @@ pub(crate) async fn read_reload_status(
     })?;
     let status = match stored {
         Some(value) if value.starts_with(STATUS_APPLIED) => STATUS_APPLIED,
+        Some(value) if value.starts_with(STATUS_FAILED) => STATUS_FAILED,
         Some(_) | None => STATUS_PENDING,
     };
     Ok(status.to_owned())
@@ -301,5 +328,15 @@ mod tests {
         let id = generate_request_id();
         assert_eq!(id.len(), 24);
         assert!(id.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn validate_request_id_accepts_hex_and_tsync_and_rejects_bad_input() {
+        assert!(validate_request_id("0123456789abcdef01234567").is_ok());
+        assert!(validate_request_id("tsync-123456789").is_ok());
+        assert!(validate_request_id("").is_err());
+        assert!(validate_request_id("bad:key").is_err());
+        assert!(validate_request_id("bad space").is_err());
+        assert!(validate_request_id(&"a".repeat(65)).is_err());
     }
 }

@@ -904,6 +904,49 @@ fn cmd_import(input: &Path, skip_if_seeded: bool, force: bool) {
     });
     println!("{}", snapshot.summary());
 
+    let expected_map =
+        core::constants::SERVER_MAPX as usize * core::constants::SERVER_MAPY as usize;
+    let mismatches: Vec<String> = [
+        (snapshot.map.len(), expected_map, "map tiles"),
+        (snapshot.items.len(), core::constants::MAXITEM, "items"),
+        (
+            snapshot.item_templates.len(),
+            core::constants::MAXTITEM,
+            "item templates",
+        ),
+        (
+            snapshot.characters.len(),
+            core::constants::MAXCHARS,
+            "characters",
+        ),
+        (
+            snapshot.character_templates.len(),
+            core::constants::MAXTCHARS,
+            "character templates",
+        ),
+        (
+            snapshot.effects.len(),
+            core::constants::MAXEFFECT,
+            "effects",
+        ),
+    ]
+    .iter()
+    .filter_map(|(got, expected, label)| {
+        if got != expected {
+            Some(format!("{label}: got {got}, expected {expected}"))
+        } else {
+            None
+        }
+    })
+    .collect();
+    if !mismatches.is_empty() {
+        eprintln!(
+            "Refusing to import snapshot with mismatched entity counts: {}",
+            mismatches.join(", ")
+        );
+        process::exit(1);
+    }
+
     println!("Connecting to Valkey...");
     let mut con = valkey::connect().unwrap_or_else(|e| {
         eprintln!("Valkey connection failed: {e}");
@@ -912,7 +955,12 @@ fn cmd_import(input: &Path, skip_if_seeded: bool, force: bool) {
 
     // Seeded-data guard. This performs a semantic map check, not just a
     // schema-marker check, so corrupt all-default map volumes get reseeded.
-    let exists = store::has_valid_game_data(&mut con).unwrap_or(false);
+    // Propagate Valkey errors instead of assuming unseeded so a transient
+    // failure never overwrites live world data.
+    let exists = store::has_valid_game_data(&mut con).unwrap_or_else(|e| {
+        eprintln!("Failed to check existing Valkey game data: {e}");
+        process::exit(1);
+    });
     if exists && !force {
         if skip_if_seeded {
             println!(

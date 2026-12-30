@@ -1,9 +1,14 @@
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, LazyLock};
+use std::time::{Duration, Instant};
+
 use log::info;
 use mag_core::account_store::{
     API_CHARACTER_KEY_PREFIX, CHAR_INDEX_MIGRATION_KEY, CHARACTER_NEXT_ID_KEY,
     account_characters_set_key, account_email_key, account_key, account_username_key,
-    api_character_key, character_name_claim_key,
+    api_character_key, character_name_claim_key, character_slot_owner_key, password_reset_key,
 };
+use mag_core::ban_store::{BanRecord, BanTarget};
 use mag_core::character_store::character_key;
 use mag_core::text_store::BADNAMES_KEY;
 use mag_core::traits::{self, Class, Sex};
@@ -11,7 +16,186 @@ use mag_core::types::CharacterSummary;
 use mag_core::{constants, template_store};
 use redis::AsyncCommands;
 
+/// Batch size for pipelined/MGET Valkey operations inside `pipelines`.
+const PIPELINE_BATCH_SIZE: usize = 1024;
+
+/// How long `game:badnames` is cached in API process memory before re-reading.
+const BAD_NAMES_CACHE_TTL: Duration = Duration::from_secs(60);
+
 type StagedCharacterNameMatch = (bool, u64, String, Option<u64>, Option<u32>);
+
+/// Cached character-template name set (invalidated via
+/// `CHARACTER_TEMPLATE_VERSION_KEY`) and `game:badnames` patterns (TTL-based).
+#[derive(Default)]
+pub struct NameValidationCacheState {
+    template_version: Option<u64>,
+    template_names_lc: HashSet<String>,
+    bad_names_fetched: Option<Instant>,
+    bad_names: Vec<String>,
+}
+
+/// Shared process-local cache for character name validation.
+pub type NameValidationCache = Arc<tokio::sync::Mutex<NameValidationCacheState>>;
+
+/// Create an empty [`NameValidationCache`].
+pub fn new_name_validation_cache() -> NameValidationCache {
+    Arc::new(tokio::sync::Mutex::new(NameValidationCacheState::default()))
+}
+
+/// Atomically claims username & email and writes the account hash in one script
+/// so partial failures never orphan username/email claims.
+static CREATE_ACCOUNT_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
+    redis::Script::new(
+        r"if redis.call('EXISTS', KEYS[2]) == 1 then
+              return -1
+          end
+          if redis.call('EXISTS', KEYS[3]) == 1 then
+              return -2
+          end
+          redis.call('SET', KEYS[2], ARGV[1])
+          redis.call('SET', KEYS[3], ARGV[1])
+          redis.call('HSET', KEYS[1],
+              'id', ARGV[1],
+              'email', ARGV[2],
+              'username', ARGV[3],
+              'password', ARGV[4])
+          return 1",
+    )
+});
+
+/// Atomically enforces per-account character cap and global name uniqueness,
+/// creates the character hash, updates the per-account set, and claims the name.
+static CREATE_CHARACTER_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
+    redis::Script::new(
+        r"if redis.call('SCARD', KEYS[2]) >= tonumber(ARGV[1]) then
+              return -1
+          end
+          if redis.call('EXISTS', KEYS[3]) == 1 then
+              return -2
+          end
+          redis.call('SET', KEYS[3], ARGV[2])
+          redis.call('HSET', KEYS[1],
+              'account_id', ARGV[3],
+              'name', ARGV[4],
+              'description', ARGV[5],
+              'sex', ARGV[6],
+              'class', ARGV[7],
+              'selection_sprite_id', ARGV[8])
+          redis.call('SADD', KEYS[2], ARGV[2])
+          return 1",
+    )
+});
+
+/// Atomically swaps a character's name claim (if changing) and updates the
+/// character hash fields without releasing the old claim unless the new claim
+/// succeeds.
+static UPDATE_CHARACTER_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
+    redis::Script::new(
+        r"local char_id = ARGV[1]
+          local has_name = tonumber(ARGV[2]) == 1
+          local new_name = ARGV[3]
+          local has_desc = tonumber(ARGV[4]) == 1
+          local new_desc = ARGV[5]
+          local claim_changed = tonumber(ARGV[6]) == 1
+
+          if has_name and claim_changed then
+              local existing = redis.call('GET', KEYS[3])
+              if existing and existing ~= char_id then
+                  return -1
+              end
+              redis.call('SET', KEYS[3], char_id)
+              if KEYS[2] ~= '' then
+                  local old_owner = redis.call('GET', KEYS[2])
+                  if old_owner == char_id then
+                      redis.call('DEL', KEYS[2])
+                  end
+              end
+          end
+
+          if has_name and has_desc then
+              redis.call('HSET', KEYS[1], 'name', new_name, 'description', new_desc)
+          elseif has_name then
+              redis.call('HSET', KEYS[1], 'name', new_name)
+          elseif has_desc then
+              redis.call('HSET', KEYS[1], 'description', new_desc)
+          end
+          return 1",
+    )
+});
+
+/// Atomically increments a password reset code's failed verification attempt
+/// counter and deletes the code once the limit is reached.
+static RECORD_RESET_FAILURE_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
+    redis::Script::new(
+        r"if redis.call('EXISTS', KEYS[1]) == 0 then
+              return 0
+          end
+          local attempts = redis.call('HINCRBY', KEYS[1], 'attempts', 1)
+          if attempts >= tonumber(ARGV[1]) then
+              redis.call('DEL', KEYS[1])
+          end
+          return attempts",
+    )
+});
+
+/// Atomically verifies the reset code still matches, updates the account
+/// password hash, and deletes the reset key so a code can only be used once.
+static CONSUME_RESET_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
+    redis::Script::new(
+        r"local stored = redis.call('HGET', KEYS[1], 'code')
+          if not stored or stored ~= ARGV[1] then
+              return 0
+          end
+          redis.call('HSET', KEYS[2], 'password', ARGV[2])
+          redis.call('DEL', KEYS[1])
+          return 1",
+    )
+});
+
+/// Outcome of [`create_account_atomic`].
+pub(crate) enum CreateAccountOutcome {
+    /// Account hash and claim keys were created.
+    Created,
+    /// Username is already claimed.
+    DuplicateUsername,
+    /// Email is already claimed.
+    DuplicateEmail,
+}
+
+/// Outcome of [`insert_new_character_atomic`].
+pub(crate) enum CreateCharacterOutcome {
+    /// Character hash, set membership, and name claim were created.
+    Created(u64),
+    /// Owning account already has at least `max_characters` characters.
+    AccountLimitReached,
+    /// Character name is already claimed by another character.
+    NameTaken,
+}
+
+/// Outcome of [`update_character_atomic`].
+pub(crate) enum UpdateCharacterOutcome {
+    /// Character fields (and any name claim) were updated.
+    Updated,
+    /// Target name was claimed concurrently by another character.
+    NameTaken,
+}
+
+/// Character hash fields fetched together for `PUT /characters/{id}`.
+pub(crate) struct CharacterUpdateFields {
+    pub account_id: Option<u64>,
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub server_id: Option<u32>,
+}
+
+/// Character ownership, login traits, and ban status fetched in a single
+/// pipeline for `POST /game/login_ticket`.
+pub(crate) struct LoginTicketPrereqs {
+    pub owner_id: Option<u64>,
+    pub traits: Option<(Sex, Class)>,
+    pub account_banned: bool,
+    pub character_banned: bool,
+}
 
 /// Parses a numeric ID from a Valkey key suffix.
 ///
@@ -72,87 +256,134 @@ async fn scan_keys_matching(
     Ok(out)
 }
 
-/// Attempts to claim a username for a given account ID.
-///
-/// This uses a single atomic command: `SET account:username:{username} {account_id} NX`.
-///
-/// # Arguments
-/// * `con` - Multiplexed Valkey connection.
-/// * `username_lc` - Lowercased username to claim.
-/// * `account_id` - Account ID to store as the claim value.
-///
-/// # Returns
-/// * `Ok(true)` if the claim was created.
-/// * `Ok(false)` if the claim already existed.
-/// * `Err(redis::RedisError)` on Valkey failure.
-pub(crate) async fn claim_username(
+/// Checks whether username and email claim keys are both free in one `MGET`
+/// round-trip (used as a fast pre-check before running Argon2).
+pub(crate) async fn check_account_claims_available(
     con: &mut redis::aio::ConnectionManager,
     username_lc: &str,
-    account_id: u64,
-) -> Result<bool, redis::RedisError> {
-    let key = account_username_key(username_lc);
-    let result: Option<String> = redis::cmd("SET")
-        .arg(key)
-        .arg(account_id)
-        .arg("NX")
-        .query_async(&mut *con)
-        .await?;
-    Ok(result.is_some())
-}
-
-/// Attempts to claim an email for a given account ID.
-///
-/// This uses a single atomic command: `SET account:email:{email} {account_id} NX`.
-///
-/// # Arguments
-/// * `con` - Multiplexed Valkey connection.
-/// * `email_lc` - Lowercased email to claim.
-/// * `account_id` - Account ID to store as the claim value.
-///
-/// # Returns
-/// * `Ok(true)` if the claim was created.
-/// * `Ok(false)` if the claim already existed.
-/// * `Err(redis::RedisError)` on Valkey failure.
-pub(crate) async fn claim_email(
-    con: &mut redis::aio::ConnectionManager,
     email_lc: &str,
-    account_id: u64,
-) -> Result<bool, redis::RedisError> {
-    let key = account_email_key(email_lc);
-    let result: Option<String> = redis::cmd("SET")
-        .arg(key)
-        .arg(account_id)
-        .arg("NX")
-        .query_async(&mut *con)
-        .await?;
-    Ok(result.is_some())
+) -> Result<(bool, bool), redis::RedisError> {
+    let keys = [
+        account_username_key(username_lc),
+        account_email_key(email_lc),
+    ];
+    let existing: Vec<Option<String>> =
+        redis::cmd("MGET").arg(&keys).query_async(&mut *con).await?;
+    let username_free = existing.first().and_then(|v| v.as_ref()).is_none();
+    let email_free = existing.get(1).and_then(|v| v.as_ref()).is_none();
+    Ok((username_free, email_free))
 }
 
-/// Releases a claim key if (and only if) its stored account ID matches `account_id`.
-///
-/// This is used to safely clean up claim keys without deleting another account's claim.
-///
-/// # Arguments
-/// * `con` - Multiplexed Valkey connection.
-/// * `key` - Claim key to release (e.g. `account:username:{username}`).
-/// * `account_id` - Account ID expected to be stored at `key`.
-///
-/// # Returns
-/// * `Ok(true)` if the key was deleted.
-/// * `Ok(false)` if the key did not match `account_id` or did not exist.
-/// * `Err(redis::RedisError)` on Valkey failure.
+/// Atomically claims username & email and writes the account hash.
+pub(crate) async fn create_account_atomic(
+    con: &mut redis::aio::ConnectionManager,
+    id: u64,
+    email_lc: &str,
+    username_lc: &str,
+    password: &str,
+) -> Result<CreateAccountOutcome, redis::RedisError> {
+    let acc_key = account_key(id);
+    let user_key = account_username_key(username_lc);
+    let mail_key = account_email_key(email_lc);
+    let code: i64 = CREATE_ACCOUNT_SCRIPT
+        .key(&acc_key)
+        .key(&user_key)
+        .key(&mail_key)
+        .arg(id)
+        .arg(email_lc)
+        .arg(username_lc)
+        .arg(password)
+        .invoke_async(&mut *con)
+        .await?;
+    match code {
+        1 => {
+            info!(
+                "Inserted account hash: account_key={}, id={}, username={}",
+                acc_key, id, username_lc
+            );
+            Ok(CreateAccountOutcome::Created)
+        }
+        -1 => Ok(CreateAccountOutcome::DuplicateUsername),
+        _ => Ok(CreateAccountOutcome::DuplicateEmail),
+    }
+}
+
+/// Atomically releases a claim key only when its stored ID matches `expected`
+/// using Valkey 9 `DELIFEQ`.
 pub(crate) async fn release_claim_if_matches(
     con: &mut redis::aio::ConnectionManager,
     key: &str,
-    account_id: u64,
+    expected: u64,
 ) -> Result<bool, redis::RedisError> {
-    let current: Option<u64> = con.get(key).await?;
-    if current != Some(account_id) {
-        return Ok(false);
-    }
-
-    let deleted: u64 = con.del(key).await?;
+    let deleted: i64 = redis::cmd("DELIFEQ")
+        .arg(key)
+        .arg(expected)
+        .query_async(&mut *con)
+        .await?;
     Ok(deleted > 0)
+}
+
+/// Stores a password reset code and resets its attempt counter atomically.
+pub(crate) async fn store_password_reset_code(
+    con: &mut redis::aio::ConnectionManager,
+    account_id: u64,
+    code: &str,
+    created_at: u64,
+    ttl_secs: u64,
+) -> Result<(), redis::RedisError> {
+    let key = password_reset_key(account_id);
+    redis::pipe()
+        .atomic()
+        .del(&key)
+        .ignore()
+        .cmd("HSET")
+        .arg(&key)
+        .arg("code")
+        .arg(code)
+        .arg("created_at")
+        .arg(created_at)
+        .arg("attempts")
+        .arg(0u32)
+        .ignore()
+        .expire(&key, ttl_secs as i64)
+        .ignore()
+        .query_async::<()>(&mut *con)
+        .await
+}
+
+/// Records a failed password-reset code guess and invalidates the code once
+/// `max_attempts` is reached.
+pub(crate) async fn record_password_reset_failure(
+    con: &mut redis::aio::ConnectionManager,
+    account_id: u64,
+    max_attempts: u32,
+) -> Result<u32, redis::RedisError> {
+    let key = password_reset_key(account_id);
+    RECORD_RESET_FAILURE_SCRIPT
+        .key(&key)
+        .arg(max_attempts)
+        .invoke_async(&mut *con)
+        .await
+}
+
+/// Atomically verifies the reset code still matches, updates the account's
+/// stored password hash, and deletes the reset key.
+pub(crate) async fn consume_password_reset_and_update_password(
+    con: &mut redis::aio::ConnectionManager,
+    account_id: u64,
+    expected_code: &str,
+    new_password: &str,
+) -> Result<bool, redis::RedisError> {
+    let reset_key = password_reset_key(account_id);
+    let acc_key = account_key(account_id);
+    let applied: i64 = CONSUME_RESET_SCRIPT
+        .key(&reset_key)
+        .key(&acc_key)
+        .arg(expected_code)
+        .arg(new_password)
+        .invoke_async(&mut *con)
+        .await?;
+    Ok(applied == 1)
 }
 
 /// Resolves an account ID by username using the username claim key.
@@ -171,49 +402,6 @@ pub(crate) async fn get_account_id_by_username(
 ) -> Result<Option<u64>, redis::RedisError> {
     let key = account_username_key(username_lc);
     con.get(key).await
-}
-
-/// Inserts an account hash into Valkey.
-///
-/// This performs a single `HSET` with all fields. Uniqueness is expected to be enforced
-/// externally (by username/email claim keys).
-///
-/// # Arguments
-/// * `con` - Multiplexed Valkey connection.
-/// * `id` - Newly allocated account ID.
-/// * `email_lc` - Lowercased email to store.
-/// * `username_lc` - Lowercased username to store.
-/// * `password` - Stored password credential (currently the client-provided PHC string).
-///
-/// # Returns
-/// * `Ok(())` on success.
-/// * `Err(redis::RedisError)` on Valkey failure.
-pub(crate) async fn insert_account_hash(
-    con: &mut redis::aio::ConnectionManager,
-    id: u64,
-    email_lc: &str,
-    username_lc: &str,
-    password: &str,
-) -> Result<(), redis::RedisError> {
-    let account_key = account_key(id);
-    info!(
-        "Inserting account hash: account_key={}, id={}, username={} email={}",
-        account_key, id, username_lc, email_lc
-    );
-
-    // Single write command for the hash.
-    redis::cmd("HSET")
-        .arg(&account_key)
-        .arg("id")
-        .arg(id)
-        .arg("email")
-        .arg(email_lc)
-        .arg("username")
-        .arg(username_lc)
-        .arg("password")
-        .arg(password)
-        .query_async::<()>(&mut *con)
-        .await
 }
 
 /// Retrieves the stored password credential for an account.
@@ -252,87 +440,44 @@ pub(crate) async fn get_account_email(
     con.hget(&account_key, "email").await
 }
 
-/// Updates the password field on an account hash.
-///
-/// # Arguments
-/// * `con` - Multiplexed Valkey connection.
-/// * `account_id` - Account ID whose password should be updated.
-/// * `new_password` - New password credential to store.
-///
-/// # Returns
-/// * `Ok(())` on success.
-/// * `Err(redis::RedisError)` on Valkey failure.
-pub(crate) async fn set_account_password(
+/// Atomically enforces per-account character cap and global name uniqueness,
+/// creates the character hash, adds it to `account:{id}:characters`, and claims
+/// `character:name:{lc}`.
+pub(crate) async fn insert_new_character_atomic(
     con: &mut redis::aio::ConnectionManager,
     account_id: u64,
-    new_password: &str,
-) -> Result<(), redis::RedisError> {
-    let account_key = account_key(account_id);
-    redis::cmd("HSET")
-        .arg(&account_key)
-        .arg("password")
-        .arg(new_password)
-        .query_async::<()>(&mut *con)
-        .await
-}
-
-/// Inserts a new character hash owned by an account.
-///
-/// Allocates an ID via `INCR character:next_id`, then writes the character fields via a
-/// single `HSET`.
-///
-/// # Arguments
-/// * `con` - Multiplexed Valkey connection.
-/// * `account_id` - Owning account ID to store in `account_id`.
-/// * `name` - Character name.
-/// * `description` - Optional character description.
-/// * `sex` - Sex enum to store.
-/// * `class` - Class enum to store.
-///
-/// # Returns
-/// * `Ok(character_id)` on success.
-/// * `Err(redis::RedisError)` on Valkey failure.
-pub(crate) async fn insert_new_character(
-    con: &mut redis::aio::ConnectionManager,
-    account_id: u64,
+    max_characters: usize,
     name: &str,
     description: Option<&str>,
     sex: traits::Sex,
     class: traits::Class,
-) -> Result<u64, redis::RedisError> {
+) -> Result<CreateCharacterOutcome, redis::RedisError> {
     let character_id: u64 = con.incr(CHARACTER_NEXT_ID_KEY, 1).await?;
     let character_key = api_character_key(character_id);
+    let set_key = account_characters_set_key(account_id);
+    let claim_key = character_name_claim_key(&name.to_ascii_lowercase());
     let selection_sprite_id = traits::get_sprite_id_for_class_and_sex(class, sex) as u16;
 
-    // Single write command for the character.
-    redis::cmd("HSET")
-        .arg(&character_key)
-        .arg("account_id")
+    let code: i64 = CREATE_CHARACTER_SCRIPT
+        .key(&character_key)
+        .key(&set_key)
+        .key(&claim_key)
+        .arg(max_characters)
+        .arg(character_id)
         .arg(account_id)
-        .arg("name")
         .arg(name)
-        .arg("description")
         .arg(description.unwrap_or(""))
-        .arg("sex")
         .arg(sex as u32)
-        .arg("class")
         .arg(class as u32)
-        .arg("selection_sprite_id")
         .arg(selection_sprite_id)
-        .query_async::<()>(&mut *con)
+        .invoke_async(&mut *con)
         .await?;
 
-    // Maintain per-account character set and the global name claim.
-    add_character_to_account_set(con, account_id, character_id).await?;
-    if !name.trim().is_empty()
-        && let Ok(false) = claim_character_name(con, name, character_id).await
-    {
-        // Caller is expected to have validated uniqueness; log if we lost a
-        // race and continue (the character is still queryable by id).
-        log::warn!("character-name claim lost race for name='{name}', character_id={character_id}");
+    match code {
+        1 => Ok(CreateCharacterOutcome::Created(character_id)),
+        -1 => Ok(CreateCharacterOutcome::AccountLimitReached),
+        _ => Ok(CreateCharacterOutcome::NameTaken),
     }
-
-    Ok(character_id)
 }
 
 /// Gets the owning account ID for a character.
@@ -353,45 +498,7 @@ pub(crate) async fn get_character_account_id(
     con.hget(&character_key, "account_id").await
 }
 
-/// Gets the sex and class metadata used to derive game-login race data.
-///
-/// # Arguments
-/// * `con` - Multiplexed Valkey connection.
-/// * `character_id` - Character ID whose login metadata should be read.
-///
-/// # Returns
-/// * `Ok(Some((sex, class)))` if both fields exist and decode to known values.
-/// * `Ok(None)` if fields are missing or invalid.
-/// * `Err(redis::RedisError)` on Valkey failure.
-pub(crate) async fn get_character_login_traits(
-    con: &mut redis::aio::ConnectionManager,
-    character_id: u64,
-) -> Result<Option<(Sex, Class)>, redis::RedisError> {
-    let character_key = api_character_key(character_id);
-    let (sex_value, class_value): (Option<u32>, Option<u32>) = redis::cmd("HMGET")
-        .arg(&character_key)
-        .arg("sex")
-        .arg("class")
-        .query_async(&mut *con)
-        .await?;
-
-    let Some(sex_value) = sex_value else {
-        return Ok(None);
-    };
-    let Some(class_value) = class_value else {
-        return Ok(None);
-    };
-
-    let Some(sex) = Sex::from_u32(sex_value) else {
-        return Ok(None);
-    };
-    let Some(class) = Class::from_u32(class_value) else {
-        return Ok(None);
-    };
-
-    Ok(Some((sex, class)))
-}
-
+/// Gets the stored display name for an API character.
 pub(crate) async fn get_character_name(
     con: &mut redis::aio::ConnectionManager,
     character_id: u64,
@@ -400,106 +507,162 @@ pub(crate) async fn get_character_name(
     con.hget(&character_key, "name").await
 }
 
-/// Gets the stored description for an API character.
-///
-/// # Arguments
-/// * `con` - Multiplexed Valkey connection.
-/// * `character_id` - Character ID whose `description` field should be read.
-///
-/// # Returns
-/// * `Ok(Some(description))` if present.
-/// * `Ok(None)` if missing.
-/// * `Err(redis::RedisError)` on Valkey failure.
-pub(crate) async fn get_character_description(
+/// Loads all fields needed for `PUT /characters/{id}` in a single `HMGET`.
+pub(crate) async fn get_character_update_fields(
     con: &mut redis::aio::ConnectionManager,
     character_id: u64,
-) -> Result<Option<String>, redis::RedisError> {
+) -> Result<CharacterUpdateFields, redis::RedisError> {
     let character_key = api_character_key(character_id);
-    con.hget(&character_key, "description").await
+    let (account_id, name, description, server_id): (
+        Option<u64>,
+        Option<String>,
+        Option<String>,
+        Option<u32>,
+    ) = redis::cmd("HMGET")
+        .arg(&character_key)
+        .arg("account_id")
+        .arg("name")
+        .arg("description")
+        .arg("server_id")
+        .query_async(&mut *con)
+        .await?;
+    Ok(CharacterUpdateFields {
+        account_id,
+        name,
+        description,
+        server_id,
+    })
 }
 
-/// Gets the linked game-server character slot for an API character.
-///
-/// # Arguments
-/// * `con` - Multiplexed Valkey connection.
-/// * `character_id` - API character ID whose `server_id` field should be read.
-///
-/// # Returns
-/// * `Ok(Some(server_id))` if present.
-/// * `Ok(None)` if missing.
-/// * `Err(redis::RedisError)` on Valkey failure.
-pub(crate) async fn get_character_server_id(
+/// Fetches character ownership, login traits, and account/character ban records
+/// in a single pipelined Valkey round-trip for `POST /game/login_ticket`.
+pub(crate) async fn get_login_ticket_prereqs(
     con: &mut redis::aio::ConnectionManager,
+    account_id: u64,
     character_id: u64,
-) -> Result<Option<u32>, redis::RedisError> {
-    let character_key = api_character_key(character_id);
-    con.hget(&character_key, "server_id").await
+    now_secs: u64,
+) -> Result<LoginTicketPrereqs, String> {
+    let char_key = api_character_key(character_id);
+    let ban_keys = [
+        BanTarget::Account { account_id }.active_key(),
+        BanTarget::Character { character_id }.active_key(),
+    ];
+
+    let ((owner_id, sex_value, class_value), ban_entries): (
+        (Option<u64>, Option<u32>, Option<u32>),
+        Vec<Option<Vec<u8>>>,
+    ) = redis::pipe()
+        .cmd("HMGET")
+        .arg(&char_key)
+        .arg("account_id")
+        .arg("sex")
+        .arg("class")
+        .cmd("MGET")
+        .arg(&ban_keys)
+        .query_async(&mut *con)
+        .await
+        .map_err(|err| format!("Valkey pipeline failed: {err}"))?;
+
+    let traits = match (sex_value, class_value) {
+        (Some(s), Some(c)) => Sex::from_u32(s).zip(Class::from_u32(c)),
+        _ => None,
+    };
+
+    let decode_active_ban = |raw: Option<&Vec<u8>>| -> Result<bool, String> {
+        let Some(bytes) = raw else {
+            return Ok(false);
+        };
+        let record = BanRecord::from_bytes(bytes).map_err(|e| e.to_string())?;
+        Ok(record.is_active_at(now_secs))
+    };
+
+    let account_banned = decode_active_ban(ban_entries.first().and_then(|v| v.as_ref()))?;
+    let character_banned = decode_active_ban(ban_entries.get(1).and_then(|v| v.as_ref()))?;
+
+    Ok(LoginTicketPrereqs {
+        owner_id,
+        traits,
+        account_banned,
+        character_banned,
+    })
 }
 
-/// Loads banned character-name patterns from game data.
-///
-/// # Arguments
-/// * `con` - Multiplexed Valkey connection.
-///
-/// # Returns
-/// * `Ok(Vec<String>)` containing banned name substrings.
-/// * `Err(redis::RedisError)` on Valkey failure.
-pub(crate) async fn load_bad_names(
+/// Loads banned character-name patterns with a short process-local TTL cache.
+pub(crate) async fn load_bad_names_cached(
     con: &mut redis::aio::ConnectionManager,
+    cache: &NameValidationCache,
 ) -> Result<Vec<String>, redis::RedisError> {
-    let bytes: Vec<u8> = con.get(BADNAMES_KEY).await?;
-    let (bad_names, _consumed): (Vec<String>, usize) =
-        bincode::decode_from_slice(&bytes, bincode::config::standard()).map_err(|err| {
-            redis::RedisError::from((
-                redis::ErrorKind::UnexpectedReturnType,
-                "Decode game:badnames failed",
-                err.to_string(),
-            ))
-        })?;
+    let mut guard = cache.lock().await;
+    if let Some(fetched) = guard.bad_names_fetched
+        && fetched.elapsed() < BAD_NAMES_CACHE_TTL
+    {
+        return Ok(guard.bad_names.clone());
+    }
+
+    let bytes: Option<Vec<u8>> = con.get(BADNAMES_KEY).await?;
+    let bad_names = match bytes {
+        Some(bytes) if !bytes.is_empty() => {
+            let (words, _consumed): (Vec<String>, usize) =
+                bincode::decode_from_slice(&bytes, bincode::config::standard()).map_err(|err| {
+                    redis::RedisError::from((
+                        redis::ErrorKind::UnexpectedReturnType,
+                        "Decode game:badnames failed",
+                        err.to_string(),
+                    ))
+                })?;
+            words
+        }
+        _ => Vec::new(),
+    };
+    guard.bad_names = bad_names.clone();
+    guard.bad_names_fetched = Some(Instant::now());
     Ok(bad_names)
 }
 
-/// Checks whether a name collides with a character template name.
-///
-/// # Arguments
-/// * `con` - Multiplexed Valkey connection.
-/// * `name` - Normalized character name to compare.
-///
-/// # Returns
-/// * `Ok(true)` if a template has the same name, ignoring ASCII case.
-/// * `Ok(false)` otherwise.
-/// * `Err(redis::RedisError)` on Valkey failure.
-pub(crate) async fn character_template_name_exists(
+/// Checks whether `name` collides with any character template name using a
+/// process-local `HashSet` invalidated by `CHARACTER_TEMPLATE_VERSION_KEY` and
+/// populated via batched `MGET` (instead of scanning & fetching 4,548 keys
+/// sequentially per request).
+pub(crate) async fn character_template_name_exists_cached(
     con: &mut redis::aio::ConnectionManager,
+    cache: &NameValidationCache,
     name: &str,
 ) -> Result<bool, redis::RedisError> {
-    let target_name = name.trim();
-    if target_name.is_empty() {
+    let target_lc = name.trim().to_ascii_lowercase();
+    if target_lc.is_empty() {
         return Ok(false);
     }
 
-    let pattern = format!("{}*", template_store::CHARACTER_TEMPLATE_KEY_PREFIX);
-    let keys = scan_keys_matching(con, &pattern, 400).await?;
-    for key in keys {
-        let bytes: Option<Vec<u8>> = con.get(&key).await?;
-        let Some(bytes) = bytes else {
-            continue;
-        };
+    let mut guard = cache.lock().await;
+    let current_version: u64 = con
+        .get::<_, Option<u64>>(template_store::CHARACTER_TEMPLATE_VERSION_KEY)
+        .await?
+        .unwrap_or(0);
 
-        let Ok(character) = template_store::decode_character_template(&bytes) else {
-            continue;
-        };
-
-        if character
-            .get_name()
-            .trim()
-            .eq_ignore_ascii_case(target_name)
-        {
-            return Ok(true);
+    if guard.template_version != Some(current_version) {
+        let mut names = HashSet::new();
+        let total = template_store::CHARACTER_TEMPLATE_SLOT_COUNT;
+        for batch_start in (0..total).step_by(PIPELINE_BATCH_SIZE) {
+            let batch_end = (batch_start + PIPELINE_BATCH_SIZE).min(total);
+            let keys: Vec<String> = (batch_start..batch_end)
+                .map(template_store::character_template_key)
+                .collect();
+            let raw_batch: Vec<Option<Vec<u8>>> =
+                redis::cmd("MGET").arg(&keys).query_async(&mut *con).await?;
+            for bytes in raw_batch.into_iter().flatten() {
+                if let Ok(character) = template_store::decode_character_template(&bytes) {
+                    let trimmed = character.get_name().trim();
+                    if !trimmed.is_empty() {
+                        names.insert(trimmed.to_ascii_lowercase());
+                    }
+                }
+            }
         }
+        guard.template_names_lc = names;
+        guard.template_version = Some(current_version);
     }
 
-    Ok(false)
+    Ok(guard.template_names_lc.contains(&target_lc))
 }
 
 /// Checks whether a linked game character has the `NoDesc` flag set.
@@ -529,102 +692,89 @@ pub(crate) async fn character_slot_has_no_desc(
     Ok((character.flags & constants::CharacterFlags::NoDesc.bits()) != 0)
 }
 
-/// Updates a character hash by setting any provided fields.
-///
-/// This issues a single `HSET` containing only the fields that are `Some`.
-///
-/// # Arguments
-/// * `con` - Multiplexed Valkey connection.
-/// * `character_id` - Character ID to update.
-/// * `name` - Optional name value.
-/// * `description` - Optional description value.
-///
-/// # Returns
-/// * `Ok(())` on success.
-/// * `Err(redis::RedisError)` on Valkey failure.
-pub(crate) async fn update_character(
+/// Atomically updates a character hash's name and/or description, swapping the
+/// global `character:name:{lc}` claim only if the new name is unclaimed (or
+/// already owned by `character_id`).
+pub(crate) async fn update_character_atomic(
     con: &mut redis::aio::ConnectionManager,
     character_id: u64,
+    previous_name: Option<&str>,
     name: Option<&str>,
     description: Option<&str>,
-) -> Result<(), redis::RedisError> {
+) -> Result<UpdateCharacterOutcome, redis::RedisError> {
     let character_key = api_character_key(character_id);
+    let old_lc = previous_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase());
+    let new_lc = name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase());
+    let claim_changed = new_lc.is_some() && old_lc != new_lc;
+    let old_claim_key = old_lc
+        .as_deref()
+        .map(character_name_claim_key)
+        .unwrap_or_default();
+    let new_claim_key = new_lc
+        .as_deref()
+        .map(character_name_claim_key)
+        .unwrap_or_default();
 
-    // If the name is changing, swap the global claim before the HSET so the
-    // claim mirrors the canonical hash value as soon as the write commits.
-    if let Some(new_name) = name {
-        let previous: Option<String> = con.hget(&character_key, "name").await?;
-        let old_lc = previous.as_deref().map(|n| n.to_ascii_lowercase());
-        let new_lc = new_name.to_ascii_lowercase();
+    let code: i64 = UPDATE_CHARACTER_SCRIPT
+        .key(&character_key)
+        .key(&old_claim_key)
+        .key(&new_claim_key)
+        .arg(character_id)
+        .arg(u8::from(name.is_some()))
+        .arg(name.unwrap_or(""))
+        .arg(u8::from(description.is_some()))
+        .arg(description.unwrap_or(""))
+        .arg(u8::from(claim_changed))
+        .invoke_async(&mut *con)
+        .await?;
 
-        if old_lc.as_deref() != Some(new_lc.as_str()) {
-            if let Some(old_name) = previous.as_deref()
-                && !old_name.trim().is_empty()
-                && let Err(err) =
-                    release_character_name_if_matches(con, old_name, character_id).await
-            {
-                log::warn!("failed to release old character-name claim '{old_name}': {err}");
-            }
-            if !new_name.trim().is_empty()
-                && let Ok(false) = claim_character_name(con, new_name, character_id).await
-            {
-                log::warn!(
-                    "character-name claim lost race for renamed character {character_id} to '{new_name}'"
-                );
-            }
-        }
+    if code == 1 {
+        Ok(UpdateCharacterOutcome::Updated)
+    } else {
+        Ok(UpdateCharacterOutcome::NameTaken)
     }
-
-    // Caller enforces at least one field is present.
-    let mut cmd = redis::cmd("HSET");
-    cmd.arg(&character_key);
-    if let Some(name) = name {
-        cmd.arg("name").arg(name);
-    }
-    if let Some(description) = description {
-        cmd.arg("description").arg(description);
-    }
-
-    cmd.query_async::<()>(&mut *con).await
 }
 
-/// Deletes a character hash from Valkey.
-///
-/// # Arguments
-/// * `con` - Multiplexed Valkey connection.
-/// * `character_id` - Character ID to delete.
-///
-/// # Returns
-/// * `Ok(())` on success.
-/// * `Err(redis::RedisError)` on Valkey failure.
+/// Deletes a character hash and cleans up its per-account set entry, global
+/// name claim, and reverse slot-owner link (`game:char_owner:{server_id}`).
 pub(crate) async fn delete_character(
     con: &mut redis::aio::ConnectionManager,
     character_id: u64,
 ) -> Result<(), redis::RedisError> {
     let character_key = api_character_key(character_id);
 
-    // Best-effort index cleanup before deleting the canonical hash.
-    let (account_id, name): (Option<u64>, Option<String>) = redis::cmd("HMGET")
-        .arg(&character_key)
-        .arg("account_id")
-        .arg("name")
-        .query_async(&mut *con)
-        .await
-        .unwrap_or((None, None));
+    // Propagate HMGET errors so we never delete the hash while leaking index entries.
+    let (account_id, name, server_id): (Option<u64>, Option<String>, Option<u32>) =
+        redis::cmd("HMGET")
+            .arg(&character_key)
+            .arg("account_id")
+            .arg("name")
+            .arg("server_id")
+            .query_async(&mut *con)
+            .await?;
 
-    if let Some(account_id) = account_id
-        && let Err(err) = remove_character_from_account_set(con, account_id, character_id).await
-    {
-        log::warn!("failed to SREM character {character_id} from account {account_id}: {err}");
+    let mut pipe = redis::pipe();
+    if let Some(account_id) = account_id {
+        pipe.srem(account_characters_set_key(account_id), character_id)
+            .ignore();
     }
-    if let Some(name) = name.as_deref()
-        && !name.trim().is_empty()
-        && let Err(err) = release_character_name_if_matches(con, name, character_id).await
-    {
-        log::warn!("failed to release character-name claim for '{name}': {err}");
+    pipe.del(&character_key).ignore();
+    pipe.query_async::<()>(&mut *con).await?;
+
+    if let Some(name) = name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+        release_character_name_if_matches(con, name, character_id).await?;
+    }
+    if let Some(server_id) = server_id {
+        release_claim_if_matches(con, &character_slot_owner_key(server_id), character_id).await?;
     }
 
-    con.del(character_key).await
+    Ok(())
 }
 
 /// Character-name search hit from account-managed character hashes.
@@ -674,64 +824,59 @@ pub(crate) async fn search_characters_by_name_scan(
         return Ok(Vec::new());
     }
 
-    let mut pipe = redis::pipe();
-    for id in &character_ids {
-        pipe.cmd("HGETALL").arg(api_character_key(*id));
-    }
-    let raws: Vec<redis::Value> = pipe.query_async(&mut *con).await?;
-
     let mut matches: Vec<(bool, CharacterNameSearchMatch)> = Vec::new();
     let mut needed_account_ids: Vec<u64> = Vec::new();
 
-    // First pass: filter by name and collect account IDs we still need to look up.
+    // First pass: fetch only the 3 fields needed in bounded HMGET pipelines.
     let mut staged: Vec<StagedCharacterNameMatch> = Vec::new();
-    for (character_id, raw) in character_ids.into_iter().zip(raws) {
-        let character_map: std::collections::HashMap<String, String> =
-            match redis::from_redis_value(raw) {
-                Ok(value) => value,
-                Err(_) => continue,
+    for id_batch in character_ids.chunks(PIPELINE_BATCH_SIZE) {
+        let mut pipe = redis::pipe();
+        for id in id_batch {
+            pipe.cmd("HMGET")
+                .arg(api_character_key(*id))
+                .arg("name")
+                .arg("account_id")
+                .arg("server_id");
+        }
+        let rows: Vec<(Option<String>, Option<u64>, Option<u32>)> =
+            pipe.query_async(&mut *con).await?;
+
+        for (&character_id, (name_opt, account_id, server_id)) in
+            id_batch.iter().zip(rows.into_iter())
+        {
+            let Some(name) = name_opt else {
+                continue;
             };
-
-        let Some(name) = character_map.get("name").cloned() else {
-            continue;
-        };
-        let name_lc = name.to_ascii_lowercase();
-        let exact = name_lc == query_lc;
-        if !exact && !name_lc.contains(&query_lc) {
-            continue;
+            let name_lc = name.to_ascii_lowercase();
+            let exact = name_lc == query_lc;
+            if !exact && !name_lc.contains(&query_lc) {
+                continue;
+            }
+            if let Some(account_id) = account_id {
+                needed_account_ids.push(account_id);
+            }
+            staged.push((exact, character_id, name, account_id, server_id));
         }
-
-        let account_id = character_map
-            .get("account_id")
-            .and_then(|value| value.parse::<u64>().ok());
-        let server_id = character_map
-            .get("server_id")
-            .and_then(|value| value.parse::<u32>().ok());
-
-        if let Some(account_id) = account_id {
-            needed_account_ids.push(account_id);
-        }
-        staged.push((exact, character_id, name, account_id, server_id));
     }
 
-    // Pipeline the per-account username lookups (avoids a serialized round-trip
-    // per matched character).
-    let usernames: std::collections::HashMap<u64, String> = if needed_account_ids.is_empty() {
-        std::collections::HashMap::new()
-    } else {
+    // Pipeline the per-account username lookups in bounded batches.
+    let mut usernames: HashMap<u64, String> = HashMap::new();
+    if !needed_account_ids.is_empty() {
         needed_account_ids.sort_unstable();
         needed_account_ids.dedup();
-        let mut pipe = redis::pipe();
-        for id in &needed_account_ids {
-            pipe.cmd("HGET").arg(account_key(*id)).arg("username");
+        for id_batch in needed_account_ids.chunks(PIPELINE_BATCH_SIZE) {
+            let mut pipe = redis::pipe();
+            for id in id_batch {
+                pipe.cmd("HGET").arg(account_key(*id)).arg("username");
+            }
+            let raws: Vec<Option<String>> = pipe.query_async(&mut *con).await?;
+            for (&id, name) in id_batch.iter().zip(raws) {
+                if let Some(name) = name {
+                    usernames.insert(id, name);
+                }
+            }
         }
-        let raws: Vec<Option<String>> = pipe.query_async(&mut *con).await?;
-        needed_account_ids
-            .into_iter()
-            .zip(raws)
-            .filter_map(|(id, name)| name.map(|n| (id, n)))
-            .collect()
-    };
+    }
 
     for (exact, character_id, name, account_id, server_id) in staged {
         let account_username = account_id.and_then(|id| usernames.get(&id).cloned());
@@ -770,44 +915,6 @@ pub(crate) async fn search_characters_by_name_scan(
 // Character index helpers (per-account set + global name claim)
 // ─────────────────────────────────────────────────────────────────────────────
 
-/// Adds a character ID to the per-account character set.
-///
-/// # Arguments
-/// * `con` - Valkey connection.
-/// * `account_id` - Owning account ID.
-/// * `character_id` - Character ID to add.
-///
-/// # Returns
-/// * `Ok(())` on success.
-/// * `Err(redis::RedisError)` on Valkey failure.
-pub(crate) async fn add_character_to_account_set(
-    con: &mut redis::aio::ConnectionManager,
-    account_id: u64,
-    character_id: u64,
-) -> Result<(), redis::RedisError> {
-    let key = account_characters_set_key(account_id);
-    con.sadd::<_, _, ()>(key, character_id).await
-}
-
-/// Removes a character ID from the per-account character set.
-///
-/// # Arguments
-/// * `con` - Valkey connection.
-/// * `account_id` - Owning account ID.
-/// * `character_id` - Character ID to remove.
-///
-/// # Returns
-/// * `Ok(())` on success.
-/// * `Err(redis::RedisError)` on Valkey failure.
-pub(crate) async fn remove_character_from_account_set(
-    con: &mut redis::aio::ConnectionManager,
-    account_id: u64,
-    character_id: u64,
-) -> Result<(), redis::RedisError> {
-    let key = account_characters_set_key(account_id);
-    con.srem::<_, _, ()>(key, character_id).await
-}
-
 /// Lists the character IDs belonging to an account from the per-account set.
 ///
 /// # Arguments
@@ -825,77 +932,15 @@ pub(crate) async fn list_account_character_ids(
     con.smembers(key).await
 }
 
-/// Counts characters belonging to an account using the per-account set.
-///
-/// # Arguments
-/// * `con` - Valkey connection.
-/// * `account_id` - Owning account ID.
-///
-/// # Returns
-/// * `Ok(count)` from `SCARD`.
-/// * `Err(redis::RedisError)` on Valkey failure.
-pub(crate) async fn count_characters_for_account(
-    con: &mut redis::aio::ConnectionManager,
-    account_id: u64,
-) -> Result<usize, redis::RedisError> {
-    let key = account_characters_set_key(account_id);
-    let count: u64 = con.scard(key).await?;
-    Ok(count as usize)
-}
-
-/// Atomically claims a character name for `character_id`.
-///
-/// Stores `character:name:{name_lc} -> character_id` with `SET NX` so concurrent
-/// creates with the same name cannot both succeed.
-///
-/// # Arguments
-/// * `con` - Valkey connection.
-/// * `name` - Normalized character name (case-insensitive claim).
-/// * `character_id` - Character ID claiming the name.
-///
-/// # Returns
-/// * `Ok(true)` if the claim was created.
-/// * `Ok(false)` if the name is already claimed by another character.
-/// * `Err(redis::RedisError)` on Valkey failure.
-pub(crate) async fn claim_character_name(
-    con: &mut redis::aio::ConnectionManager,
-    name: &str,
-    character_id: u64,
-) -> Result<bool, redis::RedisError> {
-    let key = character_name_claim_key(&name.to_ascii_lowercase());
-    let result: Option<String> = redis::cmd("SET")
-        .arg(key)
-        .arg(character_id)
-        .arg("NX")
-        .query_async(&mut *con)
-        .await?;
-    Ok(result.is_some())
-}
-
-/// Releases a character-name claim only if it still points at `character_id`.
-///
-/// # Arguments
-/// * `con` - Valkey connection.
-/// * `name` - Name to release.
-/// * `character_id` - Expected claim owner.
-///
-/// # Returns
-/// * `Ok(true)` if the claim was deleted.
-/// * `Ok(false)` if the claim pointed at a different character (or was absent).
-/// * `Err(redis::RedisError)` on Valkey failure.
+/// Atomically releases a character-name claim only if it still points at
+/// `character_id` using Valkey 9 `DELIFEQ`.
 pub(crate) async fn release_character_name_if_matches(
     con: &mut redis::aio::ConnectionManager,
     name: &str,
     character_id: u64,
 ) -> Result<bool, redis::RedisError> {
     let key = character_name_claim_key(&name.to_ascii_lowercase());
-    let stored: Option<u64> = con.get(&key).await?;
-    if stored == Some(character_id) {
-        let deleted: i64 = con.del(&key).await?;
-        Ok(deleted > 0)
-    } else {
-        Ok(false)
-    }
+    release_claim_if_matches(con, &key, character_id).await
 }
 
 /// Resolves a character name to its ID via the global claim key.
@@ -984,58 +1029,77 @@ pub(crate) async fn migrate_character_indexes_v1(
     info!("Running character-index migration v1");
 
     let keys = scan_keys_matching(con, "character:*", 400).await?;
-    let mut scanned = 0_usize;
+    let character_ids: Vec<u64> = keys
+        .iter()
+        .filter(|key| key.as_str() != CHARACTER_NEXT_ID_KEY)
+        .filter_map(|key| parse_numeric_id(API_CHARACTER_KEY_PREFIX, key))
+        .collect();
+    let scanned = character_ids.len();
     let mut added_to_account = 0_usize;
     let mut name_claims = 0_usize;
     let mut name_conflicts = 0_usize;
 
-    for key in keys {
-        if key == CHARACTER_NEXT_ID_KEY {
-            continue;
+    for id_batch in character_ids.chunks(PIPELINE_BATCH_SIZE) {
+        let mut read_pipe = redis::pipe();
+        for id in id_batch {
+            read_pipe
+                .cmd("HMGET")
+                .arg(api_character_key(*id))
+                .arg("account_id")
+                .arg("name");
         }
-        // Skip non-character:{id} keys (e.g. our new character:name:{lc} entries).
-        let Some(character_id) = parse_numeric_id(API_CHARACTER_KEY_PREFIX, &key) else {
-            continue;
-        };
+        let rows: Vec<(Option<u64>, Option<String>)> = read_pipe.query_async(&mut *con).await?;
 
-        scanned += 1;
-        let (account_id, name): (Option<u64>, Option<String>) = redis::cmd("HMGET")
-            .arg(&key)
-            .arg("account_id")
-            .arg("name")
-            .query_async(&mut *con)
-            .await?;
+        let mut sadd_pipe = redis::pipe();
+        let mut sadd_count = 0usize;
+        let mut claim_entries: Vec<(u64, String, String)> = Vec::new();
 
-        if let Some(account_id) = account_id {
-            let set_key = account_characters_set_key(account_id);
-            let added: i64 = con.sadd(&set_key, character_id).await?;
-            if added > 0 {
-                added_to_account += 1;
+        for (&character_id, (account_id, name)) in id_batch.iter().zip(rows) {
+            if let Some(account_id) = account_id {
+                sadd_pipe
+                    .cmd("SADD")
+                    .arg(account_characters_set_key(account_id))
+                    .arg(character_id);
+                sadd_count += 1;
+            }
+            if let Some(name) = name
+                && !name.trim().is_empty()
+            {
+                let claim_key = character_name_claim_key(&name.to_ascii_lowercase());
+                claim_entries.push((character_id, name, claim_key));
             }
         }
 
-        if let Some(name) = name.as_deref()
-            && !name.trim().is_empty()
-        {
-            let claim_key = character_name_claim_key(&name.to_ascii_lowercase());
-            let created: Option<String> = redis::cmd("SET")
-                .arg(&claim_key)
-                .arg(character_id)
-                .arg("NX")
-                .query_async(&mut *con)
-                .await?;
-            if created.is_some() {
-                name_claims += 1;
-            } else {
-                let existing: Option<u64> = con.get(&claim_key).await?;
-                if existing != Some(character_id) {
-                    name_conflicts += 1;
-                    log::warn!(
-                        "character-index migration: name '{}' already claimed by character {:?}, leaving claim untouched for character {}",
-                        name,
-                        existing,
-                        character_id
-                    );
+        if sadd_count > 0 {
+            let results: Vec<i64> = sadd_pipe.query_async(&mut *con).await?;
+            added_to_account += results.into_iter().filter(|&n| n > 0).count();
+        }
+
+        if !claim_entries.is_empty() {
+            let mut claim_pipe = redis::pipe();
+            for (character_id, _, claim_key) in &claim_entries {
+                claim_pipe
+                    .cmd("SET")
+                    .arg(claim_key)
+                    .arg(*character_id)
+                    .arg("NX");
+            }
+            let results: Vec<Option<String>> = claim_pipe.query_async(&mut *con).await?;
+            for ((character_id, name, claim_key), created) in claim_entries.into_iter().zip(results)
+            {
+                if created.is_some() {
+                    name_claims += 1;
+                } else {
+                    let existing: Option<u64> = con.get(&claim_key).await?;
+                    if existing != Some(character_id) {
+                        name_conflicts += 1;
+                        log::warn!(
+                            "character-index migration: name '{}' already claimed by character {:?}, leaving claim untouched for character {}",
+                            name,
+                            existing,
+                            character_id
+                        );
+                    }
                 }
             }
         }

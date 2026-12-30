@@ -8,6 +8,7 @@ use crate::admin::types::{
 use crate::admin::valkey_helpers::{
     ResponseResult, acquire_lock, bad_request, conflict, enqueue_action, generate_request_id,
     internal_error, not_found, now_secs, read_action_status, read_version, release_lock,
+    validate_request_id,
 };
 use crate::pipelines;
 use axum::Json;
@@ -19,11 +20,29 @@ use mag_core::ban_action_store::{
     BanActionStatusResponse, ban_action_status_key,
 };
 use mag_core::ban_store::{
-    BAN_ACTIVE_INDEX_KEY, BAN_MUTATION_LOCK_KEY, BAN_MUTATION_LOCK_TTL_MS, BAN_VERSION_KEY,
-    BanRecord, BanTarget, parse_ipv4,
+    BAN_ACTIVE_INDEX_KEY, BAN_EXPIRED_RETENTION_SECS, BAN_MUTATION_LOCK_KEY,
+    BAN_MUTATION_LOCK_TTL_MS, BAN_VERSION_KEY, BanRecord, BanTarget, parse_ipv4,
 };
 use redis::AsyncCommands;
 use serde::Deserialize;
+use std::sync::LazyLock;
+
+/// Atomically deletes a ban record, removes it from the active index, and
+/// increments the ban version counter only when a key was actually deleted.
+static REMOVE_BAN_SCRIPT: LazyLock<redis::Script> = LazyLock::new(|| {
+    redis::Script::new(
+        r"local removed = redis.call('DEL', KEYS[1])
+          redis.call('SREM', KEYS[2], KEYS[1])
+          if removed > 0 then
+              return {removed, redis.call('INCR', KEYS[3])}
+          end
+          local ver = tonumber(redis.call('GET', KEYS[3]) or '0')
+          return {0, ver}",
+    )
+});
+
+/// Maximum number of ban keys fetched in a single `MGET` batch.
+const BAN_MGET_BATCH_SIZE: usize = 1024;
 
 /// Query parameters for listing bans.
 #[derive(Debug, Deserialize)]
@@ -217,8 +236,8 @@ pub(crate) async fn get_ban_action_status(
     State(state): State<ApiState>,
     Query(query): Query<BanActionStatusQuery>,
 ) -> Response {
-    if query.request_id.is_empty() {
-        return bad_request("missing_request_id", "Provide ?request_id=<id>");
+    if let Err(resp) = validate_request_id(&query.request_id) {
+        return *resp;
     }
 
     let key = ban_action_status_key(&query.request_id);
@@ -252,7 +271,7 @@ pub(crate) async fn search_characters(
         .limit
         .unwrap_or(DEFAULT_CHARACTER_SEARCH_LIMIT)
         .min(MAX_CHARACTER_SEARCH_LIMIT);
-    let mut con = state.con.clone();
+    let mut con = state.bulk_con.clone();
     let matches = match pipelines::search_characters_by_name_scan(&mut con, name, limit).await {
         Ok(matches) => matches,
         Err(error) => {
@@ -288,14 +307,6 @@ pub(crate) async fn account_is_banned(
     target_is_banned(con, &BanTarget::Account { account_id }).await
 }
 
-/// Return whether a character has an active ban.
-pub(crate) async fn character_is_banned(
-    con: &mut redis::aio::ConnectionManager,
-    character_id: u64,
-) -> Result<bool, String> {
-    target_is_banned(con, &BanTarget::Character { character_id }).await
-}
-
 async fn get_ban(state: ApiState, target: BanTarget) -> Response {
     let mut con = state.con.clone();
     match load_ban(&mut con, &target).await {
@@ -322,7 +333,7 @@ async fn delete_ban(state: ApiState, target: BanTarget) -> Response {
 
     let result = remove_ban(&mut con, &target).await;
     release_lock(&mut con, BAN_MUTATION_LOCK_KEY, &lock_token).await;
-    let (removed, version) = match result {
+    let (removed, changed, version) = match result {
         Ok(value) => value,
         Err(response) => return *response,
     };
@@ -336,7 +347,7 @@ async fn delete_ban(state: ApiState, target: BanTarget) -> Response {
     let ban = removed.map(|record| record_response(record, now_secs()));
 
     Json(BanMutationResponse {
-        changed: ban.is_some(),
+        changed,
         ban,
         version,
         live_request_id,
@@ -413,21 +424,43 @@ async fn load_bans(con: &mut redis::aio::ConnectionManager) -> ResponseResult<Ve
         warn!("admin bans SMEMBERS failed: {}", error);
         Box::new(internal_error("valkey_error", "Failed to read bans"))
     })?;
+    if keys.is_empty() {
+        return Ok(Vec::new());
+    }
+
     let mut records = Vec::with_capacity(keys.len());
-    for key in keys {
-        let bytes: Option<Vec<u8>> = con.get(&key).await.map_err(|error| {
-            warn!("admin bans GET {} failed: {}", key, error);
-            Box::new(internal_error("valkey_error", "Failed to read ban"))
-        })?;
-        let Some(bytes) = bytes else {
-            let _: Result<i64, _> = con.srem(BAN_ACTIVE_INDEX_KEY, &key).await;
-            continue;
-        };
-        match BanRecord::from_bytes(&bytes) {
-            Ok(record) => records.push(record),
-            Err(error) => warn!("admin bans decode {} failed: {}", key, error),
+    let mut stale_keys: Vec<&String> = Vec::new();
+
+    for key_batch in keys.chunks(BAN_MGET_BATCH_SIZE) {
+        let entries: Vec<Option<Vec<u8>>> = redis::cmd("MGET")
+            .arg(key_batch)
+            .query_async(con)
+            .await
+            .map_err(|error| {
+                warn!("admin bans MGET failed: {}", error);
+                Box::new(internal_error("valkey_error", "Failed to read bans"))
+            })?;
+
+        for (key, bytes_opt) in key_batch.iter().zip(entries) {
+            let Some(bytes) = bytes_opt else {
+                stale_keys.push(key);
+                continue;
+            };
+            match BanRecord::from_bytes(&bytes) {
+                Ok(record) => records.push(record),
+                Err(error) => warn!("admin bans decode {} failed: {}", key, error),
+            }
         }
     }
+
+    if !stale_keys.is_empty() {
+        let _: Result<i64, _> = redis::cmd("SREM")
+            .arg(BAN_ACTIVE_INDEX_KEY)
+            .arg(&stale_keys)
+            .query_async(con)
+            .await;
+    }
+
     records.sort_by(|left, right| {
         left.target
             .scope()
@@ -437,7 +470,7 @@ async fn load_bans(con: &mut redis::aio::ConnectionManager) -> ResponseResult<Ve
     Ok(records)
 }
 
-async fn load_ban(
+async fn load_ban_raw(
     con: &mut redis::aio::ConnectionManager,
     target: &BanTarget,
 ) -> ResponseResult<Option<BanRecord>> {
@@ -451,6 +484,16 @@ async fn load_ban(
     };
     let record = BanRecord::from_bytes(&bytes)
         .map_err(|error| Box::new(internal_error("decode_error", error.to_string())))?;
+    Ok(Some(record))
+}
+
+async fn load_ban(
+    con: &mut redis::aio::ConnectionManager,
+    target: &BanTarget,
+) -> ResponseResult<Option<BanRecord>> {
+    let Some(record) = load_ban_raw(con, target).await? else {
+        return Ok(None);
+    };
     if record.is_active_at(now_secs()) {
         Ok(Some(record))
     } else {
@@ -482,52 +525,53 @@ async fn upsert_ban(
     let bytes = record
         .to_bytes()
         .map_err(|error| Box::new(internal_error("encode_error", error.to_string())))?;
-    con.set::<_, _, ()>(&key, bytes).await.map_err(|error| {
-        warn!("admin bans SET {} failed: {}", key, error);
-        Box::new(internal_error("valkey_error", "Failed to write ban"))
-    })?;
-    con.sadd::<_, _, ()>(BAN_ACTIVE_INDEX_KEY, &key)
+    let mut pipe = redis::pipe();
+    pipe.atomic();
+    if let Some(expires_at) = record.expires_at {
+        let prune_at = expires_at.saturating_add(BAN_EXPIRED_RETENTION_SECS);
+        pipe.cmd("SET")
+            .arg(&key)
+            .arg(bytes)
+            .arg("EXAT")
+            .arg(prune_at)
+            .ignore();
+    } else {
+        pipe.set(&key, bytes).ignore();
+    }
+    let (version,): (u64,) = pipe
+        .sadd(BAN_ACTIVE_INDEX_KEY, &key)
+        .ignore()
+        .incr(BAN_VERSION_KEY, 1_u64)
+        .query_async(con)
         .await
         .map_err(|error| {
-            warn!("admin bans SADD failed: {}", error);
-            Box::new(internal_error("valkey_error", "Failed to index ban"))
+            warn!("admin bans upsert {} failed: {}", key, error);
+            Box::new(internal_error("valkey_error", "Failed to write ban"))
         })?;
-    bump_version(con).await
+    Ok(version)
 }
 
 async fn remove_ban(
     con: &mut redis::aio::ConnectionManager,
     target: &BanTarget,
-) -> ResponseResult<(Option<BanRecord>, u64)> {
+) -> ResponseResult<(Option<BanRecord>, bool, u64)> {
     let key = target.active_key();
-    let existing = load_ban(con, target).await?;
-    con.del::<_, ()>(&key).await.map_err(|error| {
-        warn!("admin bans DEL {} failed: {}", key, error);
-        Box::new(internal_error("valkey_error", "Failed to delete ban"))
-    })?;
-    con.srem::<_, _, ()>(BAN_ACTIVE_INDEX_KEY, &key)
+    let existing = load_ban_raw(con, target).await?;
+    let (removed, version): (u64, u64) = REMOVE_BAN_SCRIPT
+        .key(&key)
+        .key(BAN_ACTIVE_INDEX_KEY)
+        .key(BAN_VERSION_KEY)
+        .invoke_async(con)
         .await
         .map_err(|error| {
-            warn!("admin bans SREM failed: {}", error);
-            Box::new(internal_error("valkey_error", "Failed to deindex ban"))
+            warn!("admin bans remove {} failed: {}", key, error);
+            Box::new(internal_error("valkey_error", "Failed to delete ban"))
         })?;
-    let version = if existing.is_some() {
-        bump_version(con).await?
-    } else {
-        load_ban_version(con).await?
-    };
-    Ok((existing, version))
+    Ok((existing, removed > 0, version))
 }
 
 async fn load_ban_version(con: &mut redis::aio::ConnectionManager) -> ResponseResult<u64> {
     read_version(con, BAN_VERSION_KEY, "ban").await
-}
-
-async fn bump_version(con: &mut redis::aio::ConnectionManager) -> ResponseResult<u64> {
-    con.incr(BAN_VERSION_KEY, 1_u64).await.map_err(|error| {
-        warn!("admin bans version INCR failed: {}", error);
-        Box::new(internal_error("valkey_error", "Failed to bump ban version"))
-    })
 }
 
 async fn enqueue_live_action(

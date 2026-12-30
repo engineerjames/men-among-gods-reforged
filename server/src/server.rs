@@ -1199,11 +1199,10 @@ impl Server {
 
             let character_id = player.api_character_id;
             let server_id = player.usnr as u32;
-            let character = gs.characters[player.usnr];
             let server_id_queued = !player.login_needs_server_id
                 || worker.submit_server_id(character_id, server_id).is_ok();
             let metadata_queued = worker
-                .submit_selection_metadata(character_id, character)
+                .submit_selection_metadata(character_id, &gs.characters[player.usnr])
                 .is_ok();
             if !server_id_queued || !metadata_queued {
                 log::warn!(

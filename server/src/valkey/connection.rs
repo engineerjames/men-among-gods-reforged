@@ -49,16 +49,20 @@ fn valkey_url_with_dotenv(load_dotenv: bool) -> String {
         return url;
     }
     if let Ok(password) = env::var("VALKEY_PASSWORD") {
-        // Percent-encode the password so special characters don't break the URL.
-        let encoded: String = password
-            .chars()
-            .flat_map(|c| match c {
-                'A'..='Z' | 'a'..='z' | '0'..='9' | '-' | '_' | '.' | '~' => {
-                    vec![c]
+        // Percent-encode raw UTF-8 bytes so special or non-ASCII characters
+        // never produce malformed URLs.
+        let mut encoded = String::with_capacity(password.len());
+        for byte in password.bytes() {
+            match byte {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                    encoded.push(byte as char);
                 }
-                c => format!("%{:02X}", c as u32).chars().collect(),
-            })
-            .collect();
+                b => {
+                    use std::fmt::Write;
+                    let _ = write!(&mut encoded, "%{b:02X}");
+                }
+            }
+        }
         return format!("redis://:{encoded}@127.0.0.1:5556/");
     }
     "redis://127.0.0.1:5556/".to_owned()
@@ -97,7 +101,7 @@ pub fn connect() -> Result<redis::Connection, String> {
     let client = redis::Client::open(url.as_str())
         .map_err(|err| format!("Failed to open Valkey client: {err}"))?;
     let connection = client
-        .get_connection()
+        .get_connection_with_timeout(VALKEY_IO_TIMEOUT)
         .map_err(|err| format!("Failed to connect to Valkey: {err}"))?;
     connection
         .set_read_timeout(Some(VALKEY_IO_TIMEOUT))
@@ -324,6 +328,20 @@ pub fn load_character_with_connection(
     CharacterSummary::from_hash_map(character_id, &character_map)
 }
 
+/// Compact character-selection metadata mirrored from a live gameplay slot to
+/// the API's `character:{id}` hash.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CharacterSelectionMetadata {
+    /// Current class.
+    pub class: Class,
+    /// Current sex.
+    pub sex: Sex,
+    /// Server-authored selection portrait sprite ID.
+    pub selection_sprite_id: u16,
+    /// Rank index (0–23) derived from `points_tot`.
+    pub rank_index: u8,
+}
+
 /// Derives character-selection metadata from a live gameplay character slot.
 ///
 /// # Arguments
@@ -332,49 +350,50 @@ pub fn load_character_with_connection(
 ///
 /// # Returns
 ///
-/// * `Some((class, sex, selection_sprite_id, rank_index))` when the live character encodes both
-///   class and sex.
+/// * `Some(CharacterSelectionMetadata)` when the live character encodes both class and sex.
 /// * `None` when the live character does not contain enough metadata to build a selection record.
-fn derive_character_selection_metadata(character: &Character) -> Option<(Class, Sex, u16, u8)> {
+pub fn derive_character_selection_metadata(
+    character: &Character,
+) -> Option<CharacterSelectionMetadata> {
     let class = class_from_kindred(character.kindred)?;
     let sex = sex_from_kindred(character.kindred)?;
     let rank_index = points2rank(character.points_tot.max(0) as u32) as u8;
-    Some((class, sex, character.sprite, rank_index))
+    Some(CharacterSelectionMetadata {
+        class,
+        sex,
+        selection_sprite_id: character.sprite,
+        rank_index,
+    })
 }
 
-/// Writes selection metadata fields for an API-side character hash.
+/// Writes pre-derived selection metadata fields for an API-side character hash.
 ///
 /// # Arguments
 ///
+/// * `con` - Open Valkey connection.
 /// * `character_id` - API character ID whose `character:{id}` hash should be updated.
-/// * `class` - Current class to expose to the selection screen and login flow.
-/// * `sex` - Current sex to expose to the selection screen and login flow.
-/// * `selection_sprite_id` - Server-authored sprite ID for selection portraits.
-/// * `rank_index` - Rank index (0–23) derived from the character's total experience points.
+/// * `metadata` - Derived class, sex, sprite, and rank fields.
 ///
 /// # Returns
 ///
 /// * `Ok(())` on success.
-/// * `Err(String)` when connecting to Valkey or updating the hash fails.
-fn set_character_selection_metadata_with_connection(
+/// * `Err(String)` when updating the hash fails.
+pub fn set_character_selection_metadata_with_connection(
     con: &mut redis::Connection,
     character_id: u64,
-    class: Class,
-    sex: Sex,
-    selection_sprite_id: u16,
-    rank_index: u8,
+    metadata: CharacterSelectionMetadata,
 ) -> Result<(), String> {
     let key = api_character_key(character_id);
     redis::cmd("HSET")
         .arg(&key)
         .arg("class")
-        .arg(class as u32)
+        .arg(metadata.class as u32)
         .arg("sex")
-        .arg(sex as u32)
+        .arg(metadata.sex as u32)
         .arg("selection_sprite_id")
-        .arg(selection_sprite_id)
+        .arg(metadata.selection_sprite_id)
         .arg("rank_index")
-        .arg(rank_index)
+        .arg(metadata.rank_index)
         .query::<()>(con)
         .map_err(|err| format!("Failed to set character selection metadata: {err}"))
 }
@@ -415,18 +434,10 @@ pub fn sync_character_selection_metadata_with_connection(
     character_id: u64,
     character: &Character,
 ) -> Result<(), String> {
-    let (class, sex, selection_sprite_id, rank_index) =
-        derive_character_selection_metadata(character)
-            .ok_or_else(|| "Failed to derive live character selection metadata".to_owned())?;
+    let metadata = derive_character_selection_metadata(character)
+        .ok_or_else(|| "Failed to derive live character selection metadata".to_owned())?;
 
-    set_character_selection_metadata_with_connection(
-        con,
-        character_id,
-        class,
-        sex,
-        selection_sprite_id,
-        rank_index,
-    )
+    set_character_selection_metadata_with_connection(con, character_id, metadata)
 }
 
 /// Persists the linked gameplay `server_id` for an API-side character hash and
@@ -577,7 +588,8 @@ pub fn delete_api_character_with_connection(
     Ok(())
 }
 
-/// Deletes `key` only when its current value equals `expected`.
+/// Atomically deletes `key` only when its current value equals `expected`
+/// using Valkey 9 `DELIFEQ`.
 ///
 /// # Arguments
 ///
@@ -594,13 +606,11 @@ fn delete_key_if_value_matches(
     key: &str,
     expected: u64,
 ) -> Result<(), String> {
-    let stored: Option<u64> = con
-        .get(key)
-        .map_err(|err| format!("Failed to read {key}: {err}"))?;
-    if stored == Some(expected) {
-        con.del::<_, ()>(key)
-            .map_err(|err| format!("Failed to delete {key}: {err}"))?;
-    }
+    redis::cmd("DELIFEQ")
+        .arg(key)
+        .arg(expected)
+        .query::<i64>(con)
+        .map_err(|err| format!("Failed to conditionally delete {key}: {err}"))?;
     Ok(())
 }
 
@@ -646,9 +656,9 @@ pub fn erase_character_slot_with_connection(
     };
     delete_api_character_with_connection(con, character_id)?;
     // `delete_api_character_with_connection` only drops the owner link when the hash still pointed
-    // here; make sure a half-written link never survives the erase.
-    con.del::<_, ()>(character_slot_owner_key(server_id))
-        .map_err(|err| format!("Failed to delete character slot owner: {err}"))?;
+    // here; atomically remove a half-written link without risking a race against a newly assigned
+    // slot owner.
+    delete_key_if_value_matches(con, &character_slot_owner_key(server_id), character_id)?;
     Ok(Some(character_id))
 }
 
@@ -769,8 +779,8 @@ mod tests {
         assert_eq!(url, "redis://:s3cr3t@127.0.0.1:5556/");
     }
 
-    /// Special characters in the password are percent-encoded so the URL
-    /// remains valid.
+    /// Special and non-ASCII UTF-8 bytes in the password are percent-encoded
+    /// byte-by-byte so the URL remains valid.
     #[test]
     fn valkey_password_special_chars_are_percent_encoded() {
         let env_scope = ValkeyEnvScope::capture();
@@ -778,6 +788,9 @@ mod tests {
         env_scope.set_valkey_password("p@ss:w/rd!");
         let url = valkey_url();
         assert_eq!(url, "redis://:p%40ss%3Aw%2Frd%21@127.0.0.1:5556/");
+
+        env_scope.set_valkey_password("café");
+        assert_eq!(valkey_url(), "redis://:caf%C3%A9@127.0.0.1:5556/");
     }
 
     /// When neither variable is set the unauthenticated local fallback is
@@ -800,12 +813,11 @@ mod tests {
             ..Character::default()
         };
 
-        let (class, sex, sprite, rank_index) =
-            derive_character_selection_metadata(&character).unwrap();
-        assert_eq!(class, Class::ArchTemplar);
-        assert_eq!(sex, Sex::Female);
-        assert_eq!(sprite, 8144);
-        assert_eq!(rank_index, 0);
+        let meta = derive_character_selection_metadata(&character).unwrap();
+        assert_eq!(meta.class, Class::ArchTemplar);
+        assert_eq!(meta.sex, Sex::Female);
+        assert_eq!(meta.selection_sprite_id, 8144);
+        assert_eq!(meta.rank_index, 0);
     }
 
     #[test]
@@ -829,12 +841,12 @@ mod tests {
 
         // points_tot = 0 → rank 0 (Private).
         character.points_tot = 0;
-        let (_, _, _, rank_index) = derive_character_selection_metadata(&character).unwrap();
-        assert_eq!(rank_index, 0);
+        let meta = derive_character_selection_metadata(&character).unwrap();
+        assert_eq!(meta.rank_index, 0);
 
         // points_tot = 50 → rank 1 (Private First Class) per RANK_THRESHOLDS.
         character.points_tot = 50;
-        let (_, _, _, rank_index) = derive_character_selection_metadata(&character).unwrap();
-        assert_eq!(rank_index, 1);
+        let meta = derive_character_selection_metadata(&character).unwrap();
+        assert_eq!(meta.rank_index, 1);
     }
 }

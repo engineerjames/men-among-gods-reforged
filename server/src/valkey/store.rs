@@ -29,7 +29,7 @@ use core::template_store::META_VERSION_KEY;
 use core::text_store::{BADNAMES_KEY, BADWORDS_KEY};
 pub use core::world_store::DEPOT_TABS_KEY;
 use core::world_store::{EFFECT_KEY_PREFIX, GLOBALS_KEY};
-use redis::{Commands, Connection, pipe};
+use redis::{Commands, Connection};
 
 /// Current schema version written to the `game:meta:version` key.
 ///
@@ -128,9 +128,10 @@ pub fn has_valid_game_data(con: &mut Connection) -> Result<bool, String> {
 ///
 /// * The decoded value `T`, or an `Err` describing the GET or decode failure.
 pub fn load_entity<T: Decode<()>>(con: &mut Connection, key: &str) -> Result<T, String> {
-    let bytes: Vec<u8> = con
+    let bytes: Option<Vec<u8>> = con
         .get(key)
         .map_err(|e| format!("Valkey GET {key} failed: {e}"))?;
+    let bytes = bytes.ok_or_else(|| format!("Missing key {key}"))?;
 
     let (val, _consumed) = bincode::decode_from_slice(&bytes, bincode::config::standard())
         .map_err(|e| format!("Decode {key}: {e}"))?;
@@ -140,8 +141,8 @@ pub fn load_entity<T: Decode<()>>(con: &mut Connection, key: &str) -> Result<T, 
 /// Load a contiguous range of bincode-encoded entities from keys formatted
 /// with a single integer index: `{prefix}{0..count}`.
 ///
-/// Keys are fetched in pipelined batches of [`PIPELINE_BATCH_SIZE`] to
-/// minimise network round-trips.
+/// Keys are fetched in `MGET` batches of [`PIPELINE_BATCH_SIZE`] to minimise
+/// network round-trips and per-command overhead.
 ///
 /// # Arguments
 ///
@@ -162,19 +163,17 @@ pub fn load_indexed_entities<T: Decode<()>>(
 
     for batch_start in (0..count).step_by(PIPELINE_BATCH_SIZE) {
         let batch_end = (batch_start + PIPELINE_BATCH_SIZE).min(count);
-        let mut pipeline = pipe();
-        for idx in batch_start..batch_end {
-            pipeline.cmd("GET").arg(format!("{prefix}{idx}"));
-        }
-        let batch_bytes: Vec<Vec<u8>> = pipeline
+        let keys: Vec<String> = (batch_start..batch_end)
+            .map(|idx| format!("{prefix}{idx}"))
+            .collect();
+        let batch_bytes: Vec<Option<Vec<u8>>> = redis::cmd("MGET")
+            .arg(&keys)
             .query(con)
-            .map_err(|e| format!("Valkey pipeline GET {prefix}*: {e}"))?;
+            .map_err(|e| format!("Valkey MGET {prefix}*: {e}"))?;
 
-        for (rel_idx, bytes) in batch_bytes.into_iter().enumerate() {
+        for (rel_idx, bytes_opt) in batch_bytes.into_iter().enumerate() {
             let abs_idx = batch_start + rel_idx;
-            if bytes.is_empty() {
-                return Err(format!("Missing key {prefix}{abs_idx}"));
-            }
+            let bytes = bytes_opt.ok_or_else(|| format!("Missing key {prefix}{abs_idx}"))?;
             let (val, _) = bincode::decode_from_slice(&bytes, bincode::config::standard())
                 .map_err(|e| format!("Decode {prefix}{abs_idx}: {e}"))?;
             results.push(val);
@@ -187,7 +186,7 @@ pub fn load_indexed_entities<T: Decode<()>>(
 /// Load all map tiles from `game:map_chunk:{cx}:{cy}` keys.
 ///
 /// The world is stored as [`MAP_CHUNKS_X`] x [`MAP_CHUNKS_Y`] square chunks
-/// (see [`core::map_store`]). Each pipeline fetches one full-width band of
+/// (see [`core::map_store`]). Each `MGET` fetches one full-width band of
 /// chunks, which is then scattered back into row-major order.
 ///
 /// # Arguments
@@ -202,13 +201,11 @@ pub fn load_map(con: &mut Connection) -> Result<Vec<core::types::Map>, String> {
     let mut map = vec![core::types::Map::default(); MAP_CHUNKS_Y * MAP_CHUNK_BAND_TILES];
 
     for (cy, band) in map.chunks_exact_mut(MAP_CHUNK_BAND_TILES).enumerate() {
-        let mut pipeline = pipe();
-        for cx in 0..MAP_CHUNKS_X {
-            pipeline.cmd("GET").arg(map_chunk_key(cx, cy));
-        }
-        let chunks: Vec<Option<Vec<u8>>> = pipeline
+        let keys: Vec<String> = (0..MAP_CHUNKS_X).map(|cx| map_chunk_key(cx, cy)).collect();
+        let chunks: Vec<Option<Vec<u8>>> = redis::cmd("MGET")
+            .arg(&keys)
             .query(con)
-            .map_err(|e| format!("Valkey pipeline GET {MAP_CHUNK_KEY_PREFIX}*:{cy}: {e}"))?;
+            .map_err(|e| format!("Valkey MGET {MAP_CHUNK_KEY_PREFIX}*:{cy}: {e}"))?;
 
         for (cx, bytes) in chunks.into_iter().enumerate() {
             let key = map_chunk_key(cx, cy);
@@ -281,10 +278,37 @@ pub fn encode<T: Encode>(val: &T) -> Result<Vec<u8>, String> {
     bincode::encode_to_vec(val, bincode::config::standard()).map_err(|e| format!("Encode: {e}"))
 }
 
+/// Persist arbitrary `(key, bytes)` pairs using batched `MSET` commands.
+///
+/// # Arguments
+///
+/// * `con`     - An open Redis/Valkey connection.
+/// * `entries` - Key-value pairs to write.
+/// * `label`   - Context label included in error messages.
+///
+/// # Returns
+///
+/// * `Ok(())` on success, or an `Err` describing any `MSET` failure.
+pub fn save_key_values(
+    con: &mut Connection,
+    entries: &[(String, Vec<u8>)],
+    label: &str,
+) -> Result<(), String> {
+    for batch in entries.chunks(PIPELINE_BATCH_SIZE) {
+        let mut cmd = redis::cmd("MSET");
+        for (key, bytes) in batch {
+            cmd.arg(key).arg(bytes);
+        }
+        cmd.query::<()>(con)
+            .map_err(|e| format!("Valkey MSET {label}: {e}"))?;
+    }
+    Ok(())
+}
+
 /// Save a contiguous slice of entities under `{prefix}{index}` keys.
 ///
 /// Indices start at zero and increment sequentially.  Writes are batched
-/// in pipelines of [`PIPELINE_BATCH_SIZE`].
+/// into `MSET` commands of [`PIPELINE_BATCH_SIZE`] pairs.
 ///
 /// # Arguments
 ///
@@ -295,25 +319,13 @@ pub fn encode<T: Encode>(val: &T) -> Result<Vec<u8>, String> {
 ///
 /// # Returns
 ///
-/// * `Ok(())` on success, or an `Err` describing the pipeline or encode failure.
+/// * `Ok(())` on success, or an `Err` describing the `MSET` or encode failure.
 fn save_indexed_entities<T: Encode>(
     con: &mut Connection,
     prefix: &str,
     entities: &[T],
 ) -> Result<(), String> {
-    for batch_start in (0..entities.len()).step_by(PIPELINE_BATCH_SIZE) {
-        let batch_end = (batch_start + PIPELINE_BATCH_SIZE).min(entities.len());
-        let mut pipeline = pipe();
-        for (offset, entity) in entities[batch_start..batch_end].iter().enumerate() {
-            let idx = batch_start + offset;
-            let bytes = encode(entity)?;
-            pipeline.cmd("SET").arg(format!("{prefix}{idx}")).arg(bytes);
-        }
-        pipeline
-            .query::<()>(con)
-            .map_err(|e| format!("Valkey pipeline SET {prefix}*: {e}"))?;
-    }
-    Ok(())
+    save_indexed_entities_range(con, prefix, entities, 0)
 }
 
 /// Save a sub-range of entities under `{prefix}{start_index + offset}` keys.
@@ -331,7 +343,7 @@ fn save_indexed_entities<T: Encode>(
 ///
 /// # Returns
 ///
-/// * `Ok(())` on success, or an `Err` describing the pipeline or encode failure.
+/// * `Ok(())` on success, or an `Err` describing the `MSET` or encode failure.
 pub fn save_indexed_entities_range<T: Encode>(
     con: &mut Connection,
     prefix: &str,
@@ -340,15 +352,14 @@ pub fn save_indexed_entities_range<T: Encode>(
 ) -> Result<(), String> {
     for batch_start in (0..entities.len()).step_by(PIPELINE_BATCH_SIZE) {
         let batch_end = (batch_start + PIPELINE_BATCH_SIZE).min(entities.len());
-        let mut pipeline = pipe();
+        let mut cmd = redis::cmd("MSET");
         for (offset, entity) in entities[batch_start..batch_end].iter().enumerate() {
             let abs = start_index + batch_start + offset;
             let bytes = encode(entity)?;
-            pipeline.cmd("SET").arg(format!("{prefix}{abs}")).arg(bytes);
+            cmd.arg(format!("{prefix}{abs}")).arg(bytes);
         }
-        pipeline
-            .query::<()>(con)
-            .map_err(|e| format!("Valkey pipeline SET {prefix}*: {e}"))?;
+        cmd.query::<()>(con)
+            .map_err(|e| format!("Valkey MSET {prefix}*: {e}"))?;
     }
     Ok(())
 }
@@ -468,8 +479,9 @@ pub fn load_all(con: &mut Connection) -> Result<GameData, String> {
     let bad_names: Vec<String> = load_entity(con, BADNAMES_KEY)?;
     let bad_words: Vec<String> = load_entity(con, BADWORDS_KEY)?;
     let message_of_the_day: String = con
-        .get(core::motd::MOTD_KEY)
-        .map_err(|e| format!("Valkey GET game:motd: {e}"))?;
+        .get::<_, Option<String>>(core::motd::MOTD_KEY)
+        .map_err(|e| format!("Valkey GET {}: {e}", core::motd::MOTD_KEY))?
+        .unwrap_or_default();
     log::info!(
         "  Loaded {} bad names, {} bad words, motd ({} chars).",
         bad_names.len(),
@@ -658,14 +670,13 @@ pub fn save_map_range(
 
     for (offset, band) in map.chunks_exact(MAP_CHUNK_BAND_TILES).enumerate() {
         let cy = first_cy + offset;
-        let mut pipeline = pipe();
+        let mut cmd = redis::cmd("MSET");
         for cx in 0..MAP_CHUNKS_X {
             let bytes = encode_map_chunk(&gather_chunk(band, cx)).map_err(|e| e.to_string())?;
-            pipeline.cmd("SET").arg(map_chunk_key(cx, cy)).arg(bytes);
+            cmd.arg(map_chunk_key(cx, cy)).arg(bytes);
         }
-        pipeline
-            .query::<()>(con)
-            .map_err(|e| format!("Valkey pipeline SET {MAP_CHUNK_KEY_PREFIX}*:{cy}: {e}"))?;
+        cmd.query::<()>(con)
+            .map_err(|e| format!("Valkey MSET {MAP_CHUNK_KEY_PREFIX}*:{cy}: {e}"))?;
     }
     Ok(())
 }

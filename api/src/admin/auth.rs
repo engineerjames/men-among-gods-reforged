@@ -33,6 +33,9 @@ const FAILURE_WINDOW: Duration = Duration::from_secs(60);
 /// Lockout duration applied once an IP exceeds [`FAILURE_THRESHOLD`].
 const FAILURE_LOCKOUT: Duration = Duration::from_secs(600);
 
+/// Number of tracked IPs that triggers pruning of expired entries.
+const TRACKER_PRUNE_THRESHOLD: usize = 1024;
+
 /// Shared admin middleware state.
 #[derive(Clone)]
 pub struct AdminState {
@@ -126,6 +129,15 @@ fn evaluate_guard(
         .trackers
         .lock()
         .expect("admin trackers poisoned");
+    if trackers.len() >= TRACKER_PRUNE_THRESHOLD {
+        trackers.retain(|_, tracker| {
+            tracker.locked_until.is_some_and(|until| now < until)
+                || tracker
+                    .failures
+                    .iter()
+                    .any(|ts| now.saturating_duration_since(*ts) < FAILURE_WINDOW)
+        });
+    }
     let entry = trackers.entry(ip).or_default();
 
     // 1. Lockout check.

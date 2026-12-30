@@ -3,6 +3,7 @@
 use crate::ApiState;
 use crate::admin::valkey_helpers::{
     bad_request, enqueue_action, generate_request_id, internal_error, now_secs, read_action_status,
+    validate_request_id,
 };
 use axum::Json;
 use axum::extract::{Query, State};
@@ -77,8 +78,8 @@ pub(crate) async fn get_world_action_status(
     State(state): State<ApiState>,
     Query(q): Query<WorldActionStatusQuery>,
 ) -> Response {
-    if q.request_id.is_empty() {
-        return bad_request("missing_request_id", "Provide ?request_id=<id>");
+    if let Err(resp) = validate_request_id(&q.request_id) {
+        return *resp;
     }
 
     let key = world_action_status_key(&q.request_id);
