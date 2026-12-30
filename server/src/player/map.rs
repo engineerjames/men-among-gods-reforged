@@ -1,9 +1,10 @@
 use core::{
     constants::{
-        CharacterFlags, DANGER_GLYPH_MASK, DangerGlyph, INFRARED, INJURED, INJURED1, INJURED2,
-        INVIS, IS_GRAVE, ISCHAR, ISITEM, ISUSABLE, ItemFlags, MF_GFX_CMAGIC, MF_GFX_DEATH,
-        MF_GFX_EMAGIC, MF_GFX_GMAGIC, MF_GFX_INJURED, MF_GFX_INJURED1, MF_GFX_INJURED2,
-        MF_GFX_TOMB, MF_UWATER, STONED, STUNNED, UWATER,
+        CMAGIC, CharacterFlags, DANGER_GLYPH_MASK, DEATH, DangerGlyph, EMAGIC, GMAGIC, INFRARED,
+        INJURED, INJURED1, INJURED2, INVIS, IS_GRAVE, ISCHAR, ISITEM, ISUSABLE, ItemFlags,
+        MF_GFX_CMAGIC, MF_GFX_DEATH, MF_GFX_EMAGIC, MF_GFX_GMAGIC, MF_GFX_INJURED, MF_GFX_INJURED1,
+        MF_GFX_INJURED2, MF_GFX_TOMB, MF_UWATER, SERVER_MAPX, SERVER_MAPY, STONED, STUNNED, TILEX,
+        TILEY, TOMB, UWATER, VISI_CENTER, VISI_STRIDE,
     },
     logout_reasons::LogoutReason,
     server_commands::ServerCommandType,
@@ -13,12 +14,39 @@ use crate::{
     driver,
     game_state::GameState,
     helpers,
-    player::{connection::plr_logout, update::PlayerUpdateCtx},
+    player::{
+        connection::plr_logout,
+        update::{self, PlayerUpdateCtx},
+    },
     server::ServerPlayer,
 };
 
-#[cfg(test)]
-use crate::player::update;
+/// Item template IDs whose wearers are exempt from `MF_NOMAGIC` zones.
+const NOMAGIC_EXEMPT_ITEMS: [u16; 2] = [466, 481];
+
+/// Contiguous server map flags for injury overlays (bits 32..=34 -> client bits 0..=2).
+const MF_GFX_INJURED_MASK: u64 = MF_GFX_INJURED | MF_GFX_INJURED1 | MF_GFX_INJURED2;
+
+/// Contiguous server map flags for tomb/death/magic overlays (bits 35..=53 -> client bits 12..=30).
+const MF_GFX_SHIFTED_MASK: u64 =
+    MF_GFX_TOMB | MF_GFX_DEATH | MF_GFX_EMAGIC | MF_GFX_GMAGIC | MF_GFX_CMAGIC;
+
+const _: () = {
+    assert!((MF_GFX_INJURED >> 32) as u32 == INJURED);
+    assert!((MF_GFX_INJURED1 >> 32) as u32 == INJURED1);
+    assert!((MF_GFX_INJURED2 >> 32) as u32 == INJURED2);
+    assert!((MF_GFX_TOMB >> 23) as u32 == TOMB);
+    assert!((MF_GFX_DEATH >> 23) as u32 == DEATH);
+    assert!((MF_GFX_EMAGIC >> 23) as u32 == EMAGIC);
+    assert!((MF_GFX_GMAGIC >> 23) as u32 == GMAGIC);
+    assert!((MF_GFX_CMAGIC >> 23) as u32 == CMAGIC);
+};
+
+/// Linear index into `GameState::map` / `WorldView::map` for `(x, y)`.
+#[inline]
+fn map_index(x: i32, y: i32) -> usize {
+    (x as usize) + (y as usize) * SERVER_MAPX as usize
+}
 
 /// Client-side map tile
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -114,12 +142,19 @@ fn danger_glyph_for(
 /// * `gs` - Active game state used to update map occupancy and lighting.
 /// * `cn` - Character index to remove from the map
 pub fn plr_map_remove(gs: &mut GameState, cn: usize) {
-    let ch = gs.characters[cn];
-    let m = (ch.x as usize) + (ch.y as usize) * core::constants::SERVER_MAPX as usize;
-    let to_m = (ch.tox as usize) + (ch.toy as usize) * core::constants::SERVER_MAPX as usize;
-    let light = ch.light;
-    let (x, y) = (ch.x, ch.y);
-    let is_body = (ch.flags & CharacterFlags::Body.bits()) != 0;
+    let (x, y, tox, toy, light, is_body) = {
+        let ch = &gs.characters[cn];
+        (
+            i32::from(ch.x),
+            i32::from(ch.y),
+            i32::from(ch.tox),
+            i32::from(ch.toy),
+            ch.light,
+            (ch.flags & CharacterFlags::Body.bits()) != 0,
+        )
+    };
+    let m = map_index(x, y);
+    let to_m = map_index(tox, toy);
 
     // Only release slots this character actually holds. `check_valid` relocates
     // a character whose tile is owned by someone else; clearing unconditionally
@@ -131,18 +166,43 @@ pub fn plr_map_remove(gs: &mut GameState, cn: usize) {
         gs.map[to_m].to_ch = 0;
     }
     if light != 0 {
-        gs.do_add_light(i32::from(x), i32::from(y), -i32::from(light));
+        gs.do_add_light(x, y, -i32::from(light));
     }
     if !is_body {
         let in_id = gs.map[m].it;
         if in_id != 0 {
-            let has_step_action = (gs.items[in_id as usize].flags
-                & core::constants::ItemFlags::IF_STEPACTION.bits())
-                != 0;
+            let has_step_action =
+                (gs.items[in_id as usize].flags & ItemFlags::IF_STEPACTION.bits()) != 0;
             if has_step_action {
                 driver::step_driver_remove(gs, cn, in_id as usize);
             }
         }
+    }
+}
+
+/// Relocates `cn` after a step-action driver redirects or bounces them off
+/// `from_m`, clearing active actions and restoring map occupancy and light at
+/// `(dest_x, dest_y)`.
+fn relocate_after_step(gs: &mut GameState, cn: usize, from_m: usize, dest_x: i32, dest_y: i32) {
+    gs.map[from_m].to_ch = 0;
+
+    let light = {
+        let ch = &mut gs.characters[cn];
+        ch.x = dest_x as i16;
+        ch.y = dest_y as i16;
+        ch.use_nr = 0;
+        ch.skill_nr = 0;
+        ch.attack_cn = 0;
+        ch.goto_x = 0;
+        ch.goto_y = 0;
+        ch.misc_action = 0;
+        ch.light
+    };
+
+    gs.map[map_index(dest_x, dest_y)].ch = cn as u32;
+
+    if light != 0 {
+        gs.do_add_light(dest_x, dest_y, i32::from(light));
     }
 }
 
@@ -161,14 +221,12 @@ pub fn plr_map_remove(gs: &mut GameState, cn: usize) {
 /// * `gs` - Active game state used for map transitions and tile effects.
 /// * `cn` - Character index to place on the map
 pub fn plr_map_set(gs: &mut GameState, cn: usize) {
-    let (x, y, flags, light) = (
-        gs.characters[cn].x,
-        gs.characters[cn].y,
-        gs.characters[cn].flags,
-        gs.characters[cn].light,
-    );
+    let (x, y, flags, light) = {
+        let ch = &gs.characters[cn];
+        (i32::from(ch.x), i32::from(ch.y), ch.flags, ch.light)
+    };
 
-    let m = (x as usize) + (y as usize) * core::constants::SERVER_MAPX as usize;
+    let m = map_index(x, y);
     let is_body = (flags & CharacterFlags::Body.bits()) != 0;
     let is_player = (flags & CharacterFlags::Player.bits()) != 0;
 
@@ -176,93 +234,55 @@ pub fn plr_map_set(gs: &mut GameState, cn: usize) {
         // Check for step action
         let in_id = gs.map[m].it;
         if in_id != 0 {
-            let has_step_action = (gs.items[in_id as usize].flags
-                & core::constants::ItemFlags::IF_STEPACTION.bits())
-                != 0;
+            let has_step_action =
+                (gs.items[in_id as usize].flags & ItemFlags::IF_STEPACTION.bits()) != 0;
 
             if has_step_action {
                 // Call step_driver and handle return values per original C++ logic
-                let ret = driver::step_driver(gs, cn, in_id as usize);
+                let mut ret = driver::step_driver(gs, cn, in_id as usize);
 
                 if ret == 1 {
-                    gs.map[m].to_ch = 0;
-
-                    // compute destination: x + (x - frx), y + (y - fry)
-                    let (cx, cy, frx, fry, light) = (
-                        i32::from(gs.characters[cn].x),
-                        i32::from(gs.characters[cn].y),
-                        i32::from(gs.characters[cn].frx),
-                        i32::from(gs.characters[cn].fry),
-                        gs.characters[cn].light,
-                    );
-
+                    let (cx, cy, frx, fry) = {
+                        let ch = &gs.characters[cn];
+                        (
+                            i32::from(ch.x),
+                            i32::from(ch.y),
+                            i32::from(ch.frx),
+                            i32::from(ch.fry),
+                        )
+                    };
                     let nx = cx + (cx - frx);
                     let ny = cy + (cy - fry);
 
-                    let idx = (nx as usize) + (ny as usize) * core::constants::SERVER_MAPX as usize;
-                    let target_empty = gs.map[idx].ch == 0;
-
-                    if target_empty {
-                        gs.characters[cn].x = nx as i16;
-                        gs.characters[cn].y = ny as i16;
-                        gs.characters[cn].use_nr = 0;
-                        gs.characters[cn].skill_nr = 0;
-                        gs.characters[cn].attack_cn = 0;
-                        gs.characters[cn].goto_x = 0;
-                        gs.characters[cn].goto_y = 0;
-                        gs.characters[cn].misc_action = 0;
-
-                        let idx =
-                            (nx as usize) + (ny as usize) * core::constants::SERVER_MAPX as usize;
-                        gs.map[idx].ch = cn as u32;
-
-                        if light != 0 {
-                            gs.do_add_light(nx, ny, i32::from(light));
-                        }
-
+                    let in_bounds =
+                        (0..SERVER_MAPX).contains(&nx) && (0..SERVER_MAPY).contains(&ny);
+                    if in_bounds && gs.map[map_index(nx, ny)].ch == 0 {
+                        relocate_after_step(gs, cn, m, nx, ny);
                         return;
                     }
+                    // Occupied or out-of-bounds push-through falls back to bouncing
+                    // the character to `(frx, fry)`, matching legacy `svr_act.cpp`.
+                    ret = -1;
                 }
 
                 if ret == -1 {
-                    gs.map[m].to_ch = 0;
-
-                    let (frx, fry, light) = (
+                    let (frx, fry) = (
                         i32::from(gs.characters[cn].frx),
                         i32::from(gs.characters[cn].fry),
-                        gs.characters[cn].light,
                     );
-
-                    gs.characters[cn].x = frx as i16;
-                    gs.characters[cn].y = fry as i16;
-                    gs.characters[cn].use_nr = 0;
-                    gs.characters[cn].skill_nr = 0;
-                    gs.characters[cn].attack_cn = 0;
-                    gs.characters[cn].goto_x = 0;
-                    gs.characters[cn].goto_y = 0;
-                    gs.characters[cn].misc_action = 0;
-
-                    let idx =
-                        (frx as usize) + (fry as usize) * core::constants::SERVER_MAPX as usize;
-                    gs.map[idx].ch = cn as u32;
-
-                    if light != 0 {
-                        gs.do_add_light(frx, fry, i32::from(light));
-                    }
-
+                    relocate_after_step(gs, cn, m, frx, fry);
                     return;
                 }
 
                 if ret == 2 {
                     // TELEPORT_SUCCESS: just add light and return
-                    let (tx, ty, current_light) = (
-                        gs.characters[cn].x,
-                        gs.characters[cn].y,
-                        gs.characters[cn].light,
-                    );
+                    let (tx, ty, current_light) = {
+                        let ch = &gs.characters[cn];
+                        (i32::from(ch.x), i32::from(ch.y), ch.light)
+                    };
 
                     if current_light != 0 {
-                        gs.do_add_light(i32::from(tx), i32::from(ty), i32::from(current_light));
+                        gs.do_add_light(tx, ty, i32::from(current_light));
                     }
                     return;
                 }
@@ -285,20 +305,15 @@ pub fn plr_map_set(gs: &mut GameState, cn: usize) {
 
         // Check for no magic zone, respect items that exempt char from nomagic
         let is_nomagic = (gs.map[m].flags & u64::from(core::constants::MF_NOMAGIC)) != 0;
+        let exempt_from_nomagic = NOMAGIC_EXEMPT_ITEMS
+            .iter()
+            .any(|&item_temp| gs.char_wears_item(cn, item_temp));
 
-        let wears_466 = gs.char_wears_item(cn, 466);
-        let wears_481 = gs.char_wears_item(cn, 481);
-
-        if is_nomagic && !wears_466 && !wears_481 {
+        if is_nomagic && !exempt_from_nomagic {
             // Match original behavior: only apply/remove spells and log once
             // when entering a no-magic tile (i.e., on flag transition).
-            let mut became_nomagic = false;
             if (gs.characters[cn].flags & CharacterFlags::NoMagic.bits()) == 0 {
                 gs.characters[cn].flags |= CharacterFlags::NoMagic.bits();
-                became_nomagic = true;
-            }
-
-            if became_nomagic {
                 driver::remove_spells(gs, cn);
                 gs.do_character_log(
                     cn,
@@ -306,21 +321,14 @@ pub fn plr_map_set(gs: &mut GameState, cn: usize) {
                     "You feel your magic fail.\n",
                 );
             }
-        } else {
-            let mut was_nomagic = false;
-            if (gs.characters[cn].flags & CharacterFlags::NoMagic.bits()) != 0 {
-                gs.characters[cn].flags &= !CharacterFlags::NoMagic.bits();
-                gs.characters[cn].set_do_update_flags();
-                was_nomagic = true;
-            }
-
-            if was_nomagic {
-                gs.do_character_log(
-                    cn,
-                    core::types::FontColor::Red,
-                    "You feel your magic return.\n",
-                );
-            }
+        } else if (gs.characters[cn].flags & CharacterFlags::NoMagic.bits()) != 0 {
+            gs.characters[cn].flags &= !CharacterFlags::NoMagic.bits();
+            gs.characters[cn].set_do_update_flags();
+            gs.do_character_log(
+                cn,
+                core::types::FontColor::Red,
+                "You feel your magic return.\n",
+            );
         }
     }
 
@@ -330,7 +338,7 @@ pub fn plr_map_set(gs: &mut GameState, cn: usize) {
 
     if !is_body {
         if light != 0 {
-            gs.do_add_light(i32::from(x), i32::from(y), i32::from(light));
+            gs.do_add_light(x, y, i32::from(light));
         }
 
         // Check for death trap
@@ -352,59 +360,11 @@ pub fn plr_map_set(gs: &mut GameState, cn: usize) {
         }
     }
 
-    gs.do_area_notify(
-        cn as i32,
-        0,
-        i32::from(x),
-        i32::from(y),
-        i32::from(core::constants::NT_SEE),
-        cn as i32,
-        0,
-        0,
-        0,
-    );
+    super::notify_character_tile(gs, cn);
 }
 
-/// Legacy entry point: build and send the player's visible map.
-///
-/// Production runs the context form via `update::run_player_updates`; this
-/// shim keeps the `(gs, nr)` call shape for unit tests.
-///
-/// # Arguments
-///
-/// * `gs` - Active game state.
-/// * `nr` - Player slot index requesting the map update.
-#[cfg(test)]
-pub fn plr_getmap(gs: &mut GameState, nr: usize) {
-    plr_getmap_complete(gs, nr);
-}
-
-/// Builds and sends the complete visible map snapshot for a player.
-///
-/// # Arguments
-///
-/// * `gs` - Active game state containing player map caches and world tiles.
-/// * `nr` - Player slot index requesting the complete map update.
-///
-/// # Panics
-///
-/// * Panics if `nr`, the player's character index, or a calculated map index is invalid.
-#[cfg(test)]
-pub fn plr_getmap_complete(gs: &mut GameState, nr: usize) {
-    update::with_player_ctx(gs, nr, plr_getmap_ctx);
-}
-
-/// Context form of [`plr_getmap`]; runs on a tick worker.
-///
-/// # Arguments
-///
-/// * `ctx` - Per-player update context.
-pub fn plr_getmap_ctx(ctx: &mut PlayerUpdateCtx) {
-    plr_getmap_complete_ctx(ctx);
-}
-
-/// Context form of [`plr_getmap_complete`]: rebuilds the player's `smap`
-/// from the shared world without touching any other player.
+/// Rebuilds the player's visible map (`smap`) and light-source list from the
+/// shared world without touching any other player.
 ///
 /// # Arguments
 ///
@@ -413,10 +373,9 @@ pub fn plr_getmap_ctx(ctx: &mut PlayerUpdateCtx) {
 /// # Panics
 ///
 /// * Panics if the player's character index or a calculated map index is invalid.
-pub fn plr_getmap_complete_ctx(ctx: &mut PlayerUpdateCtx) {
+pub fn plr_getmap(ctx: &mut PlayerUpdateCtx) {
     let cn = ctx.cn;
     let world = ctx.world;
-    let daylight_changed = ctx.player.last_dlight != world.globals.dlight;
 
     const YSCUT: i32 = 3;
     const YECUT: i32 = 1;
@@ -424,10 +383,20 @@ pub fn plr_getmap_complete_ctx(ctx: &mut PlayerUpdateCtx) {
     const XECUT: i32 = 2;
 
     let viewer = &world.characters[cn];
-    let ys = i32::from(viewer.y) - (core::constants::TILEY as i32 / 2) + YSCUT;
-    let ye = i32::from(viewer.y) + (core::constants::TILEY as i32 / 2) - YECUT;
-    let xs = i32::from(viewer.x) - (core::constants::TILEX as i32 / 2) + XSCUT;
-    let xe = i32::from(viewer.x) + (core::constants::TILEX as i32 / 2) - XECUT;
+    let ys = i32::from(viewer.y) - (TILEY as i32 / 2) + YSCUT;
+    let ye = i32::from(viewer.y) + (TILEY as i32 / 2) - YECUT;
+    let xs = i32::from(viewer.x) - (TILEX as i32 / 2) + XSCUT;
+    let xe = i32::from(viewer.x) + (TILEX as i32 / 2) - XECUT;
+
+    // Light depends on the viewer only through these values, so resolve them
+    // once instead of re-reading the character on all ~5.8k tiles.
+    let dlight = world.globals.dlight;
+    let percept = i32::from(viewer.skill[core::skills::SK_PERCEPT][5]);
+    let infrared = viewer.flags & CharacterFlags::Infrared.bits() != 0;
+    let percept_scale = percept.min(10);
+    let lighting_changed = ctx.player.last_dlight != dlight
+        || ctx.player.last_percept != percept
+        || ctx.player.last_infrared != infrared;
 
     let current_x = i32::from(viewer.x);
     let current_y = i32::from(viewer.y);
@@ -436,7 +405,7 @@ pub fn plr_getmap_complete_ctx(ctx: &mut PlayerUpdateCtx) {
         current_y,
         current_x + 1,
         current_y + 1,
-        (core::constants::TILEX / 2) as i32, // TODO: Re-evaluate if this is the right size...
+        update::VIEW_SIGHT_RADIUS,
     );
 
     let mut do_all = false;
@@ -457,27 +426,15 @@ pub fn plr_getmap_complete_ctx(ctx: &mut PlayerUpdateCtx) {
         ..core::types::Map::default()
     };
 
-    // Light depends on the viewer only through these three values, so resolve
-    // them once instead of re-reading the character on all ~5.8k tiles.
-    let dlight = world.globals.dlight;
-    let percept = i32::from(viewer.skill[core::skills::SK_PERCEPT][5]);
-    let infrared = viewer.flags & CharacterFlags::Infrared.bits() != 0;
-    let percept_scale = std::cmp::min(percept, 10);
-
     ctx.player.light_sources.clear();
 
-    let mut n = (YSCUT * core::constants::TILEX as i32 + XSCUT) as usize;
+    let mut n = (YSCUT * TILEX as i32 + XSCUT) as usize;
     let mut y = ys;
-    let mut infra;
     while y < ye {
         let mut x = xs;
         while x < xe {
             // If we're outside the map, render the default empty tile and never touch map[]
-            if x < 0
-                || y < 0
-                || x >= core::constants::SERVER_MAPX
-                || y >= core::constants::SERVER_MAPY
-            {
+            if x < 0 || y < 0 || x >= SERVER_MAPX || y >= SERVER_MAPY {
                 let needs_update =
                     do_all || ctx.player.xmap[n] != empty_map || ctx.player.smap[n] != empty_cmap;
                 if needs_update {
@@ -490,10 +447,10 @@ pub fn plr_getmap_complete_ctx(ctx: &mut PlayerUpdateCtx) {
                 continue;
             }
 
-            let mi = (x + y * core::constants::SERVER_MAPX) as usize;
+            let mi = map_index(x, y);
 
             let map_m = world.map[mi];
-            if daylight_changed
+            if lighting_changed
                 || do_all
                 || map_m.it != 0
                 || map_m.ch as usize != 0
@@ -515,39 +472,17 @@ pub fn plr_getmap_complete_ctx(ctx: &mut PlayerUpdateCtx) {
                 &mut ctx.player.light_sources,
             );
 
-            let tmp = if map_m.flags & u64::from(core::constants::MF_INDOORS) == 0 {
-                dlight
-            } else {
-                (dlight * i32::from(map_m.dlight)) / 256
-            };
-            let ambient = adjust_viewer_light(
-                tmp,
+            let own_tile = map_m.ch as usize == cn;
+            let tmp = update::tile_daylight(&map_m, dlight);
+            let ambient = adjust_viewer_light(tmp, percept, percept_scale, infrared, own_tile);
+            let light = adjust_viewer_light(
+                std::cmp::max(i32::from(map_m.light), tmp),
                 percept,
                 percept_scale,
                 infrared,
-                map_m.ch as usize == cn,
+                own_tile,
             );
-
-            let mut light = std::cmp::max(i32::from(map_m.light), tmp);
-
-            // Inlined `do_character_calculate_light` using the hoisted values.
-            if light == 0 && percept > 150 {
-                light = 1;
-            }
-            light = light * percept_scale / 10;
-            if light > 255 {
-                light = 255;
-            }
-            if infrared && light < 5 {
-                light = 5;
-            }
-
-            infra = light <= 5 && infrared;
-
-            // Everyone sees themselves at least
-            if light == 0 && map_m.ch as usize == cn {
-                light = 1;
-            }
+            let infra = light <= 5 && infrared;
 
             // no light, nothing visible
             if light == 0 {
@@ -570,54 +505,10 @@ pub fn plr_getmap_complete_ctx(ctx: &mut PlayerUpdateCtx) {
 
             {
                 let map_flags = map_m.flags;
-                if map_flags
-                    & (MF_GFX_INJURED
-                        | MF_GFX_INJURED1
-                        | MF_GFX_INJURED2
-                        | MF_GFX_DEATH
-                        | MF_GFX_TOMB
-                        | MF_GFX_EMAGIC
-                        | MF_GFX_GMAGIC
-                        | MF_GFX_CMAGIC
-                        | u64::from(MF_UWATER))
-                    != 0
-                {
-                    if map_flags & core::constants::MF_GFX_INJURED != 0 {
-                        tile.flags |= INJURED;
-                    }
-
-                    if map_flags & core::constants::MF_GFX_INJURED1 != 0 {
-                        tile.flags |= INJURED1;
-                    }
-
-                    if map_flags & core::constants::MF_GFX_INJURED2 != 0 {
-                        tile.flags |= INJURED2;
-                    }
-
-                    if map_flags & core::constants::MF_GFX_DEATH != 0 {
-                        // TODO: Confirm shift
-                        tile.flags |= ((map_flags & MF_GFX_DEATH) >> 23) as u32;
-                    }
-
-                    if map_flags & core::constants::MF_GFX_TOMB != 0 {
-                        tile.flags |= ((map_flags & MF_GFX_TOMB) >> 23) as u32;
-                    }
-
-                    if map_flags & core::constants::MF_GFX_EMAGIC != 0 {
-                        tile.flags |= ((map_flags & MF_GFX_EMAGIC) >> 23) as u32;
-                    }
-
-                    if map_flags & core::constants::MF_GFX_GMAGIC != 0 {
-                        tile.flags |= ((map_flags & MF_GFX_GMAGIC) >> 23) as u32;
-                    }
-
-                    if map_flags & core::constants::MF_GFX_CMAGIC != 0 {
-                        tile.flags |= ((map_flags & MF_GFX_CMAGIC) >> 23) as u32;
-                    }
-
-                    if map_flags & u64::from(core::constants::MF_UWATER) != 0 {
-                        tile.flags |= UWATER;
-                    }
+                tile.flags |= ((map_flags & MF_GFX_INJURED_MASK) >> 32) as u32;
+                tile.flags |= ((map_flags & MF_GFX_SHIFTED_MASK) >> 23) as u32;
+                if map_flags & u64::from(MF_UWATER) != 0 {
+                    tile.flags |= UWATER;
                 }
 
                 if infra {
@@ -635,30 +526,29 @@ pub fn plr_getmap_complete_ctx(ctx: &mut PlayerUpdateCtx) {
                 let item = map_m.it as usize;
                 if item != 0
                     && item < world.items.len()
-                    && world.items[item].flags & core::constants::ItemFlags::IF_SIGHTBLOCK.bits()
-                        != 0
+                    && world.items[item].flags & ItemFlags::IF_SIGHTBLOCK.bits() != 0
                 {
                     tile.flags2 |= core::constants::MF_SIGHTBLOCK;
                 }
 
-                let rel_x = x - current_x + core::constants::VISI_CENTER;
-                let rel_y = y - current_y + core::constants::VISI_CENTER;
-                let edge = core::constants::VISI_STRIDE as i32 - 1;
+                let rel_x = x - current_x + VISI_CENTER;
+                let rel_y = y - current_y + VISI_CENTER;
+                let edge = VISI_STRIDE as i32 - 1;
 
                 let visible = if rel_x <= 0 || rel_x >= edge || rel_y <= 0 || rel_y >= edge {
                     false
                 } else {
-                    let tmp_vis = rel_x as usize + rel_y as usize * core::constants::VISI_STRIDE;
+                    let tmp_vis = rel_x as usize + rel_y as usize * VISI_STRIDE;
                     let see = &*ctx.see;
                     see.vis[tmp_vis] != 0
-                        || see.vis[tmp_vis + core::constants::VISI_STRIDE] != 0
-                        || see.vis[tmp_vis - core::constants::VISI_STRIDE] != 0
+                        || see.vis[tmp_vis + VISI_STRIDE] != 0
+                        || see.vis[tmp_vis - VISI_STRIDE] != 0
                         || see.vis[tmp_vis + 1] != 0
-                        || see.vis[tmp_vis + 1 + core::constants::VISI_STRIDE] != 0
-                        || see.vis[tmp_vis + 1 - core::constants::VISI_STRIDE] != 0
+                        || see.vis[tmp_vis + 1 + VISI_STRIDE] != 0
+                        || see.vis[tmp_vis + 1 - VISI_STRIDE] != 0
                         || see.vis[tmp_vis - 1] != 0
-                        || see.vis[tmp_vis - 1 + core::constants::VISI_STRIDE] != 0
-                        || see.vis[tmp_vis - 1 - core::constants::VISI_STRIDE] != 0
+                        || see.vis[tmp_vis - 1 + VISI_STRIDE] != 0
+                        || see.vis[tmp_vis - 1 - VISI_STRIDE] != 0
                 };
 
                 if !visible {
@@ -726,14 +616,15 @@ pub fn plr_getmap_complete_ctx(ctx: &mut PlayerUpdateCtx) {
                 let item_on_m = if map_m.it == 0 {
                     None
                 } else {
-                    Some(&world.items[map_m.it as usize])
+                    Some((map_m.it as usize, &world.items[map_m.it as usize]))
                 };
                 if map_m.fsprite != 0 {
                     tile.it_sprite = map_m.fsprite as i16;
                     tile.it_status = 0;
-                } else if let Some(item) =
-                    item_on_m.filter(|item| item.flags & ItemFlags::IF_HIDDEN.bits() == 0)
-                {
+                } else if let Some((_, item)) = item_on_m.filter(|&(item_idx, item)| {
+                    item.flags & (ItemFlags::IF_TAKE.bits() | ItemFlags::IF_HIDDEN.bits()) == 0
+                        || (visible && ctx.char_can_see_item(item_idx) != 0)
+                }) {
                     if item.active != 0 {
                         tile.it_sprite = item.sprite[1];
                         tile.it_status = item.status[1];
@@ -775,9 +666,9 @@ pub fn plr_getmap_complete_ctx(ctx: &mut PlayerUpdateCtx) {
         n += (XSCUT + XECUT) as usize;
     }
 
-    ctx.player.vx = ctx.see.x;
-    ctx.player.vy = ctx.see.y;
-    ctx.player.last_dlight = world.globals.dlight;
+    ctx.player.last_dlight = dlight;
+    ctx.player.last_percept = percept;
+    ctx.player.last_infrared = infrared;
 }
 
 /// Most light sources sent in one `SV_SETLIGHTSOURCES` packet.
@@ -797,6 +688,7 @@ const MAX_LIGHT_SOURCES: usize = 1024;
 /// # Returns
 ///
 /// * Adjusted light in `0..=255`.
+#[inline]
 fn adjust_viewer_light(
     light: i32,
     percept: i32,
@@ -804,14 +696,7 @@ fn adjust_viewer_light(
     infrared: bool,
     own_tile: bool,
 ) -> i32 {
-    let mut light = light;
-    if light == 0 && percept > 150 {
-        light = 1;
-    }
-    light = (light * percept_scale / 10).min(255);
-    if infrared && light < 5 {
-        light = 5;
-    }
+    let mut light = update::calculate_light_with(light, percept, percept_scale, infrared);
     if light == 0 && own_tile {
         light = 1;
     }
@@ -878,7 +763,7 @@ fn collect_light_sources(
 /// # Arguments
 ///
 /// * `ctx` - Per-player update context.
-pub fn plr_change_light_sources_ctx(ctx: &mut PlayerUpdateCtx) {
+pub fn plr_change_light_sources(ctx: &mut PlayerUpdateCtx) {
     if ctx.player.light_sources == ctx.player.sent_light_sources {
         return;
     }
@@ -1038,24 +923,13 @@ fn cl_light_send(ctx: &mut PlayerUpdateCtx, channel: LightChannel, start: usize,
     ctx.xsend(&buf, 4 + count);
 }
 
-/// Send light updates for all changed tiles
-///
-/// # Arguments
-///
-/// * `gs` - Active game state used by this function.
-/// * `nr` - Numeric identifier used by this function.
-#[cfg(test)]
-pub fn plr_change_light(gs: &mut GameState, nr: usize) {
-    update::with_player_ctx(gs, nr, plr_change_light_ctx);
-}
-
-/// Context form of [`plr_change_light`]: sends stale total and ambient light.
+/// Sends stale total and ambient light runs to the client.
 ///
 /// # Arguments
 ///
 /// * `ctx` - Per-player update context.
-pub fn plr_change_light_ctx(ctx: &mut PlayerUpdateCtx) {
-    let total = core::constants::TILEX * core::constants::TILEY;
+pub fn plr_change_light(ctx: &mut PlayerUpdateCtx) {
+    let total = TILEX * TILEY;
 
     for channel in [LightChannel::Total, LightChannel::Ambient] {
         let mut n = 0;
@@ -1072,7 +946,7 @@ pub fn plr_change_light_ctx(ctx: &mut PlayerUpdateCtx) {
 }
 
 /// Whether two tiles differ in anything `SV_SETMAP` carries (light channels
-/// are synced separately by [`plr_change_light_ctx`]).
+/// are synced separately by [`plr_change_light`]).
 ///
 /// # Arguments
 ///
@@ -1094,267 +968,188 @@ fn map_content_differs(c: &CMap, s: &CMap) -> bool {
     }
 }
 
-/// Send map tile content updates for all changed tiles
-///
-/// # Arguments
-///
-/// * `gs` - Active game state used by this function.
-/// * `nr` - Numeric identifier used by this function.
-#[cfg(test)]
-pub fn plr_change_map(gs: &mut GameState, nr: usize) {
-    update::with_player_ctx(gs, nr, plr_change_map_ctx);
-}
-
-/// Context form of [`plr_change_map`].
+/// Sends `SV_SETMAP` tile content updates for all changed tiles.
 ///
 /// # Arguments
 ///
 /// * `ctx` - Per-player update context.
-pub fn plr_change_map_ctx(ctx: &mut PlayerUpdateCtx) {
-    let total = core::constants::TILEX * core::constants::TILEY;
-    let mut lastn: i32 = -1;
+pub fn plr_change_map(ctx: &mut PlayerUpdateCtx) {
+    let total = TILEX * TILEY;
+    let mut lastn: Option<usize> = None;
     let mut n = 0;
 
     while n < total {
         // Find next difference (matching C++ fdiff behavior)
-        let next_diff = ctx.player.cmap[n..]
+        let Some(offset) = ctx.player.cmap[n..]
             .iter()
             .zip(ctx.player.smap[n..].iter())
-            .position(|(c, s)| map_content_differs(c, s));
+            .position(|(c, s)| map_content_differs(c, s))
+        else {
+            break;
+        };
+        n += offset;
 
-        match next_diff {
-            Some(offset) => {
-                n += offset;
-            }
-            None => {
-                break; // No more differences
-            }
+        // Build update packet and sync client tile copy.
+        // Max SV_SETMAP size is 4 + 2 + 4 + 4 + 2 + 1 + 4 + 6 + 1 = 28 bytes.
+        let mut buf = [0u8; 32];
+        let mut p: usize;
+
+        if let Some(prev) = lastn
+            && n - prev < 127
+        {
+            buf[0] = ServerCommandType::SetMap as u8 | ((n - prev) as u8);
+            p = 2;
+        } else {
+            buf[0] = ServerCommandType::SetMap as u8;
+            buf[2..4].copy_from_slice(&(n as u16).to_le_bytes());
+            p = 4;
         }
 
-        // Build update packet and modify player data
-        let updated = {
-            let mut buf: [u8; 256] = [0; 256];
-            let mut p: usize;
-
-            if lastn >= 0 && (n as i32 - lastn) < 127 && n as i32 > lastn {
-                buf[0] = ServerCommandType::SetMap as u8 | ((n as i32 - lastn) as u8);
-                buf[1] = 0;
-                p = 2;
-            } else {
-                buf[0] = ServerCommandType::SetMap as u8;
-                buf[1] = 0;
-                let n_bytes = (n as u16).to_le_bytes();
-                buf[2] = n_bytes[0];
-                buf[3] = n_bytes[1];
-                p = 4;
-            }
-
-            let cmap = &ctx.player.cmap[n];
-            let smap = &ctx.player.smap[n];
-
-            // Check each field and add to update if changed
-            if cmap.ba_sprite != smap.ba_sprite {
-                buf[1] |= 1;
-                let bytes = smap.ba_sprite.to_le_bytes();
-                buf[p] = bytes[0];
-                buf[p + 1] = bytes[1];
-                p += 2;
-            }
-
-            if cmap.flags != smap.flags {
-                buf[1] |= 2;
-                let bytes = smap.flags.to_le_bytes();
-                buf[p..p + 4].copy_from_slice(&bytes);
-                p += 4;
-            }
-
-            if cmap.flags2 != smap.flags2 {
-                buf[1] |= 4;
-                let bytes = smap.flags2.to_le_bytes();
-                buf[p..p + 4].copy_from_slice(&bytes);
-                p += 4;
-            }
-
-            if cmap.it_sprite != smap.it_sprite {
-                buf[1] |= 8;
-                let bytes = smap.it_sprite.to_le_bytes();
-                buf[p] = bytes[0];
-                buf[p + 1] = bytes[1];
-                p += 2;
-            }
-
-            if cmap.it_status != smap.it_status
-                && helpers::it_base_status(cmap.it_status)
-                    != helpers::it_base_status(smap.it_status)
-            {
-                buf[1] |= 16;
-                buf[p] = smap.it_status;
-                p += 1;
-            }
-
-            if cmap.ch_sprite != smap.ch_sprite
-                || (cmap.ch_status != smap.ch_status
-                    && helpers::ch_base_status(cmap.ch_status)
-                        != helpers::ch_base_status(smap.ch_status))
-                || cmap.ch_status2 != smap.ch_status2
-            {
-                buf[1] |= 32;
-                let bytes = smap.ch_sprite.to_le_bytes();
-                buf[p] = bytes[0];
-                buf[p + 1] = bytes[1];
-                p += 2;
-                buf[p] = smap.ch_status;
-                p += 1;
-                buf[p] = smap.ch_status2;
-                p += 1;
-            }
-
-            if cmap.ch_speed != smap.ch_speed
-                || cmap.ch_aspeed != smap.ch_aspeed
-                || cmap.ch_nr != smap.ch_nr
-                || cmap.ch_id != smap.ch_id
-            {
-                buf[1] |= 64;
-                let nr_bytes = smap.ch_nr.to_le_bytes();
-                buf[p] = nr_bytes[0];
-                buf[p + 1] = nr_bytes[1];
-                p += 2;
-                let id_bytes = smap.ch_id.to_le_bytes();
-                buf[p] = id_bytes[0];
-                buf[p + 1] = id_bytes[1];
-                p += 2;
-                buf[p] = smap.ch_speed;
-                p += 1;
-                buf[p] = smap.ch_aspeed;
-                p += 1;
-            }
-
-            if cmap.ch_proz != smap.ch_proz {
-                buf[1] |= 128;
-                buf[p] = smap.ch_proz;
-                p += 1;
-            }
-
-            // Only send if we actually found changes (matching C++ if (buf[1]))
-            let did_update = buf[1] != 0;
-            if did_update {
-                ctx.xsend(&buf, p);
-            }
-
-            // Light channels are owned by `plr_change_light_ctx`; overwriting
-            // them here would hide values the client never received.
-            let (light, ambient) = (ctx.player.cmap[n].light, ctx.player.cmap[n].ambient);
-            ctx.player.cmap[n] = ctx.player.smap[n];
-            ctx.player.cmap[n].light = light;
-            ctx.player.cmap[n].ambient = ambient;
-
-            did_update
+        let push_bytes = |buf: &mut [u8; 32], p: &mut usize, bytes: &[u8]| {
+            buf[*p..*p + bytes.len()].copy_from_slice(bytes);
+            *p += bytes.len();
         };
 
-        // Update lastn after the modification (matching C++ behavior)
+        let cmap = &ctx.player.cmap[n];
+        let smap = &ctx.player.smap[n];
+
+        // Check each field and add to update if changed
+        if cmap.ba_sprite != smap.ba_sprite {
+            buf[1] |= 1;
+            push_bytes(&mut buf, &mut p, &smap.ba_sprite.to_le_bytes());
+        }
+
+        if cmap.flags != smap.flags {
+            buf[1] |= 2;
+            push_bytes(&mut buf, &mut p, &smap.flags.to_le_bytes());
+        }
+
+        if cmap.flags2 != smap.flags2 {
+            buf[1] |= 4;
+            push_bytes(&mut buf, &mut p, &smap.flags2.to_le_bytes());
+        }
+
+        if cmap.it_sprite != smap.it_sprite {
+            buf[1] |= 8;
+            push_bytes(&mut buf, &mut p, &smap.it_sprite.to_le_bytes());
+        }
+
+        if cmap.it_status != smap.it_status
+            && helpers::it_base_status(cmap.it_status) != helpers::it_base_status(smap.it_status)
+        {
+            buf[1] |= 16;
+            push_bytes(&mut buf, &mut p, &[smap.it_status]);
+        }
+
+        if cmap.ch_sprite != smap.ch_sprite
+            || (cmap.ch_status != smap.ch_status
+                && helpers::ch_base_status(cmap.ch_status)
+                    != helpers::ch_base_status(smap.ch_status))
+            || cmap.ch_status2 != smap.ch_status2
+        {
+            buf[1] |= 32;
+            push_bytes(&mut buf, &mut p, &smap.ch_sprite.to_le_bytes());
+            push_bytes(&mut buf, &mut p, &[smap.ch_status, smap.ch_status2]);
+        }
+
+        if cmap.ch_speed != smap.ch_speed
+            || cmap.ch_aspeed != smap.ch_aspeed
+            || cmap.ch_nr != smap.ch_nr
+            || cmap.ch_id != smap.ch_id
+        {
+            buf[1] |= 64;
+            push_bytes(&mut buf, &mut p, &smap.ch_nr.to_le_bytes());
+            push_bytes(&mut buf, &mut p, &smap.ch_id.to_le_bytes());
+            push_bytes(&mut buf, &mut p, &[smap.ch_speed, smap.ch_aspeed]);
+        }
+
+        if cmap.ch_proz != smap.ch_proz {
+            buf[1] |= 128;
+            push_bytes(&mut buf, &mut p, &[smap.ch_proz]);
+        }
+
+        // Only send if we actually found changes (matching C++ if (buf[1]))
+        let updated = buf[1] != 0;
         if updated {
-            lastn = n as i32;
+            ctx.xsend(&buf, p);
+        }
+
+        // Light channels are owned by `plr_change_light`; overwriting them
+        // here would hide values the client never received.
+        let (light, ambient) = (ctx.player.cmap[n].light, ctx.player.cmap[n].ambient);
+        ctx.player.cmap[n] = ctx.player.smap[n];
+        ctx.player.cmap[n].light = light;
+        ctx.player.cmap[n].ambient = ambient;
+
+        if updated {
+            lastn = Some(n);
         }
 
         n += 1;
     }
 }
 
-/// Send position change to player with map scrolling
-///
-/// # Arguments
-///
-/// * `gs` - Active game state used by this function.
-/// * `nr` - Numeric identifier used by this function.
-/// * `cn` - Character index used by this function.
-#[cfg(test)]
-pub fn plr_change_position(gs: &mut GameState, nr: usize, cn: usize) {
-    update::with_player_ctx(gs, nr, |ctx| {
-        ctx.cn = cn;
-        plr_change_position_ctx(ctx);
-    });
-}
-
-/// Context form of [`plr_change_position`].
+/// Sends position change to the player with 1-tile map scrolling when applicable.
 ///
 /// # Arguments
 ///
 /// * `ctx` - Per-player update context.
-pub fn plr_change_position_ctx(ctx: &mut PlayerUpdateCtx) {
+pub fn plr_change_position(ctx: &mut PlayerUpdateCtx) {
     let ch = &ctx.world.characters[ctx.cn];
-    let x = ch.x;
-    let y = ch.y;
-    let cpl_x = ctx.player.cpl.x;
-    let cpl_y = ctx.player.cpl.y;
+    let x = i32::from(ch.x);
+    let y = i32::from(ch.y);
+    let dx = ctx.player.cpl.x - x;
+    let dy = ctx.player.cpl.y - y;
 
-    if i32::from(x) != cpl_x || i32::from(y) != cpl_y {
-        let mut buf: [u8; 16] = [0; 16];
-        let tilex = core::constants::TILEX;
-        let total = core::constants::TILEX * core::constants::TILEY;
-
-        if cpl_x == (i32::from(x) - 1) && cpl_y == i32::from(y) {
-            buf[0] = ServerCommandType::ScrollRight as u8;
-            ctx.xsend(&buf, 1);
-            ctx.player.cmap.copy_within(1..total, 0);
-        } else if cpl_x == (i32::from(x) + 1) && cpl_y == i32::from(y) {
-            buf[0] = ServerCommandType::ScrollLeft as u8;
-            ctx.xsend(&buf, 1);
-            ctx.player.cmap.copy_within(0..(total - 1), 1);
-        } else if cpl_x == i32::from(x) && cpl_y == (i32::from(y) - 1) {
-            buf[0] = ServerCommandType::ScrollDown as u8;
-            ctx.xsend(&buf, 1);
-            ctx.player.cmap.copy_within(tilex..total, 0);
-        } else if cpl_x == i32::from(x) && cpl_y == (i32::from(y) + 1) {
-            buf[0] = ServerCommandType::ScrollUp as u8;
-            ctx.xsend(&buf, 1);
-            ctx.player.cmap.copy_within(0..(total - tilex), tilex);
-        } else if cpl_x == (i32::from(x) + 1) && cpl_y == (i32::from(y) + 1) {
-            buf[0] = ServerCommandType::ScrollLeftUp as u8;
-            ctx.xsend(&buf, 1);
-            ctx.player
-                .cmap
-                .copy_within(0..(total - tilex - 1), tilex + 1);
-        } else if cpl_x == (i32::from(x) + 1) && cpl_y == (i32::from(y) - 1) {
-            buf[0] = ServerCommandType::ScrollLeftDown as u8;
-            ctx.xsend(&buf, 1);
-            ctx.player.cmap.copy_within((tilex - 1)..total, 0);
-        } else if cpl_x == (i32::from(x) - 1) && cpl_y == (i32::from(y) + 1) {
-            buf[0] = ServerCommandType::ScrollRightUp as u8;
-            ctx.xsend(&buf, 1);
-            ctx.player
-                .cmap
-                .copy_within(0..(total - tilex + 1), tilex - 1);
-        } else if cpl_x == (i32::from(x) - 1) && cpl_y == (i32::from(y) - 1) {
-            buf[0] = ServerCommandType::ScrollRightDown as u8;
-            ctx.xsend(&buf, 1);
-            let src_start = tilex + 1;
-            let count = total - tilex - 1;
-            ctx.player
-                .cmap
-                .copy_within(src_start..(src_start + count), 0);
-        }
-
-        // Every scroll above also moves the client's light sources; a jump
-        // sends no scroll and leaves them where they were.
-        let (dx, dy) = (cpl_x - i32::from(x), cpl_y - i32::from(y));
-        if dx.abs() <= 1 && dy.abs() <= 1 {
-            shift_sent_light_sources(&mut ctx.player.sent_light_sources, dx as i8, dy as i8);
-        }
-
-        ctx.player.cpl.x = i32::from(x);
-        ctx.player.cpl.y = i32::from(y);
-
-        buf[0] = ServerCommandType::SetOrigin as u8;
-        let ox: i16 = (i32::from(x) - (core::constants::TILEX as i32 / 2)) as i16;
-        let oy: i16 = (i32::from(y) - (core::constants::TILEY as i32 / 2)) as i16;
-        let ox_b = ox.to_le_bytes();
-        let oy_b = oy.to_le_bytes();
-        buf[1] = ox_b[0];
-        buf[2] = ox_b[1];
-        buf[3] = oy_b[0];
-        buf[4] = oy_b[1];
-        ctx.xsend(&buf, 5);
+    if dx == 0 && dy == 0 {
+        return;
     }
+
+    let scroll_cmd = match (dx, dy) {
+        (-1, 0) => Some(ServerCommandType::ScrollRight),
+        (1, 0) => Some(ServerCommandType::ScrollLeft),
+        (0, -1) => Some(ServerCommandType::ScrollDown),
+        (0, 1) => Some(ServerCommandType::ScrollUp),
+        (1, 1) => Some(ServerCommandType::ScrollLeftUp),
+        (1, -1) => Some(ServerCommandType::ScrollLeftDown),
+        (-1, 1) => Some(ServerCommandType::ScrollRightUp),
+        (-1, -1) => Some(ServerCommandType::ScrollRightDown),
+        _ => None,
+    };
+
+    if let Some(cmd) = scroll_cmd {
+        let total = TILEX * TILEY;
+        ctx.xsend(&[cmd as u8], 1);
+        let shift = dx as isize + dy as isize * TILEX as isize;
+        if shift > 0 {
+            let s = shift as usize;
+            ctx.player.cmap.copy_within(0..(total - s), s);
+        } else {
+            let s = shift.unsigned_abs();
+            ctx.player.cmap.copy_within(s..total, 0);
+        }
+        // Every scroll also moves the client's light sources; a jump sends no
+        // scroll and leaves them where they were.
+        shift_sent_light_sources(&mut ctx.player.sent_light_sources, dx as i8, dy as i8);
+    }
+
+    ctx.player.cpl.x = x;
+    ctx.player.cpl.y = y;
+
+    let ox = (x - (TILEX as i32 / 2)) as i16;
+    let oy = (y - (TILEY as i32 / 2)) as i16;
+    let ox_b = ox.to_le_bytes();
+    let oy_b = oy.to_le_bytes();
+    ctx.xsend(
+        &[
+            ServerCommandType::SetOrigin as u8,
+            ox_b[0],
+            ox_b[1],
+            oy_b[0],
+            oy_b[1],
+        ],
+        5,
+    );
 }
 
 #[cfg(test)]
@@ -1389,8 +1184,24 @@ mod tests {
         gs.players[nr].tbuf.fill(0);
     }
 
-    fn map_index(x: i16, y: i16) -> usize {
-        x as usize + y as usize * core::constants::SERVER_MAPX as usize
+    fn run_getmap(gs: &mut GameState, nr: usize) {
+        update::with_player_ctx(gs, nr, plr_getmap);
+    }
+
+    fn run_change_light(gs: &mut GameState, nr: usize) {
+        update::with_player_ctx(gs, nr, plr_change_light);
+    }
+
+    fn run_change_map(gs: &mut GameState, nr: usize) {
+        update::with_player_ctx(gs, nr, plr_change_map);
+    }
+
+    fn run_change_position(gs: &mut GameState, nr: usize) {
+        update::with_player_ctx(gs, nr, plr_change_position);
+    }
+
+    fn run_change_light_sources(gs: &mut GameState, nr: usize) {
+        update::with_player_ctx(gs, nr, plr_change_light_sources);
     }
 
     fn small_map_index(gs: &GameState, cn: usize, x: i32, y: i32) -> usize {
@@ -1568,7 +1379,10 @@ mod tests {
     fn plr_map_set_updates_nomagic_state_and_map_occupancy() {
         with_test_gs(|gs| {
             let (cn, _) = add_test_player(gs);
-            let tile = map_index(gs.characters[cn].x, gs.characters[cn].y);
+            let tile = map_index(
+                i32::from(gs.characters[cn].x),
+                i32::from(gs.characters[cn].y),
+            );
             gs.characters[cn].flags &= !CharacterFlags::NoMagic.bits();
             gs.characters[cn].light = 4;
             gs.map[tile].flags = u64::from(MF_NOMAGIC);
@@ -1590,11 +1404,65 @@ mod tests {
     }
 
     #[test]
+    fn plr_map_set_step_driver_push_through_advances_or_bounces_on_occupied_dest() {
+        with_test_gs(|gs| {
+            let (cn, _) = add_test_player(gs);
+            // Arena portal (driver 47) returns `1` when stepping out from inside
+            // its `[data[1]..=data[2]]` arena bounds.
+            let portal_tile = map_index(10, 10);
+            let item_idx = 1;
+            gs.items[item_idx].used = USE_ACTIVE;
+            gs.items[item_idx].driver = 47;
+            gs.items[item_idx].flags = ItemFlags::IF_STEPACTION.bits();
+            gs.items[item_idx].data[1] = map_index(8, 9) as u32;
+            gs.items[item_idx].data[2] = map_index(9, 11) as u32;
+            gs.map[portal_tile].it = item_idx as u32;
+
+            // Stepping east from (9, 10) onto portal (10, 10) -> push-through to (11, 10).
+            // When (11, 10) is occupied, must bounce back to (9, 10) instead of landing on (10, 10).
+            let dest_tile = map_index(11, 10);
+            let from_tile = map_index(9, 10);
+            gs.map[dest_tile].ch = 999;
+            gs.map[portal_tile].to_ch = cn as u32;
+            gs.characters[cn].frx = 9;
+            gs.characters[cn].fry = 10;
+            gs.characters[cn].x = 10;
+            gs.characters[cn].y = 10;
+            gs.characters[cn].goto_x = 15;
+
+            plr_map_set(gs, cn);
+
+            assert_eq!((gs.characters[cn].x, gs.characters[cn].y), (9, 10));
+            assert_eq!(gs.map[from_tile].ch, cn as u32);
+            assert_eq!(gs.map[portal_tile].ch, 0);
+            assert_eq!(gs.map[portal_tile].to_ch, 0);
+            assert_eq!(gs.characters[cn].goto_x, 0);
+
+            // Clear (11, 10) and step onto the portal again -> pushes through to (11, 10).
+            gs.map[from_tile].ch = 0;
+            gs.map[dest_tile].ch = 0;
+            gs.characters[cn].frx = 9;
+            gs.characters[cn].fry = 10;
+            gs.characters[cn].x = 10;
+            gs.characters[cn].y = 10;
+
+            plr_map_set(gs, cn);
+
+            assert_eq!((gs.characters[cn].x, gs.characters[cn].y), (11, 10));
+            assert_eq!(gs.map[dest_tile].ch, cn as u32);
+            assert_eq!(gs.map[portal_tile].ch, 0);
+        });
+    }
+
+    #[test]
     fn plr_map_set_logs_players_out_in_taverns() {
         with_test_gs(|gs| {
             let (cn, nr) = add_test_player(gs);
             attach_test_socket(gs, nr);
-            let tile = map_index(gs.characters[cn].x, gs.characters[cn].y);
+            let tile = map_index(
+                i32::from(gs.characters[cn].x),
+                i32::from(gs.characters[cn].y),
+            );
             gs.map[tile].flags = u64::from(MF_TAVERN);
 
             plr_map_set(gs, cn);
@@ -1609,7 +1477,10 @@ mod tests {
     fn plr_map_set_deathtrap_kills_character() {
         with_test_gs(|gs| {
             let (cn, _) = add_test_player(gs);
-            let tile = map_index(gs.characters[cn].x, gs.characters[cn].y);
+            let tile = map_index(
+                i32::from(gs.characters[cn].x),
+                i32::from(gs.characters[cn].y),
+            );
             gs.characters[cn].temple_x = 20;
             gs.characters[cn].temple_y = 20;
             gs.map[tile].flags = u64::from(MF_DEATHTRAP);
@@ -1623,7 +1494,7 @@ mod tests {
     }
 
     #[test]
-    fn plr_getmap_and_complete_populate_visible_tiles() {
+    fn plr_getmap_populates_visible_tiles() {
         with_test_gs(|gs| {
             let (cn, nr) = add_test_player(gs);
             let tile = map_index(10, 10);
@@ -1639,7 +1510,7 @@ mod tests {
             gs.items[1].flags = (ItemFlags::IF_LOOK | ItemFlags::IF_USE).bits();
             gs.items[1].temp = core::constants::IT_TOMBSTONE as u16;
 
-            plr_getmap(gs, nr);
+            run_getmap(gs, nr);
 
             let sm_idx = small_map_index(gs, cn, 10, 10);
             let tile = gs.players[nr].smap[sm_idx];
@@ -1654,19 +1525,123 @@ mod tests {
     }
 
     #[test]
+    fn plr_getmap_packs_gfx_and_uwater_flags() {
+        with_test_gs(|gs| {
+            let (cn, nr) = add_test_player(gs);
+            let x = i32::from(gs.characters[cn].x);
+            let y = i32::from(gs.characters[cn].y);
+            let tile = map_index(x, y);
+            gs.map[tile] = Map {
+                ch: cn as u32,
+                flags: MF_GFX_INJURED
+                    | MF_GFX_INJURED2
+                    | (3u64 << 35) // TOMB variant 3
+                    | (5u64 << 40) // DEATH variant 5
+                    | (2u64 << 45) // EMAGIC 2
+                    | (4u64 << 48) // GMAGIC 4
+                    | (6u64 << 51) // CMAGIC 6
+                    | u64::from(MF_UWATER),
+                ..Map::default()
+            };
+
+            run_getmap(gs, nr);
+
+            let flags = gs.players[nr].smap[small_map_index(gs, cn, x, y)].flags;
+            assert_ne!(flags & INJURED, 0);
+            assert_eq!(flags & INJURED1, 0);
+            assert_ne!(flags & INJURED2, 0);
+            assert_eq!((flags & TOMB) >> 12, 3);
+            assert_eq!((flags & DEATH) >> 17, 5);
+            assert_eq!((flags & EMAGIC) >> 22, 2);
+            assert_eq!((flags & GMAGIC) >> 25, 4);
+            assert_eq!((flags & CMAGIC) >> 28, 6);
+            assert_ne!(flags & UWATER, 0);
+        });
+    }
+
+    #[test]
+    fn plr_getmap_applies_hidden_and_takeable_item_visibility_rules() {
+        with_test_gs(|gs| {
+            let (cn, nr) = add_test_player(gs);
+            let px = i32::from(gs.characters[cn].x);
+            let py = i32::from(gs.characters[cn].y);
+            gs.globals.dlight = 65;
+
+            // Hidden trap adjacent to viewer with difficulty data[9] = 180:
+            // perception 10 -> d = 1 + (50 - 20) + 180 = 211 > 200 (not seen);
+            // perception 30 -> d = 1 + (50 - 60) + 180 = 171 <= 200 (seen).
+            gs.items[1].used = USE_ACTIVE;
+            gs.items[1].x = (px + 1) as u16;
+            gs.items[1].y = py as u16;
+            gs.items[1].sprite[0] = 88;
+            gs.items[1].flags = ItemFlags::IF_HIDDEN.bits();
+            gs.items[1].data[9] = 180;
+            gs.map[map_index(px + 1, py)].it = 1;
+
+            // Takeable item behind a sight-blocking wall (not visible) vs in clear LOS.
+            for dy in -3..=3 {
+                gs.map[map_index(px + 2, py + dy)].flags |=
+                    u64::from(core::constants::MF_SIGHTBLOCK);
+            }
+            gs.items[2].used = USE_ACTIVE;
+            gs.items[2].x = (px + 4) as u16;
+            gs.items[2].y = py as u16;
+            gs.items[2].sprite[0] = 99;
+            gs.items[2].flags = ItemFlags::IF_TAKE.bits();
+            gs.map[map_index(px + 4, py)].it = 2;
+
+            gs.items[3].used = USE_ACTIVE;
+            gs.items[3].x = (px - 1) as u16;
+            gs.items[3].y = py as u16;
+            gs.items[3].sprite[0] = 111;
+            gs.items[3].flags = ItemFlags::IF_TAKE.bits();
+            gs.map[map_index(px - 1, py)].it = 3;
+
+            gs.characters[cn].skill[core::skills::SK_PERCEPT][5] = 10;
+            run_getmap(gs, nr);
+
+            assert_eq!(
+                gs.players[nr].smap[small_map_index(gs, cn, px + 1, py)].it_sprite,
+                0,
+                "hidden item should stay concealed below perception threshold"
+            );
+            assert_eq!(
+                gs.players[nr].smap[small_map_index(gs, cn, px + 4, py)].it_sprite,
+                0,
+                "takeable item behind wall should not leak through fog of war"
+            );
+            assert_eq!(
+                gs.players[nr].smap[small_map_index(gs, cn, px - 1, py)].it_sprite,
+                111,
+                "takeable item in line of sight should be visible"
+            );
+
+            // Raise perception without moving: hidden item is now detected.
+            gs.characters[cn].skill[core::skills::SK_PERCEPT][5] = 30;
+            run_getmap(gs, nr);
+
+            assert_eq!(
+                gs.players[nr].smap[small_map_index(gs, cn, px + 1, py)].it_sprite,
+                88,
+                "hidden item should become visible with sufficient perception"
+            );
+        });
+    }
+
+    #[test]
     fn plr_getmap_forwards_raw_map_flags_into_flags2() {
         with_test_gs(|gs| {
             let (cn, nr) = add_test_player(gs);
             let x = i32::from(gs.characters[cn].x);
             let y = i32::from(gs.characters[cn].y);
-            let tile = map_index(x as i16, y as i16);
+            let tile = map_index(x, y);
             gs.map[tile] = Map {
                 ch: cn as u32,
                 flags: u64::from(core::constants::MF_INDOORS | MF_TAVERN),
                 ..Map::default()
             };
 
-            plr_getmap(gs, nr);
+            run_getmap(gs, nr);
 
             let sm_idx = small_map_index(gs, cn, x, y);
             let tile = gs.players[nr].smap[sm_idx];
@@ -1682,19 +1657,51 @@ mod tests {
             gs.characters[cn].skill[core::skills::SK_PERCEPT][5] = 10;
             let static_x = i32::from(gs.characters[cn].x) + 1;
             let static_y = i32::from(gs.characters[cn].y);
-            let static_tile = map_index(static_x as i16, static_y as i16);
+            let static_tile = map_index(static_x, static_y);
             gs.map[static_tile].sprite = 321;
 
             gs.globals.dlight = 1;
-            plr_getmap(gs, nr);
+            run_getmap(gs, nr);
             let sm_idx = small_map_index(gs, cn, static_x, static_y);
             let night_light = gs.players[nr].smap[sm_idx].light;
 
             gs.globals.dlight = 65;
-            plr_getmap(gs, nr);
+            run_getmap(gs, nr);
 
             assert_ne!(gs.players[nr].smap[sm_idx].light, night_light);
             assert_eq!(gs.players[nr].last_dlight, 65);
+        });
+    }
+
+    #[test]
+    fn plr_getmap_refreshes_static_tile_when_percept_or_infrared_changes() {
+        with_test_gs(|gs| {
+            let (cn, nr) = add_test_player(gs);
+            let static_x = i32::from(gs.characters[cn].x) + 1;
+            let static_y = i32::from(gs.characters[cn].y);
+            gs.map[map_index(static_x, static_y)].sprite = 321;
+            gs.globals.dlight = 0;
+            gs.characters[cn].skill[core::skills::SK_PERCEPT][5] = 5;
+
+            run_getmap(gs, nr);
+            let sm_idx = small_map_index(gs, cn, static_x, static_y);
+            assert_ne!(gs.players[nr].smap[sm_idx].flags & INVIS, 0);
+
+            // Toggle Infrared without moving or changing dlight.
+            gs.characters[cn].flags |= CharacterFlags::Infrared.bits();
+            run_getmap(gs, nr);
+            assert_eq!(gs.players[nr].smap[sm_idx].flags & INVIS, 0);
+            assert_ne!(gs.players[nr].smap[sm_idx].flags & INFRARED, 0);
+
+            // Turn Infrared off and raise daylight; then change perception without moving.
+            gs.characters[cn].flags &= !CharacterFlags::Infrared.bits();
+            gs.globals.dlight = 40;
+            run_getmap(gs, nr);
+            let half_light = gs.players[nr].smap[sm_idx].light;
+
+            gs.characters[cn].skill[core::skills::SK_PERCEPT][5] = 10;
+            run_getmap(gs, nr);
+            assert!(gs.players[nr].smap[sm_idx].light > half_light);
         });
     }
 
@@ -1705,16 +1712,16 @@ mod tests {
             gs.characters[cn].skill[core::skills::SK_PERCEPT][5] = 10;
             let static_x = i32::from(gs.characters[cn].x) + 1;
             let static_y = i32::from(gs.characters[cn].y);
-            let static_tile = map_index(static_x as i16, static_y as i16);
+            let static_tile = map_index(static_x, static_y);
             gs.map[static_tile].sprite = 321;
 
             gs.globals.dlight = 65;
-            plr_getmap(gs, nr);
+            run_getmap(gs, nr);
             let sm_idx = small_map_index(gs, cn, static_x, static_y);
             assert_eq!(gs.players[nr].smap[sm_idx].flags & INVIS, 0);
 
             gs.globals.dlight = 0;
-            plr_getmap(gs, nr);
+            run_getmap(gs, nr);
 
             assert_ne!(gs.players[nr].smap[sm_idx].flags & INVIS, 0);
         });
@@ -1736,7 +1743,7 @@ mod tests {
             let (cn, nr) = add_test_player(gs);
             let static_x = i32::from(gs.characters[cn].x) + 1;
             let static_y = i32::from(gs.characters[cn].y);
-            let static_tile = map_index(static_x as i16, static_y as i16);
+            let static_tile = map_index(static_x, static_y);
             gs.map[static_tile].sprite = 321;
             gs.globals.dlight = 65;
 
@@ -1744,7 +1751,7 @@ mod tests {
             // `really_update_char` has never run for this character yet.
             assert_eq!(gs.characters[cn].skill[core::skills::SK_PERCEPT][5], 0);
 
-            plr_getmap(gs, nr);
+            run_getmap(gs, nr);
             let sm_idx = small_map_index(gs, cn, static_x, static_y);
             assert_ne!(
                 gs.players[nr].smap[sm_idx].flags & INVIS,
@@ -1752,12 +1759,10 @@ mod tests {
                 "tile should (incorrectly) read as invisible before stats are recomputed"
             );
 
-            // `plr_login` now calls this synchronously; simulate that fix
-            // and force a fresh view build (matching a new connection's
-            // sentinel `last_dlight = -1`).
+            // Recomputing derived stats updates `SK_PERCEPT`, which `plr_getmap`
+            // detects automatically without needing a manual cache reset.
             gs.really_update_char(cn);
-            gs.players[nr].last_dlight = -1;
-            plr_getmap(gs, nr);
+            run_getmap(gs, nr);
 
             assert_eq!(
                 gs.players[nr].smap[sm_idx].flags & INVIS,
@@ -1775,7 +1780,7 @@ mod tests {
             reset_tbuf(gs, nr);
             gs.players[nr].smap[3].light = 40;
 
-            plr_change_light(gs, nr);
+            run_change_light(gs, nr);
 
             assert_eq!(gs.players[nr].tptr, 5);
             assert_eq!(
@@ -1797,7 +1802,7 @@ mod tests {
                 gs.players[nr].smap[idx].light = 50;
             }
 
-            plr_change_light(gs, nr);
+            run_change_light(gs, nr);
 
             let tbuf = &gs.players[nr].tbuf;
             assert_eq!(&tbuf[..4], &[ServerCommandType::SetLight8 as u8, 10, 0, 5]);
@@ -1820,7 +1825,7 @@ mod tests {
                 gs.players[nr].smap[idx].light = core::lighting::LIGHT_MAX;
             }
 
-            plr_change_light(gs, nr);
+            run_change_light(gs, nr);
 
             let tbuf = &gs.players[nr].tbuf;
             assert_eq!(tbuf[3] as usize, LIGHT_RUN_MAX);
@@ -1848,8 +1853,8 @@ mod tests {
                 i32::from(gs.characters[cn].x),
                 i32::from(gs.characters[cn].y),
             );
-            gs.map[map_index(px as i16, py as i16)].ch = cn as u32;
-            let torch = map_index((px + 2) as i16, py as i16);
+            gs.map[map_index(px, py)].ch = cn as u32;
+            let torch = map_index(px + 2, py);
             gs.map[torch].it = 1;
             gs.items[1].used = USE_ACTIVE;
             gs.items[1].active = 1;
@@ -1857,17 +1862,12 @@ mod tests {
             gs.items[1].flags = ItemFlags::IF_SIGHTBLOCK.bits();
             gs.globals.dlight = 255;
 
-            plr_getmap(gs, nr);
+            run_getmap(gs, nr);
 
             let sources = &gs.players[nr].light_sources;
             let torch_idx = small_map_index(gs, cn, px + 2, py);
             let own_idx = small_map_index(gs, cn, px, py);
-            let at = |idx: usize| {
-                (
-                    (idx % core::constants::TILEX) as u8,
-                    (idx / core::constants::TILEX) as u8,
-                )
-            };
+            let at = |idx: usize| ((idx % TILEX) as u8, (idx / TILEX) as u8);
             assert!(sources.contains(&LightSource {
                 x: at(torch_idx).0,
                 y: at(torch_idx).1,
@@ -1901,13 +1901,13 @@ mod tests {
             };
             gs.players[nr].light_sources = vec![src];
 
-            update::with_player_ctx(gs, nr, plr_change_light_sources_ctx);
+            run_change_light_sources(gs, nr);
             let mut expected = vec![ServerCommandType::SetLightSources as u8, 1, 0];
             expected.extend(src.encode());
             assert_eq!(&gs.players[nr].tbuf[..gs.players[nr].tptr], &expected[..]);
 
             reset_tbuf(gs, nr);
-            update::with_player_ctx(gs, nr, plr_change_light_sources_ctx);
+            run_change_light_sources(gs, nr);
             assert_eq!(gs.players[nr].tptr, 0);
         });
     }
@@ -1924,13 +1924,13 @@ mod tests {
             );
             gs.players[nr].cpl.x = px;
             gs.players[nr].cpl.y = py;
-            gs.map[map_index((px + 3) as i16, (py + 2) as i16)].it = 1;
+            gs.map[map_index(px + 3, py + 2)].it = 1;
             gs.items[1].used = USE_ACTIVE;
             gs.items[1].light = [60, 60];
             gs.globals.dlight = 255;
 
-            plr_getmap(gs, nr);
-            update::with_player_ctx(gs, nr, plr_change_light_sources_ctx);
+            run_getmap(gs, nr);
+            run_change_light_sources(gs, nr);
             let before = gs.players[nr].sent_light_sources.clone();
             assert_eq!(before.len(), 1);
 
@@ -1938,7 +1938,7 @@ mod tests {
             // scroll the client already holds the right list.
             gs.characters[cn].x += 1;
             gs.characters[cn].y -= 1;
-            plr_change_position(gs, nr, cn);
+            run_change_position(gs, nr);
             assert_eq!(
                 gs.players[nr].sent_light_sources,
                 vec![LightSource {
@@ -1947,17 +1947,17 @@ mod tests {
                     ..before[0]
                 }]
             );
-            plr_getmap(gs, nr);
+            run_getmap(gs, nr);
             reset_tbuf(gs, nr);
-            update::with_player_ctx(gs, nr, plr_change_light_sources_ctx);
+            run_change_light_sources(gs, nr);
             assert_eq!(gs.players[nr].tptr, 0);
 
             // A jump sends no scroll, so the list is left alone and resent.
             gs.characters[cn].x += 5;
-            plr_change_position(gs, nr, cn);
-            plr_getmap(gs, nr);
+            run_change_position(gs, nr);
+            run_getmap(gs, nr);
             reset_tbuf(gs, nr);
-            update::with_player_ctx(gs, nr, plr_change_light_sources_ctx);
+            run_change_light_sources(gs, nr);
             assert_ne!(gs.players[nr].tptr, 0);
         });
     }
@@ -1987,7 +1987,7 @@ mod tests {
             reset_tbuf(gs, nr);
             gs.players[nr].smap[9].ambient = 30;
 
-            plr_change_light(gs, nr);
+            run_change_light(gs, nr);
 
             assert_eq!(
                 &gs.players[nr].tbuf[..5],
@@ -2007,7 +2007,7 @@ mod tests {
             gs.players[nr].smap[4].light = 41;
             gs.players[nr].smap[4].ba_sprite = 99;
 
-            plr_change_map(gs, nr);
+            run_change_map(gs, nr);
 
             assert_eq!(gs.players[nr].cmap[4].ba_sprite, 99);
             assert_eq!(gs.players[nr].cmap[4].light, 40);
@@ -2027,7 +2027,7 @@ mod tests {
             gs.players[nr].cmap[7].light = 41;
             gs.players[nr].smap[7].light = 40;
 
-            plr_change_light(gs, nr);
+            run_change_light(gs, nr);
 
             assert_eq!(
                 &gs.players[nr].tbuf[..5],
@@ -2050,7 +2050,7 @@ mod tests {
             gs.players[nr].smap[5] = CMap::default();
             gs.players[nr].smap[5].flags = ISITEM;
 
-            plr_change_map(gs, nr);
+            run_change_map(gs, nr);
 
             assert_eq!(gs.players[nr].tbuf[0], ServerCommandType::SetMap as u8);
             assert_eq!(gs.players[nr].tbuf[1], 1);
@@ -2084,26 +2084,77 @@ mod tests {
     }
 
     #[test]
-    fn plr_change_position_scrolls_and_sets_origin() {
-        with_test_gs(|gs| {
+    fn plr_change_position_scrolls_all_eight_directions_and_sets_origin() {
+        let cases = [
+            (1, 0, ServerCommandType::ScrollRight, TILEX + 2, TILEX + 1),
+            (-1, 0, ServerCommandType::ScrollLeft, TILEX + 1, TILEX + 2),
+            (
+                0,
+                1,
+                ServerCommandType::ScrollDown,
+                2 * TILEX + 1,
+                TILEX + 1,
+            ),
+            (0, -1, ServerCommandType::ScrollUp, TILEX + 1, 2 * TILEX + 1),
+            (
+                -1,
+                -1,
+                ServerCommandType::ScrollLeftUp,
+                TILEX + 1,
+                2 * TILEX + 2,
+            ),
+            (
+                -1,
+                1,
+                ServerCommandType::ScrollLeftDown,
+                2 * TILEX + 1,
+                TILEX + 2,
+            ),
+            (
+                1,
+                -1,
+                ServerCommandType::ScrollRightUp,
+                TILEX + 2,
+                2 * TILEX + 1,
+            ),
+            (
+                1,
+                1,
+                ServerCommandType::ScrollRightDown,
+                2 * TILEX + 2,
+                TILEX + 1,
+            ),
+        ];
+
+        with_test_gs(move |gs| {
             let (cn, nr) = add_test_player(gs);
             attach_test_socket(gs, nr);
-            gs.players[nr].cpl.x = 9;
-            gs.players[nr].cpl.y = 10;
-            gs.players[nr].cmap[0] = make_tile(10, 1);
-            gs.players[nr].cmap[1] = make_tile(20, 2);
 
-            plr_change_position(gs, nr, cn);
+            for (step_x, step_y, expected_cmd, src_idx, dst_idx) in cases {
+                reset_tbuf(gs, nr);
+                gs.players[nr].cmap.fill(CMap::default());
+                gs.players[nr].cmap[src_idx] = make_tile(777, 3);
+                gs.players[nr].cpl.x = 20;
+                gs.players[nr].cpl.y = 20;
+                gs.characters[cn].x = 20 + step_x;
+                gs.characters[cn].y = 20 + step_y;
 
-            assert_eq!(gs.players[nr].tptr, 6);
-            assert_eq!(gs.players[nr].tbuf[0], ServerCommandType::ScrollRight as u8);
-            assert_eq!(gs.players[nr].tbuf[1], ServerCommandType::SetOrigin as u8);
-            assert_eq!(gs.players[nr].cpl.x, 10);
-            assert_eq!(gs.players[nr].cpl.y, 10);
-            assert_eq!(gs.players[nr].cmap[0].ba_sprite, 20);
+                run_change_position(gs, nr);
 
+                assert_eq!(gs.players[nr].tptr, 6);
+                assert_eq!(gs.players[nr].tbuf[0], expected_cmd as u8);
+                assert_eq!(gs.players[nr].tbuf[1], ServerCommandType::SetOrigin as u8);
+                assert_eq!(gs.players[nr].cpl.x, 20 + i32::from(step_x));
+                assert_eq!(gs.players[nr].cpl.y, 20 + i32::from(step_y));
+                assert_eq!(
+                    gs.players[nr].cmap[dst_idx].ba_sprite, 777,
+                    "scroll ({step_x}, {step_y}) should move tile {src_idx} -> {dst_idx}"
+                );
+            }
+
+            // Calling again with unchanged position sends nothing.
             reset_tbuf(gs, nr);
-            plr_change_position(gs, nr, cn);
+            run_change_position(gs, nr);
             assert_eq!(gs.players[nr].tptr, 0);
         });
     }

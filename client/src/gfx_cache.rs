@@ -614,8 +614,7 @@ pub fn rasterize_circle_mask(diameter: u32, style: CircleStyle, edge: CircleEdge
             while x >= y {
                 match style {
                     CircleStyle::Filled => {
-                        for (row_y, half_w) in
-                            [(cy + y, x), (cy - y, x), (cy + x, y), (cy - x, y)]
+                        for (row_y, half_w) in [(cy + y, x), (cy - y, x), (cy + x, y), (cy - x, y)]
                         {
                             for px in (cx - half_w)..=(cx + half_w) {
                                 set_alpha(&mut pixels, px, row_y, 255);

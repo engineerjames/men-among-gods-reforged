@@ -33,6 +33,15 @@ pub const PARALLEL_MIN_PLAYERS: usize = 4;
 /// mostly burn CPU; `MAG_TICK_WORKERS` can still raise it.
 pub const MAX_DEFAULT_TICK_WORKERS: usize = 8;
 
+/// Maximum line-of-sight radius built into a character's `SeeMap`.
+///
+/// `neighbour_has` enforces a 1-tile border inside the `VISI_STRIDE × VISI_STRIDE`
+/// buffer centred at `VISI_CENTER`, so relative coordinates must lie in
+/// `1..=(VISI_STRIDE - 2)`. `VISI_CENTER - 2` (`38` for `VISI_STRIDE = 80`) is
+/// the largest symmetric radius that never clips against that border and covers
+/// the entire rendered view window (`-38..=+37` × `-37..=+38`).
+pub const VIEW_SIGHT_RADIUS: i32 = VISI_CENTER - 2;
+
 /// Immutable snapshot of the world data the per-player update reads.
 ///
 /// All fields borrow from `GameState`; the struct is `Sync` because it only
@@ -227,12 +236,54 @@ impl<'a> PlayerUpdateCtx<'a> {
     pub fn char_can_see(&mut self, co: usize) -> i32 {
         char_can_see(self.world, self.see, self.cn, co, &mut self.deferred)
     }
+
+    /// Whether the player's character can perceive item `in_idx`.
+    ///
+    /// # Arguments
+    ///
+    /// * `in_idx` - Target item index.
+    ///
+    /// # Returns
+    ///
+    /// * `0` when not visible, `1` when adjacent, otherwise a distance metric.
+    pub fn char_can_see_item(&mut self, in_idx: usize) -> i32 {
+        char_can_see_item(self.world, self.see, self.cn, in_idx, &mut self.deferred)
+    }
 }
 
 // ---------------------------------------------------------------------------
 // Visibility over a WorldView (ports of the GameState methods in
 // state/visibility.rs that only read world data).
 // ---------------------------------------------------------------------------
+
+/// Adjust a raw light value using pre-extracted viewer perception and infrared.
+///
+/// # Arguments
+///
+/// * `light` - Raw tile light.
+/// * `percept` - Viewer perception skill (`skill[SK_PERCEPT][5]`).
+/// * `percept_scale` - `min(percept, 10)`.
+/// * `infrared` - Whether the viewer has infravision.
+///
+/// # Returns
+///
+/// * Adjusted light value in `0..=255`.
+#[inline]
+pub fn calculate_light_with(light: i32, percept: i32, percept_scale: i32, infrared: bool) -> i32 {
+    let mut adjusted = light;
+
+    if adjusted == 0 && percept > 150 {
+        adjusted = 1;
+    }
+
+    adjusted = (adjusted * percept_scale / 10).min(255);
+
+    if infrared && adjusted < 5 {
+        adjusted = 5;
+    }
+
+    adjusted
+}
 
 /// Adjust a raw light value by the viewer's perception and infrared.
 ///
@@ -247,23 +298,9 @@ impl<'a> PlayerUpdateCtx<'a> {
 #[inline]
 pub fn calculate_light(viewer: &Character, light: i32) -> i32 {
     let percept = i32::from(viewer.skill[skills::SK_PERCEPT][5]);
-    let mut adjusted = light;
-
-    if light == 0 && percept > 150 {
-        adjusted = 1;
-    }
-
-    adjusted = adjusted * std::cmp::min(percept, 10) / 10;
-
-    if adjusted > 255 {
-        adjusted = 255;
-    }
-
-    if viewer.flags & CharacterFlags::Infrared.bits() != 0 && adjusted < 5 {
-        adjusted = 5;
-    }
-
-    adjusted
+    let percept_scale = percept.min(10);
+    let infrared = viewer.flags & CharacterFlags::Infrared.bits() != 0;
+    calculate_light_with(light, percept, percept_scale, infrared)
 }
 
 #[inline]
@@ -596,18 +633,90 @@ pub fn char_can_see(
 
     let (vx, vy) = (i32::from(viewer.x), i32::from(viewer.y));
     let (tx, ty) = (i32::from(target.x), i32::from(target.y));
-    if can_see(
-        world,
-        see,
-        cn,
-        vx,
-        vy,
-        tx,
-        ty,
-        (core::constants::TILEX / 2) as i32,
-        deferred,
-    ) == 0
-    {
+    if can_see(world, see, cn, vx, vy, tx, ty, VIEW_SIGHT_RADIUS, deferred) == 0 {
+        return 0;
+    }
+
+    if d < 1 { 1 } else { d }
+}
+
+/// Port of `do_char_can_see_item(cn, in_idx)` over a [`WorldView`].
+///
+/// # Arguments
+///
+/// * `world` - Read-only world.
+/// * `see` - The viewer's visibility cache.
+/// * `cn` - Viewer character index.
+/// * `in_idx` - Target item index.
+/// * `deferred` - Receives hit/miss counter increments.
+///
+/// # Returns
+///
+/// * `0` when not visible, `1` when very close, otherwise a positive distance metric.
+pub fn char_can_see_item(
+    world: &WorldView,
+    see: &mut SeeMap,
+    cn: usize,
+    in_idx: usize,
+    deferred: &mut Deferred,
+) -> i32 {
+    if !Item::is_sane_item(in_idx) || in_idx >= world.items.len() {
+        return 0;
+    }
+
+    let item = &world.items[in_idx];
+    if item.used != USE_ACTIVE {
+        return 0;
+    }
+
+    let viewer = &world.characters[cn];
+    let d1 = i32::from((viewer.x - item.x as i16).abs());
+    let d2 = i32::from((viewer.y - item.y as i16).abs());
+
+    let rd = d1 * d1 + d2 * d2;
+    let mut d = rd;
+
+    if d > 1000 {
+        return 0;
+    }
+
+    d += 50 - i32::from(viewer.skill[skills::SK_PERCEPT][5]) * 2;
+
+    if viewer.flags & CharacterFlags::Infrared.bits() == 0 {
+        let ix = item.x as usize;
+        let iy = item.y as usize;
+        let map_index = ix + iy * SERVER_MAPX as usize;
+        let mut light = std::cmp::max(
+            i32::from(world.map[map_index].light),
+            world.check_dlight(ix, iy),
+        );
+
+        light = calculate_light(viewer, light);
+
+        if light == 0 {
+            return 0;
+        }
+
+        if light > 64 {
+            light = 64;
+        }
+
+        d += (64 - light) * 3;
+    }
+
+    if item.flags & ItemFlags::IF_HIDDEN.bits() != 0 {
+        d += item.data[9] as i32;
+    } else if rd < 3 && d > 200 {
+        d = 200;
+    }
+
+    if d > 200 {
+        return 0;
+    }
+
+    let (vx, vy) = (i32::from(viewer.x), i32::from(viewer.y));
+    let (tx, ty) = (i32::from(item.x), i32::from(item.y));
+    if can_see(world, see, cn, vx, vy, tx, ty, VIEW_SIGHT_RADIUS, deferred) == 0 {
         return 0;
     }
 
@@ -634,7 +743,7 @@ pub fn update_player(ctx: &mut PlayerUpdateCtx) -> PhaseTimings {
     #[cfg(feature = "measure-time")]
     {
         let started = std::time::Instant::now();
-        super::map::plr_getmap_ctx(ctx);
+        super::map::plr_getmap(ctx);
         timings.getmap = started.elapsed();
 
         let started = std::time::Instant::now();
@@ -644,7 +753,7 @@ pub fn update_player(ctx: &mut PlayerUpdateCtx) -> PhaseTimings {
 
     #[cfg(not(feature = "measure-time"))]
     {
-        super::map::plr_getmap_ctx(ctx);
+        super::map::plr_getmap(ctx);
         super::tick::plr_change_ctx(ctx);
     }
 

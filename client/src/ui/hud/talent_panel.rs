@@ -32,12 +32,12 @@ use mag_core::traits::Class;
 use crate::filepaths;
 use crate::font_cache;
 use crate::ui::RenderContext;
+use crate::ui::primitives::{CircleEdge, draw_circle_outline, draw_filled_circle};
 use crate::ui::style::{Background, Border};
 use crate::ui::widget::{
     Bounds, EventResponse, HudPanel, MouseButton, UiEvent, Widget, WidgetAction,
 };
 use crate::ui::widgets::button::RectButton;
-use crate::ui::primitives::{CircleEdge, draw_circle_outline, draw_filled_circle};
 use crate::ui::widgets::title_bar::{TITLE_BAR_H, TitleBar, clamp_to_viewport};
 
 /// Bitmap font index used for button labels (yellow).
