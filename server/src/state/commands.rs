@@ -582,36 +582,26 @@ impl GameState {
     ///
     /// Create a soulstone item.
     pub(crate) fn do_make_soulstone(&mut self, cn: usize, cexp: i32) {
-        if let Some(in_idx) = God::create_item(self, 1146) {
-            let rank = core::ranks::points2rank(cexp as u32);
+        if let Some(in_idx) = God::create_item(self, core::constants::IT_GENERIC_SOULSTONE) {
+            let exp = cexp.max(0) as u32;
+            let rank = core::ranks::points2rank(exp);
 
             let it = &mut self.items[in_idx];
-
-            // set name
-            it.name = [0; 40];
-            for (i, &b) in b"Soulstone".iter().enumerate() {
-                it.name[i] = b;
-            }
-
-            // set reference
-            it.reference = [0; 40];
-            for (i, &b) in b"soulstone".iter().enumerate() {
-                it.reference[i] = b;
-            }
-
-            // set description
-            let desc = format!("Level {} soulstone, holding {} exp.", rank, cexp);
-            it.description = [0; 200];
-            let desc_bytes = desc.as_bytes();
-            let length_to_copy = std::cmp::min(desc_bytes.len(), it.description.len());
-            it.description[..length_to_copy].copy_from_slice(&desc_bytes[..length_to_copy]);
+            core::string_operations::write_ascii_into_fixed(&mut it.name, "Soulstone");
+            core::string_operations::write_ascii_into_fixed(&mut it.reference, "soulstone");
+            core::string_operations::write_ascii_into_fixed(
+                &mut it.description,
+                &format!("Level {} soulstone, holding {} exp.", rank, exp),
+            );
 
             it.data[0] = rank;
-            it.data[1] = cexp as u32;
+            it.data[1] = exp;
             it.temp = 0;
-            it.driver = 68;
+            it.driver = core::constants::IT_DRIVER_SOULSTONE;
 
-            God::give_character_item(self, cn, in_idx);
+            if !God::give_character_item(self, cn, in_idx) {
+                self.items[in_idx].used = core::constants::USE_EMPTY;
+            }
         }
     }
 

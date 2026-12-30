@@ -450,7 +450,7 @@ fn use_unstacked(gs: &mut GameState, cn: usize, item_idx: usize, carried: bool) 
             46 => teleport3(gs, cn, item_idx),
             47 => false, // arena portal
             48 => spell_scroll(gs, cn, item_idx),
-            49 => use_blook_pentagram(gs, cn, item_idx),
+            49 => use_blood_pentagram(gs, cn, item_idx),
             50 => use_create_npc(gs, cn, item_idx),
             51 => use_rotate(gs, cn, item_idx),
             52 => false, // personal item

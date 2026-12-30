@@ -5,8 +5,8 @@ use crate::god::God;
 use crate::helpers::{self};
 use crate::populate;
 use core::constants::{
-    CharacterFlags, DX_RIGHT, ItemFlags, MAXITEM, MF_NOEXPIRE, SERVER_MAPX, SERVER_MAPY, TICKS,
-    USE_ACTIVE, USE_EMPTY,
+    CharacterFlags, DX_RIGHT, IT_DRIVER_PENTAGRAM, ITEM_ACTIVE_PERMANENT, ItemFlags, MAXITEM,
+    MF_NOEXPIRE, SERVER_MAPX, SERVER_MAPY, TICKS, USE_ACTIVE, USE_EMPTY,
 };
 
 /// Handles the legacy `may_deactivate` item-use hook.
@@ -272,7 +272,7 @@ pub fn item_tick_expire(gs: &mut GameState) {
             }
 
             // Handle active expiration
-            if active != 0 && active != 0xffffffff {
+            if active != 0 && active != ITEM_ACTIVE_PERMANENT {
                 if active <= EXP_TIME as u32 {
                     if may_deactivate(gs, in_idx) && !ch_present && !to_ch_present {
                         use_driver(gs, 0, in_idx, false);
@@ -289,7 +289,7 @@ pub fn item_tick_expire(gs: &mut GameState) {
             }
 
             // Legacy drivers
-            if driver == 33 {
+            if driver == IT_DRIVER_PENTAGRAM {
                 pentagram(gs, in_idx);
             }
             if driver == 43 {

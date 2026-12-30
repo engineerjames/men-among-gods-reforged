@@ -404,15 +404,14 @@ impl GameState {
     /// * `cn` - Character id to receive the report
     pub(crate) fn do_check_pent_count(&mut self, cn: usize) {
         let mut active = 0;
-        for it in self.items.iter() {
+        for it in self.items.iter().skip(1) {
             if it.used == core::constants::USE_EMPTY {
                 continue;
             }
-            if it.driver != 33 {
+            if it.driver != core::constants::IT_DRIVER_PENTAGRAM {
                 continue;
             }
-            if it.active != u32::MAX {
-                // active == -1 in C
+            if it.active != core::constants::ITEM_ACTIVE_PERMANENT {
                 continue;
             }
             active += 1;
