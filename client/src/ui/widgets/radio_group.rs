@@ -12,6 +12,7 @@ use sdl2::render::BlendMode;
 
 use crate::font_cache;
 use crate::ui::RenderContext;
+use crate::ui::primitives::{CircleEdge, draw_circle_outline, draw_filled_circle};
 use crate::ui::widget::{Bounds, EventResponse, MouseButton, UiEvent, Widget};
 
 /// Radius of the radio circle in pixels.
@@ -271,22 +272,24 @@ impl<T: Copy + PartialEq + Debug> Widget for RadioGroup<T> {
             let is_selected = opt.value == self.selected;
 
             // Draw outer circle (border).
-            draw_circle(
-                ctx.canvas,
+            draw_circle_outline(
+                ctx,
                 circle_cx,
                 circle_cy,
-                RADIO_RADIUS,
+                RADIO_RADIUS as u32,
                 Color::RGBA(180, 180, 220, 220),
+                CircleEdge::PixelExact,
             )?;
 
             // Draw filled inner circle for selected option.
             if is_selected {
                 draw_filled_circle(
-                    ctx.canvas,
+                    ctx,
                     circle_cx,
                     circle_cy,
-                    RADIO_RADIUS - 2,
+                    (RADIO_RADIUS - 2) as u32,
                     Color::RGBA(200, 200, 255, 255),
+                    CircleEdge::PixelExact,
                 )?;
             }
 
@@ -315,72 +318,6 @@ impl<T: Copy + PartialEq + Debug> Widget for RadioGroup<T> {
 
         Ok(())
     }
-}
-
-// ---------------------------------------------------------------------------
-// Circle drawing helpers (midpoint circle algorithm)
-// ---------------------------------------------------------------------------
-
-/// Draws a circle outline using the midpoint algorithm.
-pub(crate) fn draw_circle(
-    canvas: &mut sdl2::render::Canvas<sdl2::video::Window>,
-    cx: i32,
-    cy: i32,
-    radius: i32,
-    color: Color,
-) -> Result<(), String> {
-    canvas.set_draw_color(color);
-    let mut x = radius;
-    let mut y = 0i32;
-    let mut err = 0i32;
-
-    while x >= y {
-        canvas.draw_point((cx + x, cy + y))?;
-        canvas.draw_point((cx + y, cy + x))?;
-        canvas.draw_point((cx - y, cy + x))?;
-        canvas.draw_point((cx - x, cy + y))?;
-        canvas.draw_point((cx - x, cy - y))?;
-        canvas.draw_point((cx - y, cy - x))?;
-        canvas.draw_point((cx + y, cy - x))?;
-        canvas.draw_point((cx + x, cy - y))?;
-
-        y += 1;
-        err += 1 + 2 * y;
-        if 2 * (err - x) + 1 > 0 {
-            x -= 1;
-            err += 1 - 2 * x;
-        }
-    }
-    Ok(())
-}
-
-/// Draws a filled circle using horizontal scan lines.
-pub(crate) fn draw_filled_circle(
-    canvas: &mut sdl2::render::Canvas<sdl2::video::Window>,
-    cx: i32,
-    cy: i32,
-    radius: i32,
-    color: Color,
-) -> Result<(), String> {
-    canvas.set_draw_color(color);
-    let mut x = radius;
-    let mut y = 0i32;
-    let mut err = 0i32;
-
-    while x >= y {
-        canvas.draw_line((cx - x, cy + y), (cx + x, cy + y))?;
-        canvas.draw_line((cx - x, cy - y), (cx + x, cy - y))?;
-        canvas.draw_line((cx - y, cy + x), (cx + y, cy + x))?;
-        canvas.draw_line((cx - y, cy - x), (cx + y, cy - x))?;
-
-        y += 1;
-        err += 1 + 2 * y;
-        if 2 * (err - x) + 1 > 0 {
-            x -= 1;
-            err += 1 - 2 * x;
-        }
-    }
-    Ok(())
 }
 
 // ---------------------------------------------------------------------------

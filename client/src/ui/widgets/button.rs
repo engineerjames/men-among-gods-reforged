@@ -1,12 +1,13 @@
 //! Rectangular and circular button widgets.
 
-use std::{collections::HashMap, path::PathBuf};
+use std::path::PathBuf;
 
 use sdl2::pixels::Color;
 use sdl2::render::BlendMode;
 
 use crate::font_cache;
 use crate::ui::RenderContext;
+use crate::ui::primitives::{self, CircleEdge, CircleStyle};
 use crate::ui::style::{Background, Border};
 use crate::ui::widget::{Bounds, EventResponse, MouseButton, UiEvent, Widget};
 
@@ -243,14 +244,15 @@ impl Widget for RectButton {
 /// A clickable circular button.
 ///
 /// Hit-testing uses the true Euclidean distance from the center.  Rendering
-/// uses a midpoint-circle scanline fill so no external dependencies are
-/// needed.
+/// uses cached circle mask textures from
+/// [`GraphicsCache`](crate::gfx_cache::GraphicsCache).
 pub struct CircleButton {
     center_x: i32,
     center_y: i32,
     radius: u32,
     fill_color: Color,
     border_color: Option<Color>,
+    circle_edge: CircleEdge,
     hovered: bool,
     hover_alpha: u8,
     /// Optional sprite drawn centered inside the circle.
@@ -286,6 +288,7 @@ impl CircleButton {
             radius,
             fill_color,
             border_color: None,
+            circle_edge: CircleEdge::PixelExact,
             hovered: false,
             hover_alpha: 96,
             sprite_id: None,
@@ -311,6 +314,20 @@ impl CircleButton {
     /// `self` for chaining.
     pub fn with_border_color(mut self, color: Color) -> Self {
         self.border_color = Some(color);
+        self
+    }
+
+    /// Sets the edge rasterization style for the circle fill, border, and hover.
+    ///
+    /// # Arguments
+    ///
+    /// * `edge` - [`CircleEdge::PixelExact`] or [`CircleEdge::AntiAliased`].
+    ///
+    /// # Returns
+    ///
+    /// `self` for chaining.
+    pub fn with_circle_edge(mut self, edge: CircleEdge) -> Self {
+        self.circle_edge = edge;
         self
     }
 
@@ -390,111 +407,6 @@ impl CircleButton {
     pub fn is_hovered(&self) -> bool {
         self.hovered
     }
-
-    /// Draws a filled circle using the midpoint algorithm + horizontal
-    /// scanlines.
-    ///
-    /// Spans are collected into a `HashMap` keyed by row Y before any drawing
-    /// occurs, so each row is painted exactly once regardless of how many
-    /// octant passes would have covered it.  This prevents double-alpha
-    /// artefacts under `BlendMode::ADD` (e.g. bright bands at the center row
-    /// or at the 45° diagonals).
-    fn fill_circle(
-        canvas: &mut sdl2::render::Canvas<sdl2::video::Window>,
-        cx: i32,
-        cy: i32,
-        r: u32,
-    ) -> Result<(), String> {
-        // TODO: It's probably not ideal that we're calculating this from scratch every
-        // frame; this is a huge potential for optimization in the future if it becomes a
-        // bottleneck.
-        if r == 0 {
-            return canvas.draw_point(sdl2::rect::Point::new(cx, cy));
-        }
-        let r = r as i32;
-        let mut x = r;
-        let mut y: i32 = 0;
-        let mut err = 1 - r;
-
-        let mut rows: HashMap<i32, i32> = HashMap::new();
-
-        while x >= y {
-            // Each iteration contributes up to four unique rows.
-            for (row_y, half_w) in [(cy + y, x), (cy - y, x), (cy + x, y), (cy - x, y)] {
-                rows.entry(row_y)
-                    .and_modify(|w| *w = (*w).max(half_w))
-                    .or_insert(half_w);
-            }
-
-            y += 1;
-            if err < 0 {
-                err += 2 * y + 1;
-            } else {
-                x -= 1;
-                err += 2 * (y - x) + 1;
-            }
-        }
-
-        // Expand each row into its two endpoints and draw everything in one
-        // pass so each pixel is touched exactly once.
-        let points: Vec<sdl2::rect::Point> = rows
-            .into_iter()
-            .flat_map(|(row_y, half_w)| {
-                [
-                    sdl2::rect::Point::new(cx - half_w, row_y),
-                    sdl2::rect::Point::new(cx + half_w, row_y),
-                ]
-            })
-            .collect();
-
-        for pair in points.chunks(2) {
-            canvas.draw_line(pair[0], pair[1])?;
-        }
-
-        Ok(())
-    }
-
-    /// Draws a circle outline using the midpoint algorithm.
-    /// TODO: We're already using SDL's gfx library; we should
-    /// probably just use it instead of reimplementing algorithms
-    /// to draw circles from scratch...
-    fn draw_circle_outline(
-        canvas: &mut sdl2::render::Canvas<sdl2::video::Window>,
-        cx: i32,
-        cy: i32,
-        r: u32,
-    ) -> Result<(), String> {
-        if r == 0 {
-            return canvas.draw_point(sdl2::rect::Point::new(cx, cy));
-        }
-        let r = r as i32;
-        let mut x = r;
-        let mut y: i32 = 0;
-        let mut err = 1 - r;
-
-        while x >= y {
-            let points = [
-                sdl2::rect::Point::new(cx + x, cy + y),
-                sdl2::rect::Point::new(cx - x, cy + y),
-                sdl2::rect::Point::new(cx + x, cy - y),
-                sdl2::rect::Point::new(cx - x, cy - y),
-                sdl2::rect::Point::new(cx + y, cy + x),
-                sdl2::rect::Point::new(cx - y, cy + x),
-                sdl2::rect::Point::new(cx + y, cy - x),
-                sdl2::rect::Point::new(cx - y, cy - x),
-            ];
-            canvas.draw_points(points.as_ref())?;
-
-            y += 1;
-            if err < 0 {
-                err += 2 * y + 1;
-            } else {
-                x -= 1;
-                err += 2 * (y - x) + 1;
-            }
-        }
-        Ok(())
-    }
 }
 
 impl Widget for CircleButton {
@@ -532,14 +444,25 @@ impl Widget for CircleButton {
 
     fn render(&mut self, ctx: &mut RenderContext<'_, '_>) -> Result<(), String> {
         // Fill
-        ctx.canvas.set_blend_mode(BlendMode::BLEND);
-        ctx.canvas.set_draw_color(self.fill_color);
-        Self::fill_circle(ctx.canvas, self.center_x, self.center_y, self.radius)?;
+        primitives::draw_filled_circle(
+            ctx,
+            self.center_x,
+            self.center_y,
+            self.radius,
+            self.fill_color,
+            self.circle_edge,
+        )?;
 
         // Outline
         if let Some(color) = self.border_color {
-            ctx.canvas.set_draw_color(color);
-            Self::draw_circle_outline(ctx.canvas, self.center_x, self.center_y, self.radius)?;
+            primitives::draw_circle_outline(
+                ctx,
+                self.center_x,
+                self.center_y,
+                self.radius,
+                color,
+                self.circle_edge,
+            )?;
         }
 
         // Sprite icon (centered inside the circle)
@@ -557,11 +480,16 @@ impl Widget for CircleButton {
 
         // Hover highlight
         if self.hovered {
-            ctx.canvas.set_blend_mode(BlendMode::ADD);
-            ctx.canvas
-                .set_draw_color(Color::RGBA(255, 255, 255, self.hover_alpha));
-            Self::fill_circle(ctx.canvas, self.center_x, self.center_y, self.radius)?;
-            ctx.canvas.set_blend_mode(BlendMode::BLEND);
+            primitives::draw_circle(
+                ctx,
+                self.center_x,
+                self.center_y,
+                self.radius,
+                CircleStyle::Filled,
+                self.circle_edge,
+                Color::RGBA(255, 255, 255, self.hover_alpha),
+                BlendMode::ADD,
+            )?;
         }
 
         // Badge text (upper-right corner). Drawn last so it sits above the
@@ -598,6 +526,7 @@ pub struct CircularImageButton {
     image_path: PathBuf,
     texture_id: Option<usize>,
     load_failed: bool,
+    circle_edge: CircleEdge,
     hovered: bool,
     hover_alpha: u8,
     /// Overall draw opacity (0 = invisible, 255 = fully opaque).
@@ -631,6 +560,7 @@ impl CircularImageButton {
             image_path,
             texture_id: None,
             load_failed: false,
+            circle_edge: CircleEdge::PixelExact,
             hovered: false,
             hover_alpha: 96,
             draw_alpha: 255,
@@ -638,6 +568,20 @@ impl CircularImageButton {
             badge_text: None,
             badge_color: DEFAULT_BADGE_COLOR,
         }
+    }
+
+    /// Sets the edge rasterization style for the hover overlay circle.
+    ///
+    /// # Arguments
+    ///
+    /// * `edge` - [`CircleEdge::PixelExact`] or [`CircleEdge::AntiAliased`].
+    ///
+    /// # Returns
+    ///
+    /// `self` for chaining.
+    pub fn with_circle_edge(mut self, edge: CircleEdge) -> Self {
+        self.circle_edge = edge;
+        self
     }
 
     /// Sets the overall draw opacity for this button.
@@ -816,29 +760,30 @@ impl Widget for CircularImageButton {
             return Ok(());
         }
 
+        let dst = sdl2::rect::Rect::new(
+            self.cached_bounds.x,
+            self.cached_bounds.y,
+            self.cached_bounds.width,
+            self.cached_bounds.height,
+        );
+
         if let Some(id) = self.ensure_texture_id(ctx) {
             let texture = ctx.gfx.get_texture(id);
             texture.set_alpha_mod(self.draw_alpha);
             ctx.canvas.set_blend_mode(BlendMode::BLEND);
-            ctx.canvas.copy(
-                texture,
-                None,
-                Some(sdl2::rect::Rect::new(
-                    self.cached_bounds.x,
-                    self.cached_bounds.y,
-                    self.cached_bounds.width,
-                    self.cached_bounds.height,
-                )),
-            )?;
+            ctx.canvas.copy(texture, None, Some(dst))?;
             ctx.gfx.get_texture(id).set_alpha_mod(255);
         }
 
         if self.hovered && self.draw_alpha >= 128 {
-            ctx.canvas.set_blend_mode(BlendMode::ADD);
-            ctx.canvas
-                .set_draw_color(Color::RGBA(255, 255, 255, self.hover_alpha));
-            CircleButton::fill_circle(ctx.canvas, self.center_x, self.center_y, self.radius)?;
-            ctx.canvas.set_blend_mode(BlendMode::BLEND);
+            primitives::draw_circle_in_rect(
+                ctx,
+                dst,
+                CircleStyle::Filled,
+                self.circle_edge,
+                Color::RGBA(255, 255, 255, self.hover_alpha),
+                BlendMode::ADD,
+            )?;
         }
 
         if self.draw_alpha >= 128 {
