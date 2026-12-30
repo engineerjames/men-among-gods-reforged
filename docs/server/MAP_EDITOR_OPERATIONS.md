@@ -120,7 +120,7 @@ cargo run -p server --bin world-snapshot -- import --input <map_release_candidat
 ## Operational Notes
 
 - Live map patches write to `game:map:patch_queue` and are applied on the server tick thread.
-- Reload requests use `game:map:patch_request` and completion status uses `game:map:patch_status:{request_id}`.
+- Reload requests enqueue a typed `AdminReloadRequest` onto `game:admin:reload_queue` and completion status uses `game:map:patch_status:{request_id}`.
 - Live patch apply preserves dynamic tile fields (`ch`, `to_ch`, `it`, `light`, `dlight`).
 - Full world import/export remains the `world-snapshot` workflow.
 

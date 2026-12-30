@@ -370,16 +370,14 @@ file backend has been removed.
 | `game:motd` | UTF-8 MOTD markup (`core::motd`) shown on the client title screen via `GET /world/motd`; set with `set-motd` / `PUT /admin/text/motd`. Not read by the game server. | 0–1 |
 | `game:meta:version` | integer | 1 |
 | `game:live:status` | bincode `LiveStatus` (who list + in-game time; republished every 360 ticks, TTL 60s) | 0–1 |
+| `game:admin:reload_queue` | bincode `AdminReloadRequest` list (RPUSH; templates, badwords, map/item/char patch flush) | dynamic |
 | `game:map:patch_queue` | bincode `MapPatch` list (RPUSH) | dynamic |
-| `game:map:patch_request` | JSON `{request_id, requested_at}` (TTL 30s) | 0–1 |
 | `game:map:patch_status:{request_id}` | `applied:{unix_ts}` (TTL 300s) | 0..n |
 | `game:meta:map:version` | integer counter | 1 |
 | `game:item:patch_queue` | bincode `ItemPatch` list (RPUSH) | dynamic |
-| `game:item:patch_request` | JSON `{request_id, requested_at}` (TTL 30s) | 0–1 |
 | `game:item:patch_status:{request_id}` | `applied:{unix_ts}` (TTL 300s) | 0..n |
 | `game:meta:item:version` | integer counter | 1 |
 | `game:char:patch_queue` | bincode `CharacterPatch` list (RPUSH) | dynamic |
-| `game:char:patch_request` | JSON `{request_id, requested_at}` (TTL 30s) | 0–1 |
 | `game:char:patch_status:{request_id}` | `applied:{unix_ts}` (TTL 300s) | 0..n |
 | `game:meta:char:version` | integer counter | 1 |
 | `game:admin:world_action_queue` | bincode `WorldActionRequest` list (RPUSH) | dynamic |

@@ -60,17 +60,6 @@ pub const CHARACTER_KEY_PREFIX: &str = "game:char:";
 /// Valkey list key holding queued [`CharacterPatch`] entries (RPUSH/LPOP).
 pub const CHARACTER_PATCH_QUEUE_KEY: &str = "game:char:patch_queue";
 
-/// Valkey key the API writes a JSON reload payload into to flush the queue.
-///
-/// Carries `{ request_id, requested_at }`. The server's character-patch
-/// watcher drains it via `GETDEL`, applies all queued patches synchronously
-/// on the tick thread, and writes a status entry under
-/// [`character_patch_status_key`].
-pub const CHARACTER_PATCH_REQUEST_KEY: &str = "game:char:patch_request";
-
-/// Pub/sub channel name reserved for future automatic patch signalling.
-pub const CHARACTER_PATCH_PUBSUB_CHANNEL: &str = "game:char:patch";
-
 /// Valkey counter incremented after every character write through the admin API.
 pub const CHARACTER_VERSION_KEY: &str = "game:meta:char:version";
 

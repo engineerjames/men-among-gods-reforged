@@ -31,19 +31,6 @@ pub const ITEM_TEMPLATE_VERSION_KEY: &str = "game:meta:templates:item_version";
 /// Valkey counter incremented after any character-template write.
 pub const CHARACTER_TEMPLATE_VERSION_KEY: &str = "game:meta:templates:character_version";
 
-/// Valkey key the API writes a JSON reload payload into.
-///
-/// Carries `{ kinds, requested_at, request_id }`. The server's reload watcher
-/// polls this key, drains it, and writes a status entry under
-/// [`reload_status_key`].
-pub const RELOAD_REQUEST_KEY: &str = "game:templates:reload_request";
-
-/// Pub/sub channel name reserved for future automatic reload signalling.
-///
-/// The API publishes here in addition to writing [`RELOAD_REQUEST_KEY`]; the
-/// server does not yet subscribe to this channel.
-pub const RELOAD_PUBSUB_CHANNEL: &str = "game:templates:reload";
-
 /// Maximum number of item-template slots.
 ///
 /// Re-exported from [`crate::constants::MAXTITEM`] so callers do not have to

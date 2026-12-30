@@ -29,6 +29,8 @@ pub mod result {
     pub use std::result::*;
 }
 
+pub mod account_store;
+pub mod admin_store;
 pub mod area;
 pub mod autoloot;
 pub mod ban_action_store;
@@ -63,6 +65,7 @@ pub mod types;
 pub mod weather;
 pub mod weather_areas;
 pub mod world_action_store;
+pub mod world_store;
 
 #[derive(Debug)]
 struct BacktracePatternEncoder {

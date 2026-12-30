@@ -11,7 +11,8 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use server::valkey::{connection, store};
+use server::valkey::connection::ValkeyConn;
+use server::valkey::store;
 
 use crate::area;
 use crate::game_state::GameState;
@@ -48,23 +49,26 @@ impl LiveStatusPublisher {
     ///
     /// * Panics if the OS thread cannot be spawned.
     pub fn spawn() -> Self {
-        Self::spawn_with_hooks_inner(
+        Self::spawn_with_hooks_inner::<ValkeyConn, _, _>(
             |con, status| {
-                let Some(connection) = ensure_valkey_connection(con) else {
+                let Some(connection) =
+                    con.ensure_with_retries(3, Duration::from_millis(100), "Live status publisher")
+                else {
                     log::warn!("Live status publish skipped: Valkey unavailable");
                     return;
                 };
                 if let Err(err) = store::save_live_status(connection, status) {
                     log::error!("Live status publish failed: {err}");
-                    *con = None;
+                    con.invalidate();
                 }
             },
             |con| {
-                if let Some(connection) = ensure_valkey_connection(con)
+                if let Some(connection) =
+                    con.ensure_with_retries(3, Duration::from_millis(100), "Live status publisher")
                     && let Err(err) = store::clear_live_status(connection)
                 {
                     log::warn!("Failed to clear live status key on shutdown: {err}");
-                    *con = None;
+                    con.invalidate();
                 }
             },
         )
@@ -184,29 +188,6 @@ impl Drop for LiveStatusPublisher {
     fn drop(&mut self) {
         self.shutdown();
     }
-}
-
-/// Lazily connect to Valkey with a small bounded retry budget.
-fn ensure_valkey_connection(con: &mut Option<redis::Connection>) -> Option<&mut redis::Connection> {
-    if con.is_none() {
-        for attempt in 1..=3 {
-            match connection::connect() {
-                Ok(c) => {
-                    *con = Some(c);
-                    break;
-                }
-                Err(err) => {
-                    log::error!(
-                        "Live status publisher: Valkey connect attempt {attempt}/3 failed: {err}"
-                    );
-                    if attempt < 3 {
-                        thread::sleep(Duration::from_millis(100));
-                    }
-                }
-            }
-        }
-    }
-    con.as_mut()
 }
 
 /// Build the live status snapshot for the current tick.

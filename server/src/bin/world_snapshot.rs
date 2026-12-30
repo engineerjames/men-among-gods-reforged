@@ -983,11 +983,17 @@ fn cmd_import(input: &Path, skip_if_seeded: bool, force: bool) {
     // Schema version marker (must match store::SCHEMA_VERSION).
     // We write it last so the server startup check only succeeds after all
     // data is committed.
-    con.set::<_, _, ()>("game:meta:version", SNAPSHOT_SCHEMA_VERSION)
-        .unwrap_or_else(|e| {
-            eprintln!("Failed to set game:meta:version: {e}");
-            process::exit(1);
-        });
+    con.set::<_, _, ()>(
+        core::template_store::META_VERSION_KEY,
+        SNAPSHOT_SCHEMA_VERSION,
+    )
+    .unwrap_or_else(|e| {
+        eprintln!(
+            "Failed to set {}: {e}",
+            core::template_store::META_VERSION_KEY
+        );
+        process::exit(1);
+    });
 
     let total_keys = snapshot.map.len() / core::map_store::MAP_CHUNK_TILES
         + snapshot.items.len()

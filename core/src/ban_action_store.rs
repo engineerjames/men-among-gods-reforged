@@ -11,9 +11,6 @@ use serde::{Deserialize, Serialize};
 /// Valkey list key holding queued live ban actions.
 pub const BAN_ACTION_QUEUE_KEY: &str = "game:admin:ban_action_queue";
 
-/// Pub/sub channel reserved for future live ban-action notifications.
-pub const BAN_ACTION_PUBSUB_CHANNEL: &str = "game:admin:ban_action";
-
 /// TTL in seconds for ban-action status keys.
 pub const BAN_ACTION_STATUS_TTL_SECS: u64 = 300;
 

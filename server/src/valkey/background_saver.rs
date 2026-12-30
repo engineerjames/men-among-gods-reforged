@@ -23,10 +23,13 @@
 use std::collections::BTreeMap;
 use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use core::depot::DepotExtraTabs;
+use core::item_store::ITEM_KEY_PREFIX;
 
-use super::{connection, store};
+use super::connection::ValkeyConn;
+use super::store;
 
 /// Ticks between each background save job.
 ///
@@ -241,22 +244,6 @@ pub fn spawn() -> BackgroundSaver {
 //  Background thread main loop
 // ---------------------------------------------------------------------------
 
-/// Make a bounded number of Valkey connection attempts for one save job.
-fn connect_for_job() -> Option<redis::Connection> {
-    for attempt in 1..=3 {
-        match connection::connect() {
-            Ok(con) => return Some(con),
-            Err(error) => {
-                log::error!("Background saver: Valkey connect attempt {attempt}/3 failed: {error}");
-                if attempt < 3 {
-                    thread::sleep(std::time::Duration::from_millis(100));
-                }
-            }
-        }
-    }
-    None
-}
-
 /// Entry point for the background saver thread.
 ///
 /// Blocks on the `mpsc` receiver, processing [`SaveJob`] messages in
@@ -268,7 +255,7 @@ fn connect_for_job() -> Option<redis::Connection> {
 /// * `rx` - The receiving end of the job channel.
 fn saver_thread_main(rx: mpsc::Receiver<SaveJob>) {
     log::info!("Background saver thread started.");
-    let mut con: Option<redis::Connection> = None;
+    let mut con = ValkeyConn::new();
 
     loop {
         let job = match rx.recv() {
@@ -279,9 +266,11 @@ fn saver_thread_main(rx: mpsc::Receiver<SaveJob>) {
             }
         };
 
-        if !matches!(&job, SaveJob::Flush(_) | SaveJob::Shutdown) && con.is_none() {
-            con = connect_for_job();
-        }
+        let connection = if matches!(&job, SaveJob::Flush(_) | SaveJob::Shutdown) {
+            None
+        } else {
+            con.ensure_with_retries(3, Duration::from_millis(100), "Background saver")
+        };
 
         match job {
             SaveJob::Characters {
@@ -289,13 +278,13 @@ fn saver_thread_main(rx: mpsc::Receiver<SaveJob>) {
                 depot_tabs,
             } => {
                 let t = std::time::Instant::now();
-                if let Some(connection) = con.as_mut() {
+                if let Some(connection) = connection {
                     if let Err(e) = store::save_characters(connection, &data) {
                         log::error!("Background save characters failed: {e}");
-                        con = None;
+                        con.invalidate();
                     } else if let Err(e) = store::save_depot_tabs(connection, &depot_tabs) {
                         log::error!("Background save depot tabs failed: {e}");
-                        con = None;
+                        con.invalidate();
                     } else {
                         log::debug!(
                             "Background save: {} characters + {} depot tab sets in {:.2?}",
@@ -310,15 +299,15 @@ fn saver_thread_main(rx: mpsc::Receiver<SaveJob>) {
             }
             SaveJob::Items(data, start_idx) => {
                 let t = std::time::Instant::now();
-                if let Some(connection) = con.as_mut() {
+                if let Some(connection) = connection {
                     if let Err(e) = store::save_indexed_entities_range(
                         connection,
-                        "game:item:",
+                        ITEM_KEY_PREFIX,
                         &data,
                         start_idx,
                     ) {
                         log::error!("Background save items failed: {e}");
-                        con = None;
+                        con.invalidate();
                     } else {
                         log::debug!(
                             "Background save: {} items (start {start_idx}) in {:.2?}",
@@ -332,10 +321,10 @@ fn saver_thread_main(rx: mpsc::Receiver<SaveJob>) {
             }
             SaveJob::MapTiles(data, start_linear) => {
                 let t = std::time::Instant::now();
-                if let Some(connection) = con.as_mut() {
+                if let Some(connection) = connection {
                     if let Err(e) = store::save_map_range(connection, &data, start_linear) {
                         log::error!("Background save map tiles failed: {e}");
-                        con = None;
+                        con.invalidate();
                     } else {
                         log::debug!(
                             "Background save: {} map tiles (start {start_linear}) in {:.2?}",
@@ -349,15 +338,15 @@ fn saver_thread_main(rx: mpsc::Receiver<SaveJob>) {
             }
             SaveJob::SmallData { effects, globals } => {
                 let t = std::time::Instant::now();
-                if let Some(connection) = con.as_mut() {
+                if let Some(connection) = connection {
                     let effects_result = store::save_effects(connection, &effects);
                     let globals_result = store::save_globals(connection, &globals);
                     if let Err(error) = effects_result {
                         log::error!("Background save effects failed: {error}");
-                        con = None;
+                        con.invalidate();
                     } else if let Err(error) = globals_result {
                         log::error!("Background save globals failed: {error}");
-                        con = None;
+                        con.invalidate();
                     } else {
                         log::debug!("Background save: small data in {:.2?}", t.elapsed());
                     }
@@ -376,7 +365,7 @@ fn saver_thread_main(rx: mpsc::Receiver<SaveJob>) {
                 request_id,
                 message,
             } => {
-                let result = if let Some(connection) = con.as_mut() {
+                let result = if let Some(connection) = connection {
                     store::save_runtime_data(
                         connection,
                         &map,
@@ -391,7 +380,7 @@ fn saver_thread_main(rx: mpsc::Receiver<SaveJob>) {
                 };
                 if let Err(error) = &result {
                     log::error!("Background full runtime save failed: {error}");
-                    con = None;
+                    con.invalidate();
                 }
                 let _ = completion.send(SaveCompletion {
                     request_id,

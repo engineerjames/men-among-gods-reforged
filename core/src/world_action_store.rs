@@ -11,9 +11,6 @@ use serde::{Deserialize, Serialize};
 /// Valkey list key holding queued [`WorldActionRequest`] entries.
 pub const WORLD_ACTION_QUEUE_KEY: &str = "game:admin:world_action_queue";
 
-/// Pub/sub channel reserved for notifying the server about queued actions.
-pub const WORLD_ACTION_PUBSUB_CHANNEL: &str = "game:admin:world_action";
-
 /// TTL in seconds for request status keys.
 pub const WORLD_ACTION_STATUS_TTL_SECS: u64 = 300;
 

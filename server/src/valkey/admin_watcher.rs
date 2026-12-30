@@ -1,22 +1,24 @@
 //! Unified background watcher that polls Valkey for admin-issued reloads,
 //! live patches, world actions, and live ban actions.
 //!
-//! All enabled admin queues and request keys are polled on a single thread
-//! over one persistent Valkey connection using a pipelined round-trip every
+//! All admin queues are polled on a single thread over one persistent Valkey
+//! connection using a single pipelined `LPOP` round-trip every
 //! [`POLL_INTERVAL`]. Template and text reloads are also read directly on this
 //! connection so they do not bounce through the main loop or compete with
 //! player logins on the tick Valkey worker.
 
+use core::admin_store::{
+    ADMIN_RELOAD_QUEUE_KEY, ADMIN_STATUS_TTL_SECS, AdminReloadKind, AdminReloadRequest,
+    STATUS_APPLIED, STATUS_PENDING, format_action_status_value,
+};
 use core::ban_action_store::{
     self, BAN_ACTION_QUEUE_KEY, BAN_ACTION_STATUS_TTL_SECS, BanActionRequest,
 };
-use core::character_store::{
-    self, CHARACTER_PATCH_QUEUE_KEY, CHARACTER_PATCH_REQUEST_KEY, CharacterPatch,
-};
-use core::item_store::{self, ITEM_PATCH_QUEUE_KEY, ITEM_PATCH_REQUEST_KEY, ItemPatch};
-use core::map_store::{self, MAP_PATCH_QUEUE_KEY, MAP_PATCH_REQUEST_KEY, MapPatch};
-use core::template_store::{self, RELOAD_REQUEST_KEY};
-use core::text_store::{self, TEXT_RELOAD_REQUEST_KEY};
+use core::character_store::{self, CHARACTER_PATCH_QUEUE_KEY, CharacterPatch};
+use core::item_store::{self, ITEM_PATCH_QUEUE_KEY, ItemPatch};
+use core::map_store::{self, MAP_PATCH_QUEUE_KEY, MapPatch};
+use core::template_store;
+use core::text_store;
 use core::world_action_store::{
     self, WORLD_ACTION_QUEUE_KEY, WORLD_ACTION_STATUS_TTL_SECS, WorldActionRequest,
 };
@@ -25,26 +27,16 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// Base polling interval for patch and action queues.
-const POLL_INTERVAL: Duration = Duration::from_millis(250);
+use super::connection::ValkeyConn;
 
-/// Number of base intervals between slower reload-key polls (4 × 250ms = 1s).
-const SLOW_POLL_STRIDE: u32 = 4;
+/// Base polling interval for admin reload, patch, and action queues.
+const POLL_INTERVAL: Duration = Duration::from_millis(250);
 
 /// Maximum number of queued patches drained per `LPOP` round-trip.
 const PATCH_DRAIN_BATCH: usize = 1024;
 
-/// Maximum number of queued actions drained per `LPOP` round-trip.
+/// Maximum number of queued reload/action requests drained per `LPOP` round-trip.
 const ACTION_DRAIN_BATCH: usize = 64;
-
-/// Status string written when a reload/patch request is queued but not yet applied.
-pub const STATUS_PENDING: &str = "pending";
-
-/// Status string written after the tick loop applies a reload/patch request.
-pub const STATUS_APPLIED: &str = "applied";
-
-/// Per-status TTL so stale reload/patch status keys self-prune.
-const STATUS_TTL_SECS: u64 = 300;
 
 /// Status category written after an admin reload or patch batch is applied.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -172,28 +164,11 @@ impl Drop for AdminWatcher {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct ParsedTemplateReload {
-    request_id: String,
-    reload_items: bool,
-    reload_characters: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct ParsedTextReload {
-    request_id: String,
-    reload_badwords: bool,
-}
-
 #[derive(Clone, Copy, Debug)]
 enum PollSlot {
-    TemplateReloadRequest,
-    TextReloadRequest,
-    MapPatchRequest,
+    ReloadQueue,
     MapPatchQueue,
-    ItemPatchRequest,
     ItemPatchQueue,
-    CharacterPatchRequest,
     CharacterPatchQueue,
     WorldActionQueue,
     BanActionQueue,
@@ -201,8 +176,7 @@ enum PollSlot {
 
 fn watcher_loop(tx: Sender<AdminEvent>, shutdown_rx: Receiver<()>) {
     // Connect lazily so the watcher survives a transient Valkey outage.
-    let mut con: Option<redis::Connection> = None;
-    let mut tick: u32 = 0;
+    let mut con = ValkeyConn::new();
 
     loop {
         match shutdown_rx.recv_timeout(POLL_INTERVAL) {
@@ -210,21 +184,15 @@ fn watcher_loop(tx: Sender<AdminEvent>, shutdown_rx: Receiver<()>) {
             Err(RecvTimeoutError::Timeout) => {}
         }
 
-        tick = tick.wrapping_add(1);
-        let poll_slow = tick.is_multiple_of(SLOW_POLL_STRIDE);
-
-        if con.is_none() {
-            match super::connection::connect() {
-                Ok(connection) => con = Some(connection),
-                Err(error) => {
-                    log::warn!("admin watcher: valkey connect failed: {error}");
-                    continue;
-                }
+        let conn = match con.ensure() {
+            Ok(conn) => conn,
+            Err(error) => {
+                log::warn!("admin watcher: valkey connect failed: {error}");
+                continue;
             }
-        }
+        };
 
-        let conn = con.as_mut().expect("connection just initialized");
-        match poll_once(conn, poll_slow, &tx) {
+        match poll_once(conn, &tx) {
             Ok(true) => {}
             Ok(false) => {
                 log::info!("admin watcher: receiver dropped, exiting");
@@ -232,87 +200,81 @@ fn watcher_loop(tx: Sender<AdminEvent>, shutdown_rx: Receiver<()>) {
             }
             Err(error) => {
                 log::warn!("admin watcher: poll failed: {error}");
-                con = None;
+                con.invalidate();
             }
         }
     }
 }
 
-fn poll_once(
-    conn: &mut redis::Connection,
-    poll_slow: bool,
-    tx: &Sender<AdminEvent>,
-) -> Result<bool, String> {
+fn poll_once(conn: &mut redis::Connection, tx: &Sender<AdminEvent>) -> Result<bool, String> {
     let mut pipe = redis::pipe();
-    let mut slots = Vec::with_capacity(10);
+    let slots = [
+        PollSlot::ReloadQueue,
+        PollSlot::MapPatchQueue,
+        PollSlot::ItemPatchQueue,
+        PollSlot::CharacterPatchQueue,
+        PollSlot::WorldActionQueue,
+        PollSlot::BanActionQueue,
+    ];
 
-    if poll_slow {
-        pipe.cmd("GETDEL").arg(RELOAD_REQUEST_KEY);
-        slots.push(PollSlot::TemplateReloadRequest);
-        pipe.cmd("GETDEL").arg(TEXT_RELOAD_REQUEST_KEY);
-        slots.push(PollSlot::TextReloadRequest);
-    }
-
-    pipe.cmd("GETDEL").arg(MAP_PATCH_REQUEST_KEY);
-    slots.push(PollSlot::MapPatchRequest);
+    pipe.cmd("LPOP")
+        .arg(ADMIN_RELOAD_QUEUE_KEY)
+        .arg(ACTION_DRAIN_BATCH);
     pipe.cmd("LPOP")
         .arg(MAP_PATCH_QUEUE_KEY)
         .arg(PATCH_DRAIN_BATCH);
-    slots.push(PollSlot::MapPatchQueue);
-
-    pipe.cmd("GETDEL").arg(ITEM_PATCH_REQUEST_KEY);
-    slots.push(PollSlot::ItemPatchRequest);
     pipe.cmd("LPOP")
         .arg(ITEM_PATCH_QUEUE_KEY)
         .arg(PATCH_DRAIN_BATCH);
-    slots.push(PollSlot::ItemPatchQueue);
-
-    pipe.cmd("GETDEL").arg(CHARACTER_PATCH_REQUEST_KEY);
-    slots.push(PollSlot::CharacterPatchRequest);
     pipe.cmd("LPOP")
         .arg(CHARACTER_PATCH_QUEUE_KEY)
         .arg(PATCH_DRAIN_BATCH);
-    slots.push(PollSlot::CharacterPatchQueue);
-
     pipe.cmd("LPOP")
         .arg(WORLD_ACTION_QUEUE_KEY)
         .arg(ACTION_DRAIN_BATCH);
-    slots.push(PollSlot::WorldActionQueue);
-
     pipe.cmd("LPOP")
         .arg(BAN_ACTION_QUEUE_KEY)
         .arg(ACTION_DRAIN_BATCH);
-    slots.push(PollSlot::BanActionQueue);
 
     let values: Vec<Value> = pipe
         .query(conn)
         .map_err(|error| format!("pipeline query failed: {error}"))?;
 
-    let mut map_reload_request_id: Option<String> = None;
-    let mut item_reload_request_id: Option<String> = None;
-    let mut char_reload_request_id: Option<String> = None;
+    let mut map_reload_ids: Vec<String> = Vec::new();
+    let mut item_reload_ids: Vec<String> = Vec::new();
+    let mut char_reload_ids: Vec<String> = Vec::new();
 
     for (slot, value) in slots.into_iter().zip(values) {
         match slot {
-            PollSlot::TemplateReloadRequest => {
-                let raw = decode_optional_string(value, "template reload request")?;
-                if let Some(raw) = raw {
-                    match parse_template_reload_payload(&raw) {
-                        Some(req) => {
-                            let status_key = template_store::reload_status_key(&req.request_id);
-                            if let Err(error) = conn.set_ex::<_, _, ()>(
-                                &status_key,
-                                STATUS_PENDING,
-                                STATUS_TTL_SECS,
-                            ) {
-                                log::warn!("admin watcher: template status SET failed: {error}");
-                            }
-                            let items = if req.reload_items {
+            PollSlot::ReloadQueue => {
+                let raw_batch = decode_lpop_batch(value, ADMIN_RELOAD_QUEUE_KEY)?;
+                for bytes in raw_batch {
+                    let req = match AdminReloadRequest::from_bytes(&bytes) {
+                        Ok(req) => req,
+                        Err(error) => {
+                            log::warn!(
+                                "admin watcher: dropping undecodable reload request: {error}"
+                            );
+                            continue;
+                        }
+                    };
+                    let status_key = req.kind.status_key(&req.request_id);
+                    if let Err(error) =
+                        conn.set_ex::<_, _, ()>(&status_key, STATUS_PENDING, ADMIN_STATUS_TTL_SECS)
+                    {
+                        log::warn!("admin watcher: reload status SET {status_key} failed: {error}");
+                    }
+                    match req.kind {
+                        AdminReloadKind::Templates {
+                            reload_items,
+                            reload_characters,
+                        } => {
+                            let items = if reload_items {
                                 Some(super::store::load_item_templates(conn)?)
                             } else {
                                 None
                             };
-                            let characters = if req.reload_characters {
+                            let characters = if reload_characters {
                                 Some(super::store::load_character_templates(conn)?)
                             } else {
                                 None
@@ -328,27 +290,7 @@ fn poll_once(
                                 return Ok(false);
                             }
                         }
-                        None => {
-                            log::warn!(
-                                "admin watcher: unparseable template reload payload: {raw:?}"
-                            );
-                        }
-                    }
-                }
-            }
-            PollSlot::TextReloadRequest => {
-                let raw = decode_optional_string(value, "text reload request")?;
-                if let Some(raw) = raw {
-                    match parse_text_reload_payload(&raw) {
-                        Some(req) if req.reload_badwords => {
-                            let status_key = text_store::text_reload_status_key(&req.request_id);
-                            if let Err(error) = conn.set_ex::<_, _, ()>(
-                                &status_key,
-                                STATUS_PENDING,
-                                STATUS_TTL_SECS,
-                            ) {
-                                log::warn!("admin watcher: text status SET failed: {error}");
-                            }
+                        AdminReloadKind::BadWords => {
                             let bad_words = super::store::load_bad_words(conn)?;
                             if tx
                                 .send(AdminEvent::BadWordsLoaded {
@@ -360,23 +302,9 @@ fn poll_once(
                                 return Ok(false);
                             }
                         }
-                        Some(_) => {}
-                        None => {
-                            log::warn!("admin watcher: unparseable text reload payload: {raw:?}");
-                        }
-                    }
-                }
-            }
-            PollSlot::MapPatchRequest => {
-                let raw = decode_optional_string(value, "map patch request")?;
-                map_reload_request_id =
-                    raw.and_then(|raw| extract_string_field(&raw, "request_id"));
-                if let Some(ref request_id) = map_reload_request_id {
-                    let status_key = map_store::map_patch_status_key(request_id);
-                    if let Err(error) =
-                        conn.set_ex::<_, _, ()>(&status_key, STATUS_PENDING, STATUS_TTL_SECS)
-                    {
-                        log::warn!("admin watcher: map patch status SET failed: {error}");
+                        AdminReloadKind::MapPatches => map_reload_ids.push(req.request_id),
+                        AdminReloadKind::ItemPatches => item_reload_ids.push(req.request_id),
+                        AdminReloadKind::CharacterPatches => char_reload_ids.push(req.request_id),
                     }
                 }
             }
@@ -386,7 +314,7 @@ fn poll_once(
                     conn,
                     MAP_PATCH_QUEUE_KEY,
                     initial,
-                    map_reload_request_id.is_some(),
+                    !map_reload_ids.is_empty(),
                     |bytes| match MapPatch::from_bytes(&bytes) {
                         Ok(patch) => Some(AdminEvent::MapPatch(patch)),
                         Err(error) => {
@@ -399,24 +327,12 @@ fn poll_once(
                 if !keep_running {
                     return Ok(false);
                 }
-                if let Some(request_id) = map_reload_request_id.take()
-                    && tx
+                for request_id in map_reload_ids.drain(..) {
+                    if tx
                         .send(AdminEvent::MapPatchReloadCompleted { request_id })
                         .is_err()
-                {
-                    return Ok(false);
-                }
-            }
-            PollSlot::ItemPatchRequest => {
-                let raw = decode_optional_string(value, "item patch request")?;
-                item_reload_request_id =
-                    raw.and_then(|raw| extract_string_field(&raw, "request_id"));
-                if let Some(ref request_id) = item_reload_request_id {
-                    let status_key = item_store::item_patch_status_key(request_id);
-                    if let Err(error) =
-                        conn.set_ex::<_, _, ()>(&status_key, STATUS_PENDING, STATUS_TTL_SECS)
                     {
-                        log::warn!("admin watcher: item patch status SET failed: {error}");
+                        return Ok(false);
                     }
                 }
             }
@@ -426,7 +342,7 @@ fn poll_once(
                     conn,
                     ITEM_PATCH_QUEUE_KEY,
                     initial,
-                    item_reload_request_id.is_some(),
+                    !item_reload_ids.is_empty(),
                     |bytes| match ItemPatch::from_bytes(&bytes) {
                         Ok(patch) => Some(AdminEvent::ItemPatch(Box::new(patch))),
                         Err(error) => {
@@ -439,24 +355,12 @@ fn poll_once(
                 if !keep_running {
                     return Ok(false);
                 }
-                if let Some(request_id) = item_reload_request_id.take()
-                    && tx
+                for request_id in item_reload_ids.drain(..) {
+                    if tx
                         .send(AdminEvent::ItemPatchReloadCompleted { request_id })
                         .is_err()
-                {
-                    return Ok(false);
-                }
-            }
-            PollSlot::CharacterPatchRequest => {
-                let raw = decode_optional_string(value, "character patch request")?;
-                char_reload_request_id =
-                    raw.and_then(|raw| extract_string_field(&raw, "request_id"));
-                if let Some(ref request_id) = char_reload_request_id {
-                    let status_key = character_store::character_patch_status_key(request_id);
-                    if let Err(error) =
-                        conn.set_ex::<_, _, ()>(&status_key, STATUS_PENDING, STATUS_TTL_SECS)
                     {
-                        log::warn!("admin watcher: character patch status SET failed: {error}");
+                        return Ok(false);
                     }
                 }
             }
@@ -466,7 +370,7 @@ fn poll_once(
                     conn,
                     CHARACTER_PATCH_QUEUE_KEY,
                     initial,
-                    char_reload_request_id.is_some(),
+                    !char_reload_ids.is_empty(),
                     |bytes| match CharacterPatch::from_bytes(&bytes) {
                         Ok(patch) => Some(AdminEvent::CharacterPatch(Box::new(patch))),
                         Err(error) => {
@@ -481,12 +385,13 @@ fn poll_once(
                 if !keep_running {
                     return Ok(false);
                 }
-                if let Some(request_id) = char_reload_request_id.take()
-                    && tx
+                for request_id in char_reload_ids.drain(..) {
+                    if tx
                         .send(AdminEvent::CharacterPatchReloadCompleted { request_id })
                         .is_err()
-                {
-                    return Ok(false);
+                    {
+                        return Ok(false);
+                    }
                 }
             }
             PollSlot::WorldActionQueue => {
@@ -559,54 +464,8 @@ fn forward_patch_batches(
     }
 }
 
-fn decode_optional_string(value: Value, label: &str) -> Result<Option<String>, String> {
-    redis::from_redis_value(value).map_err(|error| format!("decode {label}: {error}"))
-}
-
 fn decode_lpop_batch(value: Value, key: &str) -> Result<Vec<Vec<u8>>, String> {
     redis::from_redis_value(value).map_err(|error| format!("decode LPOP {key}: {error}"))
-}
-
-fn parse_template_reload_payload(raw: &str) -> Option<ParsedTemplateReload> {
-    let request_id = extract_string_field(raw, "request_id")?;
-    let reload_items = raw.contains("\"items\"");
-    let reload_characters = raw.contains("\"characters\"");
-    if !reload_items && !reload_characters {
-        return None;
-    }
-
-    Some(ParsedTemplateReload {
-        request_id,
-        reload_items,
-        reload_characters,
-    })
-}
-
-fn parse_text_reload_payload(raw: &str) -> Option<ParsedTextReload> {
-    let request_id = extract_string_field(raw, "request_id")?;
-    let reload_badwords = raw.contains("\"badwords\"");
-    if !reload_badwords {
-        return None;
-    }
-
-    Some(ParsedTextReload {
-        request_id,
-        reload_badwords,
-    })
-}
-
-/// Extract a non-empty JSON string field from the simple payload written by the API.
-fn extract_string_field(raw: &str, field: &str) -> Option<String> {
-    let needle = format!("\"{}\":\"", field);
-    let start = raw.find(&needle)? + needle.len();
-    let rest = &raw[start..];
-    let end = rest.find('"')?;
-    let value = &rest[..end];
-    if value.is_empty() {
-        None
-    } else {
-        Some(value.to_owned())
-    }
 }
 
 /// Write the `applied` status entry for an admin reload or patch request.
@@ -634,7 +493,7 @@ pub fn write_applied_status(
         AdminStatusKind::CharacterPatch => character_store::character_patch_status_key(request_id),
     };
     let value = format!("{}:{}", STATUS_APPLIED, now_secs());
-    con.set_ex::<_, _, ()>(key, value, STATUS_TTL_SECS)
+    con.set_ex::<_, _, ()>(key, value, ADMIN_STATUS_TTL_SECS)
         .map_err(|error| format!("status SET failed: {error}"))
 }
 
@@ -688,33 +547,6 @@ pub fn write_ban_action_status(
         .map_err(|error| format!("ban action status SET failed: {error}"))
 }
 
-/// Format a pipe-delimited status string stored in Valkey for admin actions.
-///
-/// # Arguments
-///
-/// * `status` - Lifecycle status.
-/// * `action` - Stable action name.
-/// * `message` - Human-readable detail.
-/// * `updated_at` - Unix timestamp.
-///
-/// # Returns
-///
-/// * Pipe-delimited status value with delimiters sanitized out of `message`.
-pub fn format_action_status_value(
-    status: &str,
-    action: &str,
-    message: &str,
-    updated_at: u64,
-) -> String {
-    format!(
-        "{}|{}|{}|{}",
-        status,
-        action,
-        updated_at,
-        message.replace(['|', '\n', '\r'], " ")
-    )
-}
-
 fn now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -726,86 +558,6 @@ fn now_secs() -> u64 {
 mod tests {
     use super::*;
     use std::time::Instant;
-
-    #[test]
-    fn parse_template_reload_extracts_id_and_kinds() {
-        let raw = r#"{"request_id":"abc","kinds":["items","characters"],"requested_at":1}"#;
-        let req = parse_template_reload_payload(raw).expect("parsed");
-        assert_eq!(req.request_id, "abc");
-        assert!(req.reload_items);
-        assert!(req.reload_characters);
-
-        let items_only = parse_template_reload_payload(
-            r#"{"request_id":"x","kinds":["items"],"requested_at":1}"#,
-        )
-        .expect("items only");
-        assert!(items_only.reload_items);
-        assert!(!items_only.reload_characters);
-
-        let chars_only = parse_template_reload_payload(
-            r#"{"request_id":"y","kinds":["characters"],"requested_at":1}"#,
-        )
-        .expect("chars only");
-        assert!(!chars_only.reload_items);
-        assert!(chars_only.reload_characters);
-
-        assert!(
-            parse_template_reload_payload(
-                r#"{"request_id":"y","kinds":["maps"],"requested_at":1}"#
-            )
-            .is_none()
-        );
-        assert!(parse_template_reload_payload(r#"{"kinds":["items"],"requested_at":1}"#).is_none());
-        assert!(
-            parse_template_reload_payload(
-                r#"{"request_id":"","kinds":["items"],"requested_at":1}"#
-            )
-            .is_none()
-        );
-    }
-
-    #[test]
-    fn parse_text_reload_extracts_badwords_kind() {
-        let raw = r#"{"request_id":"abc","kinds":["badwords"],"requested_at":1}"#;
-        let req = parse_text_reload_payload(raw).expect("parsed");
-        assert_eq!(req.request_id, "abc");
-        assert!(req.reload_badwords);
-
-        assert!(
-            parse_text_reload_payload(r#"{"request_id":"abc","kinds":["motd"],"requested_at":1}"#)
-                .is_none()
-        );
-        assert!(parse_text_reload_payload(r#"{"kinds":["badwords"],"requested_at":1}"#).is_none());
-        assert!(
-            parse_text_reload_payload(r#"{"request_id":"","kinds":["badwords"],"requested_at":1}"#)
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn extract_string_field_handles_valid_empty_missing_and_unterminated() {
-        assert_eq!(
-            extract_string_field(r#"{"request_id":"abc123","requested_at":42}"#, "request_id"),
-            Some("abc123".into())
-        );
-        assert_eq!(
-            extract_string_field(r#"{"request_id":"","requested_at":0}"#, "request_id"),
-            None
-        );
-        assert_eq!(extract_string_field("{}", "request_id"), None);
-        assert_eq!(
-            extract_string_field(r#"{"request_id":"abc"#, "request_id"),
-            None
-        );
-    }
-
-    #[test]
-    fn format_action_status_value_sanitizes_message() {
-        assert_eq!(
-            format_action_status_value("failed", "wipe_runtime", "bad|thing\nhere", 42),
-            "failed|wipe_runtime|42|bad thing here"
-        );
-    }
 
     #[test]
     fn decode_lpop_batch_handles_nil_and_arrays() {

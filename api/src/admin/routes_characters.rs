@@ -6,9 +6,12 @@
 
 use crate::ApiState;
 use crate::admin::types::{
-    ErrorResponse, PutWorldEntityResponse, WorldEntityListQuery, WorldEntityListResponse,
+    PutWorldEntityResponse, WorldEntityListQuery, WorldEntityListResponse,
     WorldEntityReloadRequest, WorldEntityReloadResponse, WorldEntityReloadStatusResponse,
     WorldEntitySummary, WorldEntityVersionResponse,
+};
+use crate::admin::valkey_helpers::{
+    bad_request, enqueue_reload, internal_error, not_found, read_reload_status, read_version,
 };
 use axum::Json;
 use axum::body::Bytes;
@@ -16,23 +19,17 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use log::{info, warn};
+use mag_core::admin_store::AdminReloadKind;
 use mag_core::character_store::{
-    self, CHARACTER_PATCH_QUEUE_KEY, CHARACTER_PATCH_REQUEST_KEY, CHARACTER_SLOT_COUNT,
-    CHARACTER_VERSION_KEY, CharacterPatch,
+    self, CHARACTER_PATCH_QUEUE_KEY, CHARACTER_SLOT_COUNT, CHARACTER_VERSION_KEY, CharacterPatch,
 };
 use mag_core::string_operations;
 use mag_core::types::Character;
-use rand::TryRngCore;
-use rand::rngs::OsRng;
 use redis::AsyncCommands;
 use redis::pipe;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Maximum number of `GET` commands to pipeline in a single round-trip.
 const PIPELINE_BATCH_SIZE: usize = 4096;
-
-/// TTL applied to reload-request payloads written to Valkey.
-const RELOAD_REQUEST_TTL_SECS: u64 = 30;
 
 /// Default `limit` for the listing endpoint when the caller does not supply one.
 const DEFAULT_LIST_LIMIT: usize = 256;
@@ -77,17 +74,13 @@ pub(crate) async fn get_characters_bulk(State(state): State<ApiState>) -> Respon
                     }
                 },
                 None => {
-                    return (
-                        StatusCode::NOT_FOUND,
-                        Json(ErrorResponse::new(
-                            "not_seeded",
-                            format!(
-                                "Missing character slot {}; the world snapshot has not been seeded into Valkey",
-                                abs
-                            ),
-                        )),
-                    )
-                        .into_response();
+                    return not_found(
+                        "not_seeded",
+                        format!(
+                            "Missing character slot {}; the world snapshot has not been seeded into Valkey",
+                            abs
+                        ),
+                    );
                 }
             }
         }
@@ -124,14 +117,10 @@ pub(crate) async fn list_characters(
     let total = CHARACTER_SLOT_COUNT;
     let from = q.from.unwrap_or(0);
     if from >= total {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(ErrorResponse::new(
-                "out_of_range",
-                format!("from={} exceeds total={}", from, total),
-            )),
-        )
-            .into_response();
+        return bad_request(
+            "out_of_range",
+            format!("from={} exceeds total={}", from, total),
+        );
     }
     let limit = q.limit.unwrap_or(DEFAULT_LIST_LIMIT).min(MAX_LIST_LIMIT);
     let end = (from + limit).min(total);
@@ -167,14 +156,7 @@ pub(crate) async fn list_characters(
                     }
                 },
                 None => {
-                    return (
-                        StatusCode::NOT_FOUND,
-                        Json(ErrorResponse::new(
-                            "not_seeded",
-                            format!("Missing character slot {}", abs),
-                        )),
-                    )
-                        .into_response();
+                    return not_found("not_seeded", format!("Missing character slot {}", abs));
                 }
             }
         }
@@ -223,14 +205,10 @@ pub(crate) async fn get_character(
     let bytes = match bytes {
         Some(b) => b,
         None => {
-            return (
-                StatusCode::NOT_FOUND,
-                Json(ErrorResponse::new(
-                    "not_found",
-                    format!("Character slot {} has no stored bytes", id),
-                )),
-            )
-                .into_response();
+            return not_found(
+                "not_found",
+                format!("Character slot {} has no stored bytes", id),
+            );
         }
     };
 
@@ -311,12 +289,9 @@ pub(crate) async fn put_character(
 /// GET `/admin/world/characters/version`.
 pub(crate) async fn get_characters_version(State(state): State<ApiState>) -> Response {
     let mut con = state.con.clone();
-    let version: u64 = match con.get::<_, Option<u64>>(CHARACTER_VERSION_KEY).await {
-        Ok(v) => v.unwrap_or(0),
-        Err(e) => {
-            warn!("admin get_characters_version GET failed: {}", e);
-            return internal_error("valkey_error", "Failed to read version");
-        }
+    let version = match read_version(&mut con, CHARACTER_VERSION_KEY, "characters").await {
+        Ok(v) => v,
+        Err(resp) => return *resp,
     };
     Json(WorldEntityVersionResponse { version }).into_response()
 }
@@ -332,35 +307,12 @@ pub(crate) async fn request_characters_reload(
 ) -> Response {
     let _ = body;
 
-    let request_id = generate_request_id();
-    let requested_at = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-
-    let payload = format!(
-        r#"{{"request_id":"{}","requested_at":{}}}"#,
-        request_id, requested_at
-    );
-
     let mut con = state.con.clone();
-    if let Err(e) = con
-        .set_ex::<_, _, ()>(
-            CHARACTER_PATCH_REQUEST_KEY,
-            &payload,
-            RELOAD_REQUEST_TTL_SECS,
-        )
-        .await
-    {
-        warn!("admin request_characters_reload SET failed: {}", e);
-        return internal_error("valkey_error", "Failed to enqueue reload request");
-    }
-
-    let _: Result<i64, _> = redis::cmd("PUBLISH")
-        .arg(character_store::CHARACTER_PATCH_PUBSUB_CHANNEL)
-        .arg(&payload)
-        .query_async(&mut con)
-        .await;
+    let request_id =
+        match enqueue_reload(&mut con, AdminReloadKind::CharacterPatches, "characters").await {
+            Ok(id) => id,
+            Err(resp) => return *resp,
+        };
 
     info!("admin enqueued characters reload request {}", request_id);
     (
@@ -382,35 +334,15 @@ pub(crate) async fn get_characters_reload_status(
     Query(q): Query<ReloadStatusQuery>,
 ) -> Response {
     if q.request_id.is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(ErrorResponse::new(
-                "missing_request_id",
-                "Provide ?request_id=<id>",
-            )),
-        )
-            .into_response();
+        return bad_request("missing_request_id", "Provide ?request_id=<id>");
     }
 
     let key = character_store::character_patch_status_key(&q.request_id);
     let mut con = state.con.clone();
-    let stored: Option<String> = match con.get(&key).await {
-        Ok(v) => v,
-        Err(e) => {
-            warn!(
-                "admin get_characters_reload_status GET {} failed: {}",
-                key, e
-            );
-            return internal_error("valkey_error", "Failed to read status");
-        }
+    let status = match read_reload_status(&mut con, &key, "characters_reload").await {
+        Ok(status) => status,
+        Err(resp) => return *resp,
     };
-
-    let status = match stored {
-        Some(s) if s.starts_with("applied") => "applied",
-        Some(_) => "pending",
-        None => "pending",
-    }
-    .to_owned();
 
     Json(WorldEntityReloadStatusResponse {
         status,
@@ -423,67 +355,28 @@ pub(crate) async fn get_characters_reload_status(
 //  Helpers
 // ---------------------------------------------------------------------------
 
-fn generate_request_id() -> String {
-    let mut bytes = [0u8; 12];
-    OsRng
-        .try_fill_bytes(&mut bytes)
-        .expect("OS random source unavailable");
-    let mut out = String::with_capacity(24);
-    for b in bytes {
-        out.push_str(&format!("{:02x}", b));
-    }
-    out
-}
-
 fn character_error_response(err: character_store::CharacterStoreError) -> Response {
     use character_store::CharacterStoreError;
     match err {
-        CharacterStoreError::OutOfRange { index, slot_count } => (
-            StatusCode::BAD_REQUEST,
-            Json(ErrorResponse::new(
-                "out_of_range",
-                format!(
-                    "Character slot {} out of range (slot_count {})",
-                    index, slot_count
-                ),
-            )),
-        )
-            .into_response(),
-        CharacterStoreError::Mismatch { expected, actual } => (
-            StatusCode::BAD_REQUEST,
-            Json(ErrorResponse::new(
-                "id_mismatch",
-                format!("Patch id {} does not match URL slot {}", actual, expected),
-            )),
-        )
-            .into_response(),
-        CharacterStoreError::Decode(msg) => (
-            StatusCode::BAD_REQUEST,
-            Json(ErrorResponse::new("decode_error", msg)),
-        )
-            .into_response(),
+        CharacterStoreError::OutOfRange { index, slot_count } => bad_request(
+            "out_of_range",
+            format!(
+                "Character slot {} out of range (slot_count {})",
+                index, slot_count
+            ),
+        ),
+        CharacterStoreError::Mismatch { expected, actual } => bad_request(
+            "id_mismatch",
+            format!("Patch id {} does not match URL slot {}", actual, expected),
+        ),
+        CharacterStoreError::Decode(msg) => bad_request("decode_error", msg),
         CharacterStoreError::Encode(msg) => internal_error("encode_error", msg),
     }
-}
-
-fn internal_error(code: &str, message: impl Into<String>) -> Response {
-    (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(ErrorResponse::new(code, message.into())),
-    )
-        .into_response()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn generate_request_id_is_24_hex() {
-        let id = generate_request_id();
-        assert_eq!(id.len(), 24);
-        assert!(id.chars().all(|c| c.is_ascii_hexdigit()));
-    }
 
     #[test]
     fn character_error_out_of_range_is_400() {
