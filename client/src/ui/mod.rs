@@ -11,6 +11,7 @@ pub mod forms;
 pub mod hud;
 pub mod keybindings;
 pub mod keymodifiers;
+pub mod primitives;
 pub mod style;
 pub mod visuals;
 pub mod widget;
