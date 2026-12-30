@@ -37,7 +37,7 @@ use crate::ui::widget::{
     Bounds, EventResponse, HudPanel, MouseButton, UiEvent, Widget, WidgetAction,
 };
 use crate::ui::widgets::button::RectButton;
-use crate::ui::widgets::radio_group::{draw_circle, draw_filled_circle};
+use crate::ui::primitives::{CircleEdge, draw_circle_outline, draw_filled_circle};
 use crate::ui::widgets::title_bar::{TITLE_BAR_H, TitleBar, clamp_to_viewport};
 
 /// Bitmap font index used for button labels (yellow).
@@ -1112,25 +1112,47 @@ impl TalentPanel {
             } else {
                 RUNE_SLOT_COLORS[i]
             };
-            draw_filled_circle(ctx.canvas, cx, cy, RUNE_SLOT_RADIUS - 2, fill)?;
+            draw_filled_circle(
+                ctx,
+                cx,
+                cy,
+                (RUNE_SLOT_RADIUS - 2) as u32,
+                fill,
+                CircleEdge::PixelExact,
+            )?;
 
             let border = if is_active {
                 Color::RGBA(255, 255, 255, 255)
             } else {
                 Color::RGBA(160, 160, 180, 220)
             };
-            draw_circle(ctx.canvas, cx, cy, RUNE_SLOT_RADIUS, border)?;
+            draw_circle_outline(
+                ctx,
+                cx,
+                cy,
+                RUNE_SLOT_RADIUS as u32,
+                border,
+                CircleEdge::PixelExact,
+            )?;
             if is_active {
-                draw_circle(ctx.canvas, cx, cy, RUNE_SLOT_RADIUS + 1, border)?;
+                draw_circle_outline(
+                    ctx,
+                    cx,
+                    cy,
+                    (RUNE_SLOT_RADIUS + 1) as u32,
+                    border,
+                    CircleEdge::PixelExact,
+                )?;
             }
 
             if hovered == Some(i) {
-                draw_circle(
-                    ctx.canvas,
+                draw_circle_outline(
+                    ctx,
                     cx,
                     cy,
-                    RUNE_SLOT_RADIUS + 3,
+                    (RUNE_SLOT_RADIUS + 3) as u32,
                     Color::RGBA(255, 255, 255, 200),
+                    CircleEdge::PixelExact,
                 )?;
             }
         }
