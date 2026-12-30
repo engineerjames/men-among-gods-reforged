@@ -36,16 +36,6 @@ pub const ITEM_KEY_PREFIX: &str = "game:item:";
 /// Valkey list key holding queued [`ItemPatch`] entries (RPUSH/LPOP).
 pub const ITEM_PATCH_QUEUE_KEY: &str = "game:item:patch_queue";
 
-/// Valkey key the API writes a JSON reload payload into to flush the queue.
-///
-/// Carries `{ request_id, requested_at }`. The server's item-patch watcher
-/// drains it via `GETDEL`, applies all queued patches synchronously on the
-/// tick thread, and writes a status entry under [`item_patch_status_key`].
-pub const ITEM_PATCH_REQUEST_KEY: &str = "game:item:patch_request";
-
-/// Pub/sub channel name reserved for future automatic patch signalling.
-pub const ITEM_PATCH_PUBSUB_CHANNEL: &str = "game:item:patch";
-
 /// Valkey counter incremented after every item write through the admin API.
 pub const ITEM_VERSION_KEY: &str = "game:meta:item:version";
 

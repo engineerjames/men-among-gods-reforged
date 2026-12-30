@@ -2,16 +2,15 @@
 
 use crate::ApiState;
 use crate::admin::types::{ErrorResponse, GlobalsResponse};
+use crate::admin::valkey_helpers::internal_error;
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use log::warn;
 use mag_core::types::Global;
+use mag_core::world_store::GLOBALS_KEY;
 use redis::AsyncCommands;
-
-/// Valkey key containing the bincode-encoded [`Global`] value.
-const GLOBALS_KEY: &str = "game:global";
 
 /// GET `/admin/world/globals` - returns persisted global counters as JSON.
 pub(crate) async fn get_globals(State(state): State<ApiState>) -> Response {
@@ -47,14 +46,6 @@ pub(crate) async fn get_globals(State(state): State<ApiState>) -> Response {
     };
 
     Json(GlobalsResponse::from(global)).into_response()
-}
-
-fn internal_error(code: &str, message: &str) -> Response {
-    (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(ErrorResponse::new(code, message)),
-    )
-        .into_response()
 }
 
 #[cfg(test)]

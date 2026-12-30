@@ -19,6 +19,7 @@ use axum::routing::post;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use log::{error, warn};
+use mag_core::account_store::diag_token_key;
 use rand::TryRngCore;
 use rand::rngs::OsRng;
 use redis::AsyncCommands;
@@ -67,11 +68,6 @@ impl DiagSession {
             character_id: character_id.parse().ok()?,
         })
     }
-}
-
-/// Returns the Valkey key holding a diagnostics token's session.
-fn diag_token_key(token: &str) -> String {
-    format!("diag_token:{token}")
 }
 
 /// Mints a random diagnostics token bound to `account_id`/`character_id`.

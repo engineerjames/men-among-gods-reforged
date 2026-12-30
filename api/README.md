@@ -618,10 +618,9 @@ offline `world-snapshot` workflow.
 `POST /admin/templates/reload` accepts a JSON body
 `{"kinds":["items","characters"]}` and returns
 `{"request_id":"...","kinds":[...]}`.
-The API enqueues the request via a short-lived Valkey key
-(`game:templates:reload_request`, TTL 30s) and the server's reload watcher
-consumes it on the tick thread, swaps the relevant template slices on
-`GameState`, and writes
+The API enqueues a bincode `AdminReloadRequest` onto `game:admin:reload_queue`
+and the server's admin watcher consumes it, loads the requested templates, swaps
+them on the tick thread, and writes
 `game:templates:reload_status:{request_id} = applied:{unix_ts}` (TTL 5
 minutes) which the GET endpoint exposes.
 
@@ -635,10 +634,11 @@ and deduplicating while preserving first-seen order. Successful writes update
 `game:badwords` and increment `game:meta:badwords:version`.
 
 `POST /admin/text/reload` accepts `{"kinds":["badwords"]}` and returns a
-`request_id`. The server's text reload watcher consumes
-`game:text:reload_request`, reloads `game:badwords` on the tick thread, and
-writes `game:text:reload_status:{request_id} = applied:{unix_ts}` (TTL 5
-minutes). This refreshes the running server's cached list; it does not add new
+`request_id`. The API enqueues an `AdminReloadRequest` onto
+`game:admin:reload_queue`; the server's admin watcher reloads `game:badwords`,
+swaps it on the tick thread, and writes
+`game:text:reload_status:{request_id} = applied:{unix_ts}` (TTL 5 minutes).
+This refreshes the running server's cached list; it does not add new
 chat-filter enforcement behavior by itself.
 
 ### Map editing
@@ -647,13 +647,12 @@ The admin map surface mirrors the template flow but uses a producer/consumer
 queue instead of in-place writes so the running server can apply patches on
 its tick thread. `PUT /admin/world/map/{x}/{y}` accepts a bincode `MapPatch`
 (coords + static `sprite` / `fsprite` / `flags`); the URL coordinates must
-match the body. Patches are appended to `admin:map:patch_queue` and the
-version counter `admin:map:version` increments. `POST /admin/world/map/reload`
-stamps `admin:map:reload:request` (TTL 30s) and publishes on
-`admin:map:reload:channel`; the server drains the queue, applies every patch
-(preserving each tile's dynamic fields — `ch`, `to_ch`, `it`, `light`,
-`dlight`), then writes
-`admin:map:reload:status:{request_id} = applied:{unix_ts}` (TTL 5 minutes).
+match the body. Patches are appended to `game:map:patch_queue` and the
+version counter `game:meta:map:version` increments. `POST /admin/world/map/reload`
+enqueues an `AdminReloadRequest` onto `game:admin:reload_queue`; the server
+drains the queue, applies every patch (preserving each tile's dynamic fields —
+`ch`, `to_ch`, `it`, `light`, `dlight`), then writes
+`game:map:patch_status:{request_id} = applied:{unix_ts}` (TTL 5 minutes).
 
 ### Item / character editing
 
@@ -669,8 +668,8 @@ combat AI, current resources, inventory, networking).
 Patches are appended to `game:item:patch_queue` / `game:char:patch_queue`
 and the version counters `game:meta:item:version` / `game:meta:char:version`
 increment. `POST /admin/world/items/reload` (and the characters equivalent)
-stamp `game:item:patch_request` / `game:char:patch_request` (TTL 30s); the
-server's watcher consumes them, drains the queue, and writes
+enqueue an `AdminReloadRequest` onto `game:admin:reload_queue`; the server's
+watcher drains the queue and writes
 `game:item:patch_status:{request_id} = applied:{unix_ts}` (TTL 5 minutes)
 for the GET status endpoint.
 

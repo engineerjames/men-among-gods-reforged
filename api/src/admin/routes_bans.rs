@@ -3,27 +3,27 @@
 use crate::ApiState;
 use crate::admin::types::{
     BanCreateRequest, BanListResponse, BanMutationResponse, BanRecordResponse, BanTargetRequest,
-    BanTargetResponse, CharacterSearchResponse, CharacterSearchResult, ErrorResponse,
+    BanTargetResponse, CharacterSearchResponse, CharacterSearchResult,
+};
+use crate::admin::valkey_helpers::{
+    ResponseResult, acquire_lock, bad_request, conflict, enqueue_action, generate_request_id,
+    internal_error, not_found, now_secs, read_action_status, read_version, release_lock,
 };
 use crate::pipelines;
 use axum::Json;
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use log::{info, warn};
 use mag_core::ban_action_store::{
-    BAN_ACTION_PUBSUB_CHANNEL, BAN_ACTION_QUEUE_KEY, BAN_ACTION_STATUS_TTL_SECS, BanActionKind,
-    BanActionRequest, BanActionStatusResponse, STATUS_PENDING, ban_action_status_key,
+    BAN_ACTION_QUEUE_KEY, BAN_ACTION_STATUS_TTL_SECS, BanActionKind, BanActionRequest,
+    BanActionStatusResponse, ban_action_status_key,
 };
 use mag_core::ban_store::{
     BAN_ACTIVE_INDEX_KEY, BAN_MUTATION_LOCK_KEY, BAN_MUTATION_LOCK_TTL_MS, BAN_VERSION_KEY,
     BanRecord, BanTarget, parse_ipv4,
 };
-use rand::TryRngCore;
-use rand::rngs::OsRng;
 use redis::AsyncCommands;
 use serde::Deserialize;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Query parameters for listing bans.
 #[derive(Debug, Deserialize)]
@@ -52,8 +52,6 @@ pub(crate) struct CharacterSearchQuery {
 
 const DEFAULT_CHARACTER_SEARCH_LIMIT: usize = 20;
 const MAX_CHARACTER_SEARCH_LIMIT: usize = 50;
-
-type ResponseResult<T> = Result<T, Box<Response>>;
 
 /// GET `/admin/bans`.
 pub(crate) async fn list_bans(
@@ -148,14 +146,21 @@ pub(crate) async fn create_ban(
         source: "admin_api".to_owned(),
     };
 
-    let lock_token = match acquire_ban_lock(&mut con).await {
+    let lock_token = match acquire_lock(
+        &mut con,
+        BAN_MUTATION_LOCK_KEY,
+        BAN_MUTATION_LOCK_TTL_MS,
+        "bans",
+    )
+    .await
+    {
         Ok(Some(token)) => token,
         Ok(None) => return conflict("busy", "Another ban mutation is already in progress"),
         Err(response) => return *response,
     };
 
     let result = upsert_ban(&mut con, &record).await;
-    release_ban_lock(&mut con, &lock_token).await;
+    release_lock(&mut con, BAN_MUTATION_LOCK_KEY, &lock_token).await;
     let version = match result {
         Ok(version) => version,
         Err(response) => return *response,
@@ -218,15 +223,19 @@ pub(crate) async fn get_ban_action_status(
 
     let key = ban_action_status_key(&query.request_id);
     let mut con = state.con.clone();
-    let stored: Option<String> = match con.get(&key).await {
-        Ok(value) => value,
-        Err(error) => {
-            warn!("admin get_ban_action_status GET {} failed: {}", key, error);
-            return internal_error("valkey_error", "Failed to read status");
-        }
+    let parsed = match read_action_status(&mut con, &key, "ban_action").await {
+        Ok(parsed) => parsed,
+        Err(resp) => return *resp,
     };
 
-    Json(parse_status(&query.request_id, stored)).into_response()
+    Json(BanActionStatusResponse {
+        request_id: query.request_id,
+        action: parsed.action,
+        status: parsed.status,
+        message: parsed.message,
+        updated_at: parsed.updated_at,
+    })
+    .into_response()
 }
 
 /// GET `/admin/bans/characters/search?name=...`.
@@ -298,14 +307,21 @@ async fn get_ban(state: ApiState, target: BanTarget) -> Response {
 
 async fn delete_ban(state: ApiState, target: BanTarget) -> Response {
     let mut con = state.con.clone();
-    let lock_token = match acquire_ban_lock(&mut con).await {
+    let lock_token = match acquire_lock(
+        &mut con,
+        BAN_MUTATION_LOCK_KEY,
+        BAN_MUTATION_LOCK_TTL_MS,
+        "bans",
+    )
+    .await
+    {
         Ok(Some(token)) => token,
         Ok(None) => return conflict("busy", "Another ban mutation is already in progress"),
         Err(response) => return *response,
     };
 
     let result = remove_ban(&mut con, &target).await;
-    release_ban_lock(&mut con, &lock_token).await;
+    release_lock(&mut con, BAN_MUTATION_LOCK_KEY, &lock_token).await;
     let (removed, version) = match result {
         Ok(value) => value,
         Err(response) => return *response,
@@ -504,13 +520,7 @@ async fn remove_ban(
 }
 
 async fn load_ban_version(con: &mut redis::aio::ConnectionManager) -> ResponseResult<u64> {
-    con.get::<_, Option<u64>>(BAN_VERSION_KEY)
-        .await
-        .map(|value| value.unwrap_or(0))
-        .map_err(|error| {
-            warn!("admin bans version GET failed: {}", error);
-            Box::new(internal_error("valkey_error", "Failed to read ban version"))
-        })
+    read_version(con, BAN_VERSION_KEY, "ban").await
 }
 
 async fn bump_version(con: &mut redis::aio::ConnectionManager) -> ResponseResult<u64> {
@@ -540,57 +550,21 @@ async fn enqueue_live_action(
         }
     };
     let status_key = ban_action_status_key(&request_id);
-    let status_value = format_status_value(STATUS_PENDING, &action_name, "queued", requested_at);
-    if let Err(error) = con
-        .set_ex::<_, _, ()>(&status_key, status_value, BAN_ACTION_STATUS_TTL_SECS)
-        .await
+    if let Err(error) = enqueue_action(
+        con,
+        BAN_ACTION_QUEUE_KEY,
+        &status_key,
+        BAN_ACTION_STATUS_TTL_SECS,
+        &action_name,
+        requested_at,
+        bytes,
+    )
+    .await
     {
-        warn!("admin ban action status SET failed: {}", error);
+        warn!("admin ban action enqueue failed: {error}");
         return None;
     }
-    if let Err(error) = redis::cmd("RPUSH")
-        .arg(BAN_ACTION_QUEUE_KEY)
-        .arg(bytes)
-        .query_async::<i64>(con)
-        .await
-    {
-        warn!("admin ban action RPUSH failed: {}", error);
-        return None;
-    }
-    let _: Result<i64, _> = redis::cmd("PUBLISH")
-        .arg(BAN_ACTION_PUBSUB_CHANNEL)
-        .arg(&request_id)
-        .query_async(con)
-        .await;
     Some(request_id)
-}
-
-async fn acquire_ban_lock(
-    con: &mut redis::aio::ConnectionManager,
-) -> ResponseResult<Option<String>> {
-    let token = generate_request_id();
-    let result: Option<String> = redis::cmd("SET")
-        .arg(BAN_MUTATION_LOCK_KEY)
-        .arg(&token)
-        .arg("NX")
-        .arg("PX")
-        .arg(BAN_MUTATION_LOCK_TTL_MS)
-        .query_async(con)
-        .await
-        .map_err(|error| {
-            warn!("admin bans lock SET failed: {}", error);
-            Box::new(internal_error("valkey_error", "Failed to acquire ban lock"))
-        })?;
-    Ok(result.map(|_| token))
-}
-
-async fn release_ban_lock(con: &mut redis::aio::ConnectionManager, token: &str) {
-    // DELIFEQ (Valkey 9+) only releases the lock if we still own it.
-    let _: Result<i64, _> = redis::cmd("DELIFEQ")
-        .arg(BAN_MUTATION_LOCK_KEY)
-        .arg(token)
-        .query_async(con)
-        .await;
 }
 
 fn record_response(record: BanRecord, now: u64) -> BanRecordResponse {
@@ -630,96 +604,6 @@ fn target_response(target: &BanTarget) -> BanTargetResponse {
             address: Some(target.value()),
         },
     }
-}
-
-fn format_status_value(status: &str, action: &str, message: &str, updated_at: u64) -> String {
-    format!(
-        "{}|{}|{}|{}",
-        status,
-        action,
-        updated_at,
-        message.replace(['|', '\n', '\r'], " ")
-    )
-}
-
-fn parse_status(request_id: &str, stored: Option<String>) -> BanActionStatusResponse {
-    let Some(raw) = stored else {
-        return BanActionStatusResponse {
-            request_id: request_id.to_owned(),
-            action: String::new(),
-            status: STATUS_PENDING.to_owned(),
-            message: String::new(),
-            updated_at: 0,
-        };
-    };
-
-    let mut parts = raw.splitn(4, '|');
-    let status = parts.next().unwrap_or(STATUS_PENDING).to_owned();
-    let action = parts.next().unwrap_or_default().to_owned();
-    let updated_at = parts
-        .next()
-        .and_then(|value| value.parse::<u64>().ok())
-        .unwrap_or(0);
-    let message = parts.next().unwrap_or_default().to_owned();
-
-    BanActionStatusResponse {
-        request_id: request_id.to_owned(),
-        action,
-        status,
-        message,
-        updated_at,
-    }
-}
-
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs())
-        .unwrap_or(0)
-}
-
-fn generate_request_id() -> String {
-    let mut bytes = [0u8; 12];
-    OsRng
-        .try_fill_bytes(&mut bytes)
-        .expect("OS random source unavailable");
-    let mut out = String::with_capacity(24);
-    for byte in bytes {
-        out.push_str(&format!("{:02x}", byte));
-    }
-    out
-}
-
-fn bad_request(code: &str, message: impl Into<String>) -> Response {
-    (
-        StatusCode::BAD_REQUEST,
-        Json(ErrorResponse::new(code, message.into())),
-    )
-        .into_response()
-}
-
-fn conflict(code: &str, message: impl Into<String>) -> Response {
-    (
-        StatusCode::CONFLICT,
-        Json(ErrorResponse::new(code, message.into())),
-    )
-        .into_response()
-}
-
-fn not_found(code: &str, message: impl Into<String>) -> Response {
-    (
-        StatusCode::NOT_FOUND,
-        Json(ErrorResponse::new(code, message.into())),
-    )
-        .into_response()
-}
-
-fn internal_error(code: &str, message: impl Into<String>) -> Response {
-    (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(ErrorResponse::new(code, message.into())),
-    )
-        .into_response()
 }
 
 #[cfg(test)]

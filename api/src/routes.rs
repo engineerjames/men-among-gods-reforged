@@ -17,6 +17,10 @@ use axum::{Json, extract::ConnectInfo, extract::Path, extract::State, http::Stat
 use jsonwebtoken::EncodingKey;
 use jsonwebtoken::Header;
 use log::{error, info, warn};
+use mag_core::account_store::{
+    ACCOUNT_NEXT_ID_KEY, account_email_key, account_username_key, game_login_ticket_key,
+    password_reset_attempts_key, password_reset_key,
+};
 use mag_core::types::CharacterErrorResponse;
 use mag_core::types::CharacterSummary;
 use mag_core::types::CreateAccountRequest;
@@ -502,7 +506,7 @@ pub(crate) async fn create_game_login_ticket(
         if ticket == 0 {
             ticket = 1;
         }
-        let key = format!("game_login_ticket:{}", ticket);
+        let key = game_login_ticket_key(ticket);
         let result: Option<String> = match redis::cmd("SET")
             .arg(&key)
             .arg(&ticket_bytes)
@@ -634,8 +638,7 @@ pub(crate) async fn create_account(
         }
     };
 
-    let id_key = "account:next_id";
-    let id: u64 = match con.incr(id_key, 1).await {
+    let id: u64 = match con.incr(ACCOUNT_NEXT_ID_KEY, 1).await {
         Ok(value) => value,
         Err(err) => {
             error!("Redis INCR failed: {}", err);
@@ -650,8 +653,8 @@ pub(crate) async fn create_account(
     };
     info!("Allocated account id {}", id);
 
-    let username_claim_key = format!("account:username:{}", username_lc);
-    let email_claim_key = format!("account:email:{}", email_lc);
+    let username_claim_key = account_username_key(&username_lc);
+    let email_claim_key = account_email_key(&email_lc);
 
     let username_claimed = match pipelines::claim_username(&mut con, &username_lc, id).await {
         Ok(value) => value,
@@ -1170,7 +1173,7 @@ pub(crate) async fn request_password_reset(
     // INCR first and check the returned value so that the check and increment
     // are effectively atomic — avoids the TOCTOU race where concurrent requests
     // all read the same count before any of them increments it.
-    let ip_key = format!("password_reset_attempts:{}", addr.ip());
+    let ip_key = password_reset_attempts_key(addr.ip());
     let new_attempt_count: u64 =
         (redis::cmd("INCR").arg(&ip_key).query_async(&mut con).await).unwrap_or(1);
     let _: Result<(), _> = redis::cmd("EXPIRE")
@@ -1226,7 +1229,7 @@ pub(crate) async fn request_password_reset(
     );
 
     // ── Store in Valkey (one active per account) ──────────────────────
-    let reset_key = format!("password_reset:{}", account_id);
+    let reset_key = password_reset_key(account_id);
     let _: Result<(), _> = con.del(&reset_key).await;
     let _: Result<(), _> = redis::cmd("HSET")
         .arg(&reset_key)
@@ -1318,7 +1321,7 @@ pub(crate) async fn confirm_password_reset(
     };
 
     // ── Retrieve stored code ─────────────────────────────────────────
-    let reset_key = format!("password_reset:{}", account_id);
+    let reset_key = password_reset_key(account_id);
     let stored_code: Option<String> = match con.hget(&reset_key, "code").await {
         Ok(v) => v,
         Err(err) => {

@@ -45,16 +45,6 @@ pub const MAP_CHUNK_KEY_PREFIX: &str = "game:map_chunk:";
 /// Valkey list key holding queued [`MapPatch`] entries (RPUSH/LPOP).
 pub const MAP_PATCH_QUEUE_KEY: &str = "game:map:patch_queue";
 
-/// Valkey key the API writes a JSON reload payload into to flush the queue.
-///
-/// Carries `{ request_id, requested_at }`. The server's map-patch watcher
-/// drains it via `GETDEL`, applies all queued patches synchronously on the
-/// tick thread, and writes a status entry under [`map_patch_status_key`].
-pub const MAP_PATCH_REQUEST_KEY: &str = "game:map:patch_request";
-
-/// Pub/sub channel name reserved for future automatic patch signalling.
-pub const MAP_PATCH_PUBSUB_CHANNEL: &str = "game:map:patch";
-
 /// Valkey counter incremented after every map-tile write through the admin API.
 pub const MAP_VERSION_KEY: &str = "game:meta:map:version";
 

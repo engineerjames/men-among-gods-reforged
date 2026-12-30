@@ -262,6 +262,66 @@ pub struct CharacterSummary {
     pub rank_index: Option<u8>,
 }
 
+impl CharacterSummary {
+    /// Parses a [`CharacterSummary`] from a Valkey `character:{id}` hash map.
+    ///
+    /// # Arguments
+    ///
+    /// * `id` - API character ID corresponding to the hash key.
+    /// * `map` - Field-value pairs returned by `HGETALL`.
+    ///
+    /// # Returns
+    ///
+    /// * `Ok(None)` when `map` is empty (key absent).
+    /// * `Ok(Some(summary))` when all required fields (`sex`, `class`) parse cleanly.
+    /// * `Err(message)` when required fields are missing or invalid.
+    pub fn from_hash_map(
+        id: u64,
+        map: &std::collections::HashMap<String, String>,
+    ) -> Result<Option<Self>, String> {
+        if map.is_empty() {
+            return Ok(None);
+        }
+
+        let name = map.get("name").cloned().unwrap_or_default();
+        let description = map.get("description").cloned().unwrap_or_default();
+
+        let sex_value = map
+            .get("sex")
+            .and_then(|value| value.parse::<u32>().ok())
+            .ok_or_else(|| "Missing character sex".to_owned())?;
+        let sex = Sex::from_u32(sex_value).ok_or_else(|| "Invalid character sex".to_owned())?;
+
+        let class_value = map
+            .get("class")
+            .and_then(|value| value.parse::<u32>().ok())
+            .ok_or_else(|| "Missing character class".to_owned())?;
+        let class =
+            Class::from_u32(class_value).ok_or_else(|| "Invalid character class".to_owned())?;
+
+        let server_id = map
+            .get("server_id")
+            .and_then(|value| value.parse::<u32>().ok());
+        let selection_sprite_id = map
+            .get("selection_sprite_id")
+            .and_then(|value| value.parse::<u16>().ok());
+        let rank_index = map
+            .get("rank_index")
+            .and_then(|value| value.parse::<u8>().ok());
+
+        Ok(Some(Self {
+            id,
+            name,
+            description,
+            sex,
+            class,
+            selection_sprite_id,
+            server_id,
+            rank_index,
+        }))
+    }
+}
+
 impl Default for CharacterSummary {
     fn default() -> Self {
         Self {
@@ -457,5 +517,41 @@ mod tests {
         encoded.push(0);
 
         assert!(GameLoginTicketMetadata::from_bytes(&encoded).is_err());
+    }
+
+    #[test]
+    fn character_summary_from_hash_map_parses_and_validates() {
+        use std::collections::HashMap;
+
+        let empty = HashMap::new();
+        assert!(
+            CharacterSummary::from_hash_map(1, &empty)
+                .unwrap()
+                .is_none()
+        );
+
+        let mut map = HashMap::new();
+        map.insert("name".to_owned(), "Piltur".to_owned());
+        map.insert("description".to_owned(), "A hero".to_owned());
+        map.insert("sex".to_owned(), (Sex::Female as u32).to_string());
+        map.insert("class".to_owned(), (Class::Harakim as u32).to_string());
+        map.insert("server_id".to_owned(), "17".to_owned());
+        map.insert("selection_sprite_id".to_owned(), "4048".to_owned());
+        map.insert("rank_index".to_owned(), "5".to_owned());
+
+        let summary = CharacterSummary::from_hash_map(42, &map)
+            .unwrap()
+            .expect("some");
+        assert_eq!(summary.id, 42);
+        assert_eq!(summary.name, "Piltur");
+        assert_eq!(summary.description, "A hero");
+        assert_eq!(summary.sex, Sex::Female);
+        assert_eq!(summary.class, Class::Harakim);
+        assert_eq!(summary.server_id, Some(17));
+        assert_eq!(summary.selection_sprite_id, Some(4048));
+        assert_eq!(summary.rank_index, Some(5));
+
+        map.remove("sex");
+        assert!(CharacterSummary::from_hash_map(42, &map).is_err());
     }
 }

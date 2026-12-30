@@ -6,8 +6,11 @@
 
 use crate::ApiState;
 use crate::admin::types::{
-    ErrorResponse, MapReloadRequest, MapReloadResponse, MapReloadStatusResponse,
-    MapVersionResponse, PutMapTileResponse,
+    MapReloadRequest, MapReloadResponse, MapReloadStatusResponse, MapVersionResponse,
+    PutMapTileResponse,
+};
+use crate::admin::valkey_helpers::{
+    bad_request, enqueue_reload, internal_error, not_found, read_reload_status, read_version,
 };
 use axum::Json;
 use axum::body::Bytes;
@@ -15,18 +18,11 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use log::{info, warn};
-use mag_core::map_store::{
-    self, MAP_PATCH_QUEUE_KEY, MAP_PATCH_REQUEST_KEY, MAP_VERSION_KEY, MapPatch, MapStoreError,
-};
+use mag_core::admin_store::AdminReloadKind;
+use mag_core::map_store::{self, MAP_PATCH_QUEUE_KEY, MAP_VERSION_KEY, MapPatch, MapStoreError};
 use mag_core::types::Map;
-use rand::TryRngCore;
-use rand::rngs::OsRng;
 use redis::AsyncCommands;
 use redis::pipe;
-use std::time::{SystemTime, UNIX_EPOCH};
-
-/// TTL applied to reload-request payloads written to Valkey.
-const MAP_RELOAD_REQUEST_TTL_SECS: u64 = 30;
 
 // ---------------------------------------------------------------------------
 //  Bulk map fetch
@@ -158,17 +154,13 @@ pub(crate) async fn put_map_tile(
     };
 
     if (patch.x as usize) != x || (patch.y as usize) != y {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(ErrorResponse::new(
-                "coord_mismatch",
-                format!(
-                    "Patch coordinates ({}, {}) do not match URL ({}, {})",
-                    patch.x, patch.y, x, y
-                ),
-            )),
-        )
-            .into_response();
+        return bad_request(
+            "coord_mismatch",
+            format!(
+                "Patch coordinates ({}, {}) do not match URL ({}, {})",
+                patch.x, patch.y, x, y
+            ),
+        );
     }
 
     // Re-encode to canonical form before queuing so the server consumer sees
@@ -210,12 +202,9 @@ pub(crate) async fn put_map_tile(
 /// GET `/admin/world/map/version`.
 pub(crate) async fn get_map_version(State(state): State<ApiState>) -> Response {
     let mut con = state.con.clone();
-    let version: u64 = match con.get::<_, Option<u64>>(MAP_VERSION_KEY).await {
-        Ok(v) => v.unwrap_or(0),
-        Err(e) => {
-            warn!("admin get_map_version GET failed: {}", e);
-            return internal_error("valkey_error", "Failed to read version");
-        }
+    let version = match read_version(&mut con, MAP_VERSION_KEY, "map").await {
+        Ok(v) => v,
+        Err(resp) => return *resp,
     };
     Json(MapVersionResponse { version }).into_response()
 }
@@ -226,9 +215,9 @@ pub(crate) async fn get_map_version(State(state): State<ApiState>) -> Response {
 
 /// POST `/admin/world/map/reload`.
 ///
-/// Writes a request payload to [`MAP_PATCH_REQUEST_KEY`]; the server's
-/// map-patch watcher drains that key, flushes every queued [`MapPatch`] into
-/// the in-memory map, and writes an `applied:{ts}` status entry under
+/// Enqueues a map-patch reload request on `game:admin:reload_queue`; the
+/// server's admin watcher flushes every queued [`MapPatch`] into the in-memory
+/// map and writes an `applied:{ts}` status entry under
 /// [`map_store::map_patch_status_key`].
 pub(crate) async fn request_map_reload(
     State(state): State<ApiState>,
@@ -238,31 +227,11 @@ pub(crate) async fn request_map_reload(
     // an empty JSON object.
     let _ = body;
 
-    let request_id = generate_request_id();
-    let requested_at = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-
-    let payload = format!(
-        r#"{{"request_id":"{}","requested_at":{}}}"#,
-        request_id, requested_at
-    );
-
     let mut con = state.con.clone();
-    if let Err(e) = con
-        .set_ex::<_, _, ()>(MAP_PATCH_REQUEST_KEY, &payload, MAP_RELOAD_REQUEST_TTL_SECS)
-        .await
-    {
-        warn!("admin request_map_reload SET failed: {}", e);
-        return internal_error("valkey_error", "Failed to enqueue reload request");
-    }
-
-    let _: Result<i64, _> = redis::cmd("PUBLISH")
-        .arg(map_store::MAP_PATCH_PUBSUB_CHANNEL)
-        .arg(&payload)
-        .query_async(&mut con)
-        .await;
+    let request_id = match enqueue_reload(&mut con, AdminReloadKind::MapPatches, "map").await {
+        Ok(id) => id,
+        Err(resp) => return *resp,
+    };
 
     info!("admin enqueued map reload request {}", request_id);
     (StatusCode::ACCEPTED, Json(MapReloadResponse { request_id })).into_response()
@@ -280,32 +249,15 @@ pub(crate) async fn get_map_reload_status(
     Query(q): Query<MapReloadStatusQuery>,
 ) -> Response {
     if q.request_id.is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(ErrorResponse::new(
-                "missing_request_id",
-                "Provide ?request_id=<id>",
-            )),
-        )
-            .into_response();
+        return bad_request("missing_request_id", "Provide ?request_id=<id>");
     }
 
     let key = map_store::map_patch_status_key(&q.request_id);
     let mut con = state.con.clone();
-    let stored: Option<String> = match con.get(&key).await {
-        Ok(v) => v,
-        Err(e) => {
-            warn!("admin get_map_reload_status GET {} failed: {}", key, e);
-            return internal_error("valkey_error", "Failed to read status");
-        }
+    let status = match read_reload_status(&mut con, &key, "map_reload").await {
+        Ok(status) => status,
+        Err(resp) => return *resp,
     };
-
-    let status = match stored {
-        Some(s) if s.starts_with("applied") => "applied",
-        Some(_) => "pending",
-        None => "pending",
-    }
-    .to_owned();
 
     Json(MapReloadStatusResponse {
         status,
@@ -318,36 +270,16 @@ pub(crate) async fn get_map_reload_status(
 //  Helpers
 // ---------------------------------------------------------------------------
 
-fn generate_request_id() -> String {
-    let mut bytes = [0u8; 12];
-    OsRng
-        .try_fill_bytes(&mut bytes)
-        .expect("OS random source unavailable");
-    let mut out = String::with_capacity(24);
-    for b in bytes {
-        out.push_str(&format!("{:02x}", b));
-    }
-    out
-}
-
 fn map_error_response(err: MapStoreError) -> Response {
     match err {
-        MapStoreError::OutOfRange { x, y, max_x, max_y } => (
-            StatusCode::BAD_REQUEST,
-            Json(ErrorResponse::new(
-                "out_of_range",
-                format!(
-                    "Map coordinates ({}, {}) out of range (max {}x{})",
-                    x, y, max_x, max_y
-                ),
-            )),
-        )
-            .into_response(),
-        MapStoreError::Decode(msg) => (
-            StatusCode::BAD_REQUEST,
-            Json(ErrorResponse::new("decode_error", msg)),
-        )
-            .into_response(),
+        MapStoreError::OutOfRange { x, y, max_x, max_y } => bad_request(
+            "out_of_range",
+            format!(
+                "Map coordinates ({}, {}) out of range (max {}x{})",
+                x, y, max_x, max_y
+            ),
+        ),
+        MapStoreError::Decode(msg) => bad_request("decode_error", msg),
         MapStoreError::Encode(msg) => internal_error("encode_error", msg),
     }
 }
@@ -363,38 +295,19 @@ fn map_error_response(err: MapStoreError) -> Response {
 ///
 /// * A `404 not_seeded` JSON response.
 fn not_seeded(cx: usize, cy: usize) -> Response {
-    (
-        StatusCode::NOT_FOUND,
-        Json(ErrorResponse::new(
-            "not_seeded",
-            format!(
-                "Missing map chunk {}; the world snapshot has not been seeded into Valkey",
-                map_store::map_chunk_key(cx, cy)
-            ),
-        )),
+    not_found(
+        "not_seeded",
+        format!(
+            "Missing map chunk {}; the world snapshot has not been seeded into Valkey",
+            map_store::map_chunk_key(cx, cy)
+        ),
     )
-        .into_response()
-}
-
-fn internal_error(code: &str, message: impl Into<String>) -> Response {
-    (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(ErrorResponse::new(code, message.into())),
-    )
-        .into_response()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use mag_core::constants::{SERVER_MAPX, SERVER_MAPY};
-
-    #[test]
-    fn generate_request_id_is_24_hex() {
-        let id = generate_request_id();
-        assert_eq!(id.len(), 24);
-        assert!(id.chars().all(|c| c.is_ascii_hexdigit()));
-    }
 
     #[test]
     fn map_error_out_of_range_is_400() {

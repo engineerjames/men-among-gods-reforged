@@ -1,3 +1,7 @@
+use core::account_store::{
+    account_characters_set_key, api_character_key, character_name_claim_key,
+    character_slot_owner_key, game_login_ticket_key,
+};
 use core::ranks::points2rank;
 use core::traits::{Class, Sex, class_from_kindred, sex_from_kindred};
 use core::types::api::GameLoginTicketMetadata;
@@ -104,6 +108,119 @@ pub fn connect() -> Result<redis::Connection, String> {
     Ok(connection)
 }
 
+/// Lazily initialized, self-healing synchronous Valkey connection wrapper.
+///
+/// Consolidates the per-thread reconnect/invalidation logic shared by
+/// `BackgroundSaver`, `TickValkeyWorker`, `AdminWatcher`, and
+/// `LiveStatusPublisher`.
+#[derive(Default)]
+pub struct ValkeyConn {
+    con: Option<redis::Connection>,
+}
+
+impl ValkeyConn {
+    /// Create a disconnected [`ValkeyConn`] that will connect lazily on first use.
+    ///
+    /// # Returns
+    ///
+    /// * An empty [`ValkeyConn`].
+    pub fn new() -> Self {
+        Self { con: None }
+    }
+
+    /// Return a mutable reference to an open Valkey connection, reconnecting if
+    /// none is open.
+    ///
+    /// # Returns
+    ///
+    /// * `Ok(&mut Connection)` when connected.
+    /// * `Err(String)` when connecting fails.
+    pub fn ensure(&mut self) -> Result<&mut redis::Connection, String> {
+        if let Some(existing) = self.con.as_ref()
+            && !redis::ConnectionLike::is_open(existing)
+        {
+            self.con = None;
+        }
+        if self.con.is_none() {
+            self.con = Some(connect()?);
+        }
+        Ok(self.con.as_mut().expect("connection just initialized"))
+    }
+
+    /// Return a mutable reference to an open Valkey connection, retrying up to
+    /// `max_attempts` times with `retry_delay` between failures.
+    ///
+    /// # Arguments
+    ///
+    /// * `max_attempts` - Total connection attempts (minimum 1).
+    /// * `retry_delay` - Sleep duration between failed attempts.
+    /// * `context` - Label included in error log lines.
+    ///
+    /// # Returns
+    ///
+    /// * `Some(&mut Connection)` on success.
+    /// * `None` if every attempt failed.
+    pub fn ensure_with_retries(
+        &mut self,
+        max_attempts: usize,
+        retry_delay: Duration,
+        context: &str,
+    ) -> Option<&mut redis::Connection> {
+        if let Some(existing) = self.con.as_ref()
+            && !redis::ConnectionLike::is_open(existing)
+        {
+            self.con = None;
+        }
+        if self.con.is_none() {
+            let attempts = max_attempts.max(1);
+            for attempt in 1..=attempts {
+                match connect() {
+                    Ok(con) => {
+                        self.con = Some(con);
+                        break;
+                    }
+                    Err(error) => {
+                        log::error!(
+                            "{context}: Valkey connect attempt {attempt}/{attempts} failed: {error}"
+                        );
+                        if attempt < attempts {
+                            std::thread::sleep(retry_delay);
+                        }
+                    }
+                }
+            }
+        }
+        self.con.as_mut()
+    }
+
+    /// Execute `f` against an open connection, automatically dropping the
+    /// cached connection if `f` returns `Err`.
+    ///
+    /// # Arguments
+    ///
+    /// * `f` - Operation to execute against the connection.
+    ///
+    /// # Returns
+    ///
+    /// * The result of `f`, or a connection error.
+    pub fn with_connection<T>(
+        &mut self,
+        f: impl FnOnce(&mut redis::Connection) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let conn = self.ensure()?;
+        let result = f(conn);
+        if result.is_err() {
+            self.con = None;
+        }
+        result
+    }
+
+    /// Drop the cached connection so the next operation reconnects cleanly.
+    pub fn invalidate(&mut self) {
+        self.con = None;
+    }
+}
+
 /// Atomically consumes a one-time game login ticket from Valkey.
 ///
 /// # Arguments
@@ -144,7 +261,7 @@ pub fn consume_login_ticket_with_connection(
         return Ok(None);
     }
 
-    let key = format!("game_login_ticket:{}", ticket);
+    let key = game_login_ticket_key(ticket);
 
     // GETDEL reads and deletes atomically, so a ticket can only be used once.
     let value: Option<Vec<u8>> = redis::cmd("GETDEL")
@@ -194,7 +311,7 @@ pub fn load_character_with_connection(
     con: &mut redis::Connection,
     character_id: u64,
 ) -> Result<Option<CharacterSummary>, String> {
-    let key = format!("character:{}", character_id);
+    let key = api_character_key(character_id);
 
     let raw: redis::Value = redis::cmd("HGETALL")
         .arg(&key)
@@ -204,51 +321,7 @@ pub fn load_character_with_connection(
     let character_map: HashMap<String, String> =
         redis::from_redis_value(raw).map_err(|_| "Failed to parse character hash".to_owned())?;
 
-    if character_map.is_empty() {
-        return Ok(None);
-    }
-
-    let name = character_map
-        .get("name")
-        .cloned()
-        .unwrap_or_else(String::new);
-    let description = character_map
-        .get("description")
-        .cloned()
-        .unwrap_or_else(String::new);
-
-    let sex_value = character_map
-        .get("sex")
-        .and_then(|value| value.parse::<u32>().ok())
-        .ok_or_else(|| "Missing character sex".to_owned())?;
-    let sex = Sex::from_u32(sex_value).ok_or_else(|| "Invalid character sex".to_owned())?;
-
-    let class_value = character_map
-        .get("class")
-        .and_then(|value| value.parse::<u32>().ok())
-        .ok_or_else(|| "Missing character class".to_owned())?;
-    let class = Class::from_u32(class_value).ok_or_else(|| "Invalid character class".to_owned())?;
-
-    let server_id = character_map
-        .get("server_id")
-        .and_then(|value| value.parse::<u32>().ok());
-    let selection_sprite_id = character_map
-        .get("selection_sprite_id")
-        .and_then(|value| value.parse::<u16>().ok());
-    let rank_index = character_map
-        .get("rank_index")
-        .and_then(|value| value.parse::<u8>().ok());
-
-    Ok(Some(CharacterSummary {
-        id: character_id,
-        name,
-        description,
-        sex,
-        class,
-        selection_sprite_id,
-        server_id,
-        rank_index,
-    }))
+    CharacterSummary::from_hash_map(character_id, &character_map)
 }
 
 /// Derives character-selection metadata from a live gameplay character slot.
@@ -291,7 +364,7 @@ fn set_character_selection_metadata_with_connection(
     selection_sprite_id: u16,
     rank_index: u8,
 ) -> Result<(), String> {
-    let key = format!("character:{}", character_id);
+    let key = api_character_key(character_id);
     redis::cmd("HSET")
         .arg(&key)
         .arg("class")
@@ -356,23 +429,6 @@ pub fn sync_character_selection_metadata_with_connection(
     )
 }
 
-/// Valkey key holding the API character id that owns gameplay slot `server_id`.
-///
-/// This is the reverse of the `server_id` field on `character:{id}` and lets the
-/// server verify at login that a slot still belongs to the character the API
-/// thinks it does (slots are recycled by `God::create_char` once erased).
-///
-/// # Arguments
-///
-/// * `server_id` - Internal gameplay slot index.
-///
-/// # Returns
-///
-/// * Key in the form `game:char_owner:{server_id}`.
-fn character_slot_owner_key(server_id: u32) -> String {
-    format!("game:char_owner:{}", server_id)
-}
-
 /// Persists the linked gameplay `server_id` for an API-side character hash and
 /// records the reverse `game:char_owner:{server_id}` link.
 ///
@@ -407,7 +463,7 @@ pub fn set_character_server_id_with_connection(
     character_id: u64,
     server_id: u32,
 ) -> Result<(), String> {
-    let key = format!("character:{}", character_id);
+    let key = api_character_key(character_id);
     redis::pipe()
         .hset(&key, "server_id", server_id)
         .ignore()
@@ -489,7 +545,7 @@ pub fn delete_api_character_with_connection(
     con: &mut redis::Connection,
     character_id: u64,
 ) -> Result<(), String> {
-    let key = format!("character:{}", character_id);
+    let key = api_character_key(character_id);
     let (account_id, name, server_id): (Option<u64>, Option<String>, Option<u32>) =
         redis::cmd("HMGET")
             .arg(&key)
@@ -501,7 +557,7 @@ pub fn delete_api_character_with_connection(
 
     let mut pipe = redis::pipe();
     if let Some(account_id) = account_id {
-        pipe.srem(format!("account:{}:characters", account_id), character_id)
+        pipe.srem(account_characters_set_key(account_id), character_id)
             .ignore();
     }
     pipe.del(&key).ignore();
@@ -511,7 +567,7 @@ pub fn delete_api_character_with_connection(
     if let Some(name) = name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
         delete_key_if_value_matches(
             con,
-            &format!("character:name:{}", name.to_ascii_lowercase()),
+            &character_name_claim_key(&name.to_ascii_lowercase()),
             character_id,
         )?;
     }

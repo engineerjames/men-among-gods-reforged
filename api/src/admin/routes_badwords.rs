@@ -10,23 +10,21 @@ use crate::admin::types::{
     BadwordEntryResponse, BadwordsListResponse, BadwordsMutationRequest, BadwordsMutationResponse,
     ErrorResponse, TextReloadRequest, TextReloadResponse, TextReloadStatusResponse,
 };
+use crate::admin::valkey_helpers::{
+    ResponseResult, acquire_lock, bad_request, conflict, enqueue_reload, internal_error,
+    read_reload_status, read_version, release_lock,
+};
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use log::{info, warn};
+use mag_core::admin_store::AdminReloadKind;
 use mag_core::text_store::{
-    BADWORDS_KEY, BADWORDS_VERSION_KEY, TEXT_RELOAD_PUBSUB_CHANNEL, TEXT_RELOAD_REQUEST_KEY,
-    TextStoreError, decode_badwords, encode_badwords, normalize_badword, normalize_badwords,
-    text_reload_status_key,
+    BADWORDS_KEY, BADWORDS_VERSION_KEY, TextStoreError, decode_badwords, encode_badwords,
+    normalize_badword, normalize_badwords, text_reload_status_key,
 };
-use rand::TryRngCore;
-use rand::rngs::OsRng;
 use redis::AsyncCommands;
-use std::time::{SystemTime, UNIX_EPOCH};
-
-/// TTL applied to text-reload request payloads written to Valkey.
-const RELOAD_REQUEST_TTL_SECS: u64 = 30;
 
 /// Key used to serialize whole-list badwords mutations.
 const BADWORDS_LOCK_KEY: &str = "admin:text:badwords:lock";
@@ -52,8 +50,6 @@ enum MutationKind {
     Replace,
     Remove,
 }
-
-type ResponseResult<T> = Result<T, Box<Response>>;
 
 /// GET `/admin/text/badwords`.
 pub(crate) async fn get_badwords(State(state): State<ApiState>) -> Response {
@@ -148,36 +144,11 @@ pub(crate) async fn request_text_reload(
         }
     }
 
-    let request_id = generate_request_id();
-    let requested_at = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs())
-        .unwrap_or(0);
-    let payload = format!(
-        r#"{{"request_id":"{}","kinds":[{}],"requested_at":{}}}"#,
-        request_id,
-        req.kinds
-            .iter()
-            .map(|kind| format!("\"{}\"", kind))
-            .collect::<Vec<_>>()
-            .join(","),
-        requested_at
-    );
-
     let mut con = state.con.clone();
-    if let Err(err) = con
-        .set_ex::<_, _, ()>(TEXT_RELOAD_REQUEST_KEY, &payload, RELOAD_REQUEST_TTL_SECS)
-        .await
-    {
-        warn!("admin request_text_reload SET failed: {}", err);
-        return internal_error("valkey_error", "Failed to enqueue text reload request");
-    }
-
-    let _: Result<i64, _> = redis::cmd("PUBLISH")
-        .arg(TEXT_RELOAD_PUBSUB_CHANNEL)
-        .arg(&payload)
-        .query_async(&mut con)
-        .await;
+    let request_id = match enqueue_reload(&mut con, AdminReloadKind::BadWords, "text").await {
+        Ok(id) => id,
+        Err(resp) => return *resp,
+    };
 
     info!(
         "admin enqueued text reload request {} kinds={:?}",
@@ -204,19 +175,10 @@ pub(crate) async fn get_text_reload_status(
 
     let key = text_reload_status_key(&q.request_id);
     let mut con = state.con.clone();
-    let stored: Option<String> = match con.get(&key).await {
-        Ok(value) => value,
-        Err(err) => {
-            warn!("admin get_text_reload_status GET {} failed: {}", key, err);
-            return internal_error("valkey_error", "Failed to read status");
-        }
+    let status = match read_reload_status(&mut con, &key, "text_reload").await {
+        Ok(status) => status,
+        Err(resp) => return *resp,
     };
-
-    let status = match stored {
-        Some(value) if value.starts_with("applied") => "applied",
-        Some(_) | None => "pending",
-    }
-    .to_owned();
 
     Json(TextReloadStatusResponse {
         status,
@@ -232,23 +194,21 @@ async fn mutate_badwords(state: ApiState, kind: MutationKind, raw_words: Vec<Str
     };
 
     let mut con = state.con.clone();
-    let lock_token = match acquire_badwords_lock(&mut con).await {
+    let lock_token = match acquire_lock(
+        &mut con,
+        BADWORDS_LOCK_KEY,
+        BADWORDS_LOCK_TTL_MS,
+        "badwords",
+    )
+    .await
+    {
         Ok(Some(token)) => token,
-        Ok(None) => {
-            return (
-                StatusCode::CONFLICT,
-                Json(ErrorResponse::new(
-                    "busy",
-                    "Another badwords mutation is already in progress",
-                )),
-            )
-                .into_response();
-        }
+        Ok(None) => return conflict("busy", "Another badwords mutation is already in progress"),
         Err(resp) => return *resp,
     };
 
     let result = apply_badwords_mutation(&mut con, kind, requested).await;
-    release_badwords_lock(&mut con, &lock_token).await;
+    release_lock(&mut con, BADWORDS_LOCK_KEY, &lock_token).await;
 
     match result {
         Ok(response) => Json(response).into_response(),
@@ -379,54 +339,7 @@ async fn load_badwords(con: &mut redis::aio::ConnectionManager) -> ResponseResul
 }
 
 async fn load_badwords_version(con: &mut redis::aio::ConnectionManager) -> ResponseResult<u64> {
-    match con.get::<_, Option<u64>>(BADWORDS_VERSION_KEY).await {
-        Ok(value) => Ok(value.unwrap_or(0)),
-        Err(err) => {
-            warn!(
-                "admin badwords version GET {} failed: {}",
-                BADWORDS_VERSION_KEY, err
-            );
-            Err(Box::new(internal_error(
-                "valkey_error",
-                "Failed to read badwords version",
-            )))
-        }
-    }
-}
-
-async fn acquire_badwords_lock(
-    con: &mut redis::aio::ConnectionManager,
-) -> ResponseResult<Option<String>> {
-    let token = generate_request_id();
-    let result: Option<String> = match redis::cmd("SET")
-        .arg(BADWORDS_LOCK_KEY)
-        .arg(&token)
-        .arg("NX")
-        .arg("PX")
-        .arg(BADWORDS_LOCK_TTL_MS)
-        .query_async(con)
-        .await
-    {
-        Ok(value) => value,
-        Err(err) => {
-            warn!("admin badwords lock SET failed: {}", err);
-            return Err(Box::new(internal_error(
-                "valkey_error",
-                "Failed to acquire badwords lock",
-            )));
-        }
-    };
-
-    Ok(result.map(|_| token))
-}
-
-async fn release_badwords_lock(con: &mut redis::aio::ConnectionManager, token: &str) {
-    // DELIFEQ (Valkey 9+) only releases the lock if we still own it.
-    let _: Result<i64, _> = redis::cmd("DELIFEQ")
-        .arg(BADWORDS_LOCK_KEY)
-        .arg(token)
-        .query_async(con)
-        .await;
+    read_version(con, BADWORDS_VERSION_KEY, "badwords").await
 }
 
 fn text_error_response(err: TextStoreError) -> Response {
@@ -437,44 +350,9 @@ fn text_error_response(err: TextStoreError) -> Response {
     }
 }
 
-fn bad_request(code: &str, message: impl Into<String>) -> Response {
-    (
-        StatusCode::BAD_REQUEST,
-        Json(ErrorResponse::new(code, message.into())),
-    )
-        .into_response()
-}
-
-fn internal_error(code: &str, message: impl Into<String>) -> Response {
-    (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(ErrorResponse::new(code, message.into())),
-    )
-        .into_response()
-}
-
-fn generate_request_id() -> String {
-    let mut bytes = [0u8; 12];
-    OsRng
-        .try_fill_bytes(&mut bytes)
-        .expect("OS random source unavailable");
-    let mut out = String::with_capacity(24);
-    for byte in bytes {
-        out.push_str(&format!("{:02x}", byte));
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn generate_request_id_is_24_hex() {
-        let id = generate_request_id();
-        assert_eq!(id.len(), 24);
-        assert!(id.chars().all(|character| character.is_ascii_hexdigit()));
-    }
 
     #[test]
     fn text_error_validation_is_400() {

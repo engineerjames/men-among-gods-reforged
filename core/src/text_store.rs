@@ -4,17 +4,14 @@
 //! badwords so the API, server, and utility binaries agree on keys,
 //! validation, and bincode encoding.
 
+/// Valkey key holding the bincode-encoded badnames list.
+pub const BADNAMES_KEY: &str = "game:badnames";
+
 /// Valkey key holding the bincode-encoded badwords list.
 pub const BADWORDS_KEY: &str = "game:badwords";
 
 /// Valkey counter incremented after successful badwords writes.
 pub const BADWORDS_VERSION_KEY: &str = "game:meta:badwords:version";
-
-/// Valkey key the API writes a JSON text-reload payload into.
-pub const TEXT_RELOAD_REQUEST_KEY: &str = "game:text:reload_request";
-
-/// Pub/sub channel reserved for text reload notifications.
-pub const TEXT_RELOAD_PUBSUB_CHANNEL: &str = "game:text:reload";
 
 /// Maximum number of canonical badword entries accepted in one list.
 pub const MAX_BADWORDS: usize = 4096;

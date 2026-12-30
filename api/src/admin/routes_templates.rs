@@ -10,30 +10,26 @@ use crate::admin::types::{
     ErrorResponse, PutTemplateResponse, ReloadRequest, ReloadResponse, ReloadStatusResponse,
     TemplateListQuery, TemplateListResponse, TemplateSummary,
 };
+use crate::admin::valkey_helpers::{
+    bad_request, enqueue_reload, internal_error, not_found, read_reload_status,
+};
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use log::{info, warn};
-use mag_core::template_store::{
-    RELOAD_REQUEST_KEY, TemplateError, TemplateKind, reload_status_key,
-};
+use mag_core::admin_store::AdminReloadKind;
+use mag_core::template_store::{TemplateError, TemplateKind, reload_status_key};
 use mag_core::types::{Character, Item};
 use mag_core::{string_operations, template_store};
-use rand::TryRngCore;
-use rand::rngs::OsRng;
 use redis::AsyncCommands;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Default page size when no `limit` is supplied to listing endpoints.
 const DEFAULT_LIST_LIMIT: usize = 256;
 
 /// Maximum allowed `limit` to prevent oversized responses.
 const MAX_LIST_LIMIT: usize = 4096;
-
-/// TTL applied to reload-request payloads written to Valkey.
-const RELOAD_REQUEST_TTL_SECS: u64 = 30;
 
 // ---------------------------------------------------------------------------
 //  Listing
@@ -184,14 +180,10 @@ async fn get_template_bytes(state: ApiState, id: usize, kind: TemplateKind) -> R
     let bytes = match bytes {
         Some(b) => b,
         None => {
-            return (
-                StatusCode::NOT_FOUND,
-                Json(ErrorResponse::new(
-                    "not_found",
-                    format!("{} template {} has no stored bytes", kind.label(), id),
-                )),
-            )
-                .into_response();
+            return not_found(
+                "not_found",
+                format!("{} template {} has no stored bytes", kind.label(), id),
+            );
         }
     };
 
@@ -308,64 +300,37 @@ pub(crate) async fn request_reload(
     Json(req): Json<ReloadRequest>,
 ) -> Response {
     if req.kinds.is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(ErrorResponse::new(
-                "missing_kinds",
-                "Provide at least one kind in `kinds` (\"items\" or \"characters\")",
-            )),
-        )
-            .into_response();
+        return bad_request(
+            "missing_kinds",
+            "Provide at least one kind in `kinds` (\"items\" or \"characters\")",
+        );
     }
+    let mut reload_items = false;
+    let mut reload_characters = false;
     for kind in &req.kinds {
         match kind.as_str() {
-            "items" | "characters" => {}
+            "items" => reload_items = true,
+            "characters" => reload_characters = true,
             other => {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    Json(ErrorResponse::new(
-                        "unknown_kind",
-                        format!("unknown reload kind \"{}\"", other),
-                    )),
-                )
-                    .into_response();
+                return bad_request("unknown_kind", format!("unknown reload kind \"{}\"", other));
             }
         }
     }
 
-    let request_id = generate_request_id();
-    let requested_at = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-
-    let payload = format!(
-        r#"{{"request_id":"{}","kinds":[{}],"requested_at":{}}}"#,
-        request_id,
-        req.kinds
-            .iter()
-            .map(|k| format!("\"{}\"", k))
-            .collect::<Vec<_>>()
-            .join(","),
-        requested_at
-    );
-
     let mut con = state.con.clone();
-    if let Err(e) = con
-        .set_ex::<_, _, ()>(RELOAD_REQUEST_KEY, &payload, RELOAD_REQUEST_TTL_SECS)
-        .await
+    let request_id = match enqueue_reload(
+        &mut con,
+        AdminReloadKind::Templates {
+            reload_items,
+            reload_characters,
+        },
+        "templates",
+    )
+    .await
     {
-        warn!("admin request_reload SET failed: {}", e);
-        return internal_error("valkey_error", "Failed to enqueue reload request");
-    }
-
-    // Best-effort pub/sub publish so future server versions can pick up
-    // changes without polling.
-    let _: Result<i64, _> = redis::cmd("PUBLISH")
-        .arg(template_store::RELOAD_PUBSUB_CHANNEL)
-        .arg(&payload)
-        .query_async(&mut con)
-        .await;
+        Ok(id) => id,
+        Err(resp) => return *resp,
+    };
 
     info!(
         "admin enqueued reload request {} kinds={:?}",
@@ -393,36 +358,15 @@ pub(crate) async fn get_reload_status(
     Query(q): Query<ReloadStatusQuery>,
 ) -> Response {
     if q.request_id.is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(ErrorResponse::new(
-                "missing_request_id",
-                "Provide ?request_id=<id>",
-            )),
-        )
-            .into_response();
+        return bad_request("missing_request_id", "Provide ?request_id=<id>");
     }
 
     let key = reload_status_key(&q.request_id);
     let mut con = state.con.clone();
-    let stored: Option<String> = match con.get(&key).await {
-        Ok(v) => v,
-        Err(e) => {
-            warn!("admin get_reload_status GET {} failed: {}", key, e);
-            return internal_error("valkey_error", "Failed to read status");
-        }
+    let status = match read_reload_status(&mut con, &key, "templates_reload").await {
+        Ok(status) => status,
+        Err(resp) => return *resp,
     };
-
-    let status = match stored {
-        Some(s) if s.starts_with("applied") => "applied",
-        Some(_) => "pending",
-        None => {
-            // Treat as either still pending (request just enqueued) or
-            // expired. Caller distinguishes by elapsed time.
-            "pending"
-        }
-    }
-    .to_owned();
 
     Json(ReloadStatusResponse {
         status,
@@ -435,65 +379,30 @@ pub(crate) async fn get_reload_status(
 //  Helpers
 // ---------------------------------------------------------------------------
 
-fn generate_request_id() -> String {
-    let mut bytes = [0u8; 12];
-    OsRng
-        .try_fill_bytes(&mut bytes)
-        .expect("OS random source unavailable");
-    let mut out = String::with_capacity(24);
-    for b in bytes {
-        out.push_str(&format!("{:02x}", b));
-    }
-    out
-}
-
 fn template_error_response(err: TemplateError) -> Response {
     match err {
         TemplateError::OutOfRange {
             kind,
             index,
             slot_count,
-        } => (
-            StatusCode::BAD_REQUEST,
-            Json(ErrorResponse::new(
-                "out_of_range",
-                format!(
-                    "{} template index {} out of range (0..{})",
-                    kind.label(),
-                    index,
-                    slot_count
-                ),
-            )),
-        )
-            .into_response(),
-        TemplateError::Decode(msg) => (
-            StatusCode::BAD_REQUEST,
-            Json(ErrorResponse::new("decode_error", msg)),
-        )
-            .into_response(),
+        } => bad_request(
+            "out_of_range",
+            format!(
+                "{} template index {} out of range (0..{})",
+                kind.label(),
+                index,
+                slot_count
+            ),
+        ),
+        TemplateError::Decode(msg) => bad_request("decode_error", msg),
         TemplateError::Encode(msg) => internal_error("encode_error", msg),
     }
-}
-
-fn internal_error(code: &str, message: impl Into<String>) -> Response {
-    (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(ErrorResponse::new(code, message.into())),
-    )
-        .into_response()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use mag_core::template_store::{CHARACTER_TEMPLATE_SLOT_COUNT, ITEM_TEMPLATE_SLOT_COUNT};
-
-    #[test]
-    fn generate_request_id_is_24_hex() {
-        let id = generate_request_id();
-        assert_eq!(id.len(), 24);
-        assert!(id.chars().all(|c| c.is_ascii_hexdigit()));
-    }
 
     #[test]
     fn item_summary_extracts_fields() {

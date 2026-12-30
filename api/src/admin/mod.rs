@@ -20,6 +20,7 @@ pub mod routes_motd;
 pub mod routes_templates;
 pub mod routes_world_actions;
 pub mod types;
+pub(crate) mod valkey_helpers;
 
 use crate::ApiState;
 use axum::Router;

@@ -18,6 +18,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bincode::Encode;
 use clap::Parser;
+use mag_core::admin_store::{ADMIN_RELOAD_QUEUE_KEY, AdminReloadKind, AdminReloadRequest};
 use mag_core::string_operations::c_string_to_str;
 use mag_core::template_store::{self, TemplateKind};
 use mag_core::types::{Character, Item};
@@ -201,21 +202,25 @@ fn sync_kind<T: Debug + PartialEq + Encode>(
 /// # Returns
 ///
 /// * `Ok(true)` once the server reports `applied`, `Ok(false)` on timeout.
-fn request_reload(con: &mut redis::Connection, kinds: &[&str]) -> Result<bool, String> {
+fn request_reload(
+    con: &mut redis::Connection,
+    reload_items: bool,
+    reload_characters: bool,
+) -> Result<bool, String> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|e| e.to_string())?;
     let request_id = format!("tsync-{}", now.as_nanos());
-    let payload = format!(
-        r#"{{"request_id":"{request_id}","kinds":[{}],"requested_at":{}}}"#,
-        kinds
-            .iter()
-            .map(|k| format!("\"{k}\""))
-            .collect::<Vec<_>>()
-            .join(","),
-        now.as_secs()
-    );
-    con.set_ex::<_, _, ()>(template_store::RELOAD_REQUEST_KEY, payload, 30)
+    let req = AdminReloadRequest {
+        request_id: request_id.clone(),
+        kind: AdminReloadKind::Templates {
+            reload_items,
+            reload_characters,
+        },
+        requested_at: now.as_secs(),
+    };
+    let bytes = req.to_bytes().map_err(|e| e.to_string())?;
+    con.rpush::<_, _, i64>(ADMIN_RELOAD_QUEUE_KEY, bytes)
         .map_err(|e| format!("enqueue reload: {e}"))?;
 
     let status_key = template_store::reload_status_key(&request_id);
@@ -245,7 +250,6 @@ fn run(cli: Cli) -> Result<(), String> {
         .map_err(|e| format!("failed to load {}: {e}", cli.file.display()))?;
     let mut con = connection::connect()?;
 
-    let mut kinds: Vec<&str> = Vec::new();
     let (mut n_items, mut n_chars) = (0, 0);
     if cli.items || both {
         let live = store::load_item_templates(&mut con)?;
@@ -257,9 +261,6 @@ fn run(cli: Cli) -> Result<(), String> {
             &mut con,
             cli.dry_run,
         )?;
-        if n_items > 0 {
-            kinds.push("items");
-        }
     }
     if cli.chars || both {
         let live = store::load_character_templates(&mut con)?;
@@ -271,9 +272,6 @@ fn run(cli: Cli) -> Result<(), String> {
             &mut con,
             cli.dry_run,
         )?;
-        if n_chars > 0 {
-            kinds.push("characters");
-        }
     }
 
     let verb = if cli.dry_run {
@@ -283,8 +281,8 @@ fn run(cli: Cli) -> Result<(), String> {
     };
     println!("{verb} {n_items} item and {n_chars} character templates");
 
-    if !cli.dry_run && !cli.no_reload && !kinds.is_empty() {
-        match request_reload(&mut con, &kinds)? {
+    if !cli.dry_run && !cli.no_reload && (n_items > 0 || n_chars > 0) {
+        match request_reload(&mut con, n_items > 0, n_chars > 0)? {
             true => println!("server confirmed reload"),
             false => println!("no reload confirmation from server (is it running?)"),
         }

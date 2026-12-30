@@ -18,15 +18,18 @@
 use std::collections::BTreeMap;
 
 use bincode::{Decode, Encode};
+use core::character_store::CHARACTER_KEY_PREFIX;
 use core::depot::DepotExtraTabs;
+use core::item_store::ITEM_KEY_PREFIX;
 use core::map_store::{
     MAP_CHUNK_BAND_TILES, MAP_CHUNK_KEY_PREFIX, MAP_CHUNKS_X, MAP_CHUNKS_Y, decode_map_chunk,
     encode_map_chunk, gather_chunk, map_chunk_key, scatter_chunk,
 };
+use core::template_store::META_VERSION_KEY;
+use core::text_store::{BADNAMES_KEY, BADWORDS_KEY};
+pub use core::world_store::DEPOT_TABS_KEY;
+use core::world_store::{EFFECT_KEY_PREFIX, GLOBALS_KEY};
 use redis::{Commands, Connection, pipe};
-
-/// Valkey key storing per-character extra bank depot tabs (Tabs 2..=7).
-pub const DEPOT_TABS_KEY: &str = "game:depot_tabs";
 
 /// Current schema version written to the `game:meta:version` key.
 ///
@@ -60,7 +63,7 @@ const PIPELINE_BATCH_SIZE: usize = 4096;
 /// * `Err` with a human-readable message on connection failure.
 pub fn has_game_data(con: &mut Connection) -> Result<bool, String> {
     let exists: bool = con
-        .exists("game:meta:version")
+        .exists(META_VERSION_KEY)
         .map_err(|e| format!("Valkey exists check failed: {e}"))?;
     Ok(exists)
 }
@@ -395,8 +398,8 @@ pub fn load_all(con: &mut Connection) -> Result<GameData, String> {
     }
 
     let version: u32 = con
-        .get("game:meta:version")
-        .map_err(|e| format!("Valkey GET game:meta:version: {e}"))?;
+        .get(META_VERSION_KEY)
+        .map_err(|e| format!("Valkey GET {META_VERSION_KEY}: {e}"))?;
     // Accept v3 datasets seamlessly: the only v4 addition is the optional
     // `game:depot_tabs` key, which defaults to empty when absent and is written
     // on subsequent saves.
@@ -419,7 +422,7 @@ pub fn load_all(con: &mut Connection) -> Result<GameData, String> {
 
     log::info!("  Loading items...");
     let items =
-        load_indexed_entities::<core::types::Item>(con, "game:item:", core::constants::MAXITEM)?;
+        load_indexed_entities::<core::types::Item>(con, ITEM_KEY_PREFIX, core::constants::MAXITEM)?;
     log::info!("  Loaded {} items.", items.len());
 
     log::info!("  Loading item templates...");
@@ -433,7 +436,7 @@ pub fn load_all(con: &mut Connection) -> Result<GameData, String> {
     log::info!("  Loading characters...");
     let characters = load_indexed_entities::<core::types::Character>(
         con,
-        "game:char:",
+        CHARACTER_KEY_PREFIX,
         core::constants::MAXCHARS,
     )?;
     log::info!("  Loaded {} characters.", characters.len());
@@ -452,18 +455,18 @@ pub fn load_all(con: &mut Connection) -> Result<GameData, String> {
     log::info!("  Loading effects...");
     let effects = load_indexed_entities::<core::types::Effect>(
         con,
-        "game:effect:",
+        EFFECT_KEY_PREFIX,
         core::constants::MAXEFFECT,
     )?;
     log::info!("  Loaded {} effects.", effects.len());
 
     log::info!("  Loading globals...");
-    let globals: core::types::Global = load_entity(con, "game:global")?;
+    let globals: core::types::Global = load_entity(con, GLOBALS_KEY)?;
     log::info!("  Globals loaded.");
 
     log::info!("  Loading text data...");
-    let bad_names: Vec<String> = load_entity(con, "game:badnames")?;
-    let bad_words: Vec<String> = load_entity(con, "game:badwords")?;
+    let bad_names: Vec<String> = load_entity(con, BADNAMES_KEY)?;
+    let bad_words: Vec<String> = load_entity(con, BADWORDS_KEY)?;
     let message_of_the_day: String = con
         .get(core::motd::MOTD_KEY)
         .map_err(|e| format!("Valkey GET game:motd: {e}"))?;
@@ -580,8 +583,8 @@ pub fn save_runtime_data(
     save_globals(con, globals)?;
 
     // Keep schema marker present for startup/migration checks.
-    con.set::<_, _, ()>("game:meta:version", SCHEMA_VERSION)
-        .map_err(|e| format!("Valkey SET game:meta:version: {e}"))?;
+    con.set::<_, _, ()>(META_VERSION_KEY, SCHEMA_VERSION)
+        .map_err(|e| format!("Valkey SET {META_VERSION_KEY}: {e}"))?;
 
     log::info!("Runtime game data saved to Valkey successfully.");
     Ok(())
@@ -701,7 +704,7 @@ fn first_chunk_band(start_linear: usize, len: usize) -> Result<usize, String> {
 /// * `Ok(())` on success, or an `Err` describing the failure.
 pub fn save_items(con: &mut Connection, items: &[core::types::Item]) -> Result<(), String> {
     log::info!("  Saving {} items...", items.len());
-    save_indexed_entities(con, "game:item:", items)?;
+    save_indexed_entities(con, ITEM_KEY_PREFIX, items)?;
     log::info!("  Items saved.");
     Ok(())
 }
@@ -721,7 +724,7 @@ pub fn save_characters(
     characters: &[core::types::Character],
 ) -> Result<(), String> {
     log::info!("  Saving {} characters...", characters.len());
-    save_indexed_entities(con, "game:char:", characters)?;
+    save_indexed_entities(con, CHARACTER_KEY_PREFIX, characters)?;
     log::info!("  Characters saved.");
     Ok(())
 }
@@ -738,7 +741,7 @@ pub fn save_characters(
 /// * `Ok(())` on success, or an `Err` describing the failure.
 pub fn save_effects(con: &mut Connection, effects: &[core::types::Effect]) -> Result<(), String> {
     log::info!("  Saving {} effects...", effects.len());
-    save_indexed_entities(con, "game:effect:", effects)?;
+    save_indexed_entities(con, EFFECT_KEY_PREFIX, effects)?;
     log::info!("  Effects saved.");
     Ok(())
 }
@@ -756,8 +759,8 @@ pub fn save_effects(con: &mut Connection, effects: &[core::types::Effect]) -> Re
 pub fn save_globals(con: &mut Connection, globals: &core::types::Global) -> Result<(), String> {
     log::info!("  Saving globals...");
     let bytes = encode(globals)?;
-    con.set::<_, _, ()>("game:global", bytes)
-        .map_err(|e| format!("Valkey SET game:global: {e}"))?;
+    con.set::<_, _, ()>(GLOBALS_KEY, bytes)
+        .map_err(|e| format!("Valkey SET {GLOBALS_KEY}: {e}"))?;
     log::info!("  Globals saved.");
     Ok(())
 }
@@ -826,12 +829,12 @@ pub fn save_text_data(
     log::info!("  Saving text data...");
 
     let bad_names_bytes = encode(&bad_names.to_vec())?;
-    con.set::<_, _, ()>("game:badnames", bad_names_bytes)
-        .map_err(|e| format!("Valkey SET game:badnames: {e}"))?;
+    con.set::<_, _, ()>(BADNAMES_KEY, bad_names_bytes)
+        .map_err(|e| format!("Valkey SET {BADNAMES_KEY}: {e}"))?;
 
     let bad_words_bytes = encode(&bad_words.to_vec())?;
-    con.set::<_, _, ()>("game:badwords", bad_words_bytes)
-        .map_err(|e| format!("Valkey SET game:badwords: {e}"))?;
+    con.set::<_, _, ()>(BADWORDS_KEY, bad_words_bytes)
+        .map_err(|e| format!("Valkey SET {BADWORDS_KEY}: {e}"))?;
 
     con.set::<_, _, ()>(core::motd::MOTD_KEY, message_of_the_day)
         .map_err(|e| format!("Valkey SET game:motd: {e}"))?;

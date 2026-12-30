@@ -5,6 +5,7 @@
 //! remains the sole owner of `GameState`.
 
 pub use super::admin_watcher::AdminStatusKind;
+use super::connection::ValkeyConn;
 use super::{admin_watcher, ban, connection};
 use core::ban_action_store::{
     STATUS_APPLIED as BAN_STATUS_APPLIED, STATUS_RUNNING as BAN_STATUS_RUNNING,
@@ -464,39 +465,13 @@ impl Drop for TickValkeyWorker {
     }
 }
 
-fn ensure_connection(
-    con: &mut Option<redis::Connection>,
-) -> Result<&mut redis::Connection, String> {
-    if let Some(existing) = con.as_ref()
-        && !redis::ConnectionLike::is_open(existing)
-    {
-        *con = None;
-    }
-    if con.is_none() {
-        *con = Some(connection::connect()?);
-    }
-    Ok(con.as_mut().expect("connection just initialized"))
-}
-
-fn with_connection<T>(
-    con: &mut Option<redis::Connection>,
-    f: impl FnOnce(&mut redis::Connection) -> Result<T, String>,
-) -> Result<T, String> {
-    let conn = ensure_connection(con)?;
-    let result = f(conn);
-    if result.is_err() {
-        *con = None;
-    }
-    result
-}
-
 fn worker_loop(rx: Receiver<TickValkeyRequest>, tx: Sender<TickValkeyEvent>) {
-    let mut con: Option<redis::Connection> = None;
+    let mut con = ValkeyConn::new();
 
     while let Ok(request) = rx.recv() {
         match request {
             TickValkeyRequest::Login(request) => {
-                let result = match ensure_connection(&mut con) {
+                let result = match con.ensure() {
                     Ok(conn) => {
                         let resolved = resolve_login(conn, &request);
                         if matches!(
@@ -506,7 +481,7 @@ fn worker_loop(rx: Receiver<TickValkeyRequest>, tx: Sender<TickValkeyEvent>) {
                                 ..
                             })
                         ) {
-                            con = None;
+                            con.invalidate();
                         }
                         resolved
                     }
@@ -528,7 +503,7 @@ fn worker_loop(rx: Receiver<TickValkeyRequest>, tx: Sender<TickValkeyEvent>) {
                 character_id,
                 server_id,
             } => {
-                let result = with_connection(&mut con, |conn| {
+                let result = con.with_connection(|conn| {
                     connection::set_character_server_id_with_connection(
                         conn,
                         character_id,
@@ -550,7 +525,7 @@ fn worker_loop(rx: Receiver<TickValkeyRequest>, tx: Sender<TickValkeyEvent>) {
                 character_id,
                 character,
             } => {
-                let result = with_connection(&mut con, |conn| {
+                let result = con.with_connection(|conn| {
                     connection::sync_character_selection_metadata_with_connection(
                         conn,
                         character_id,
@@ -569,16 +544,17 @@ fn worker_loop(rx: Receiver<TickValkeyRequest>, tx: Sender<TickValkeyEvent>) {
                 }
             }
             TickValkeyRequest::EraseCharacterSlot { server_id } => {
-                let result = with_connection(&mut con, |conn| {
-                    connection::erase_character_slot_with_connection(conn, server_id)
-                })
-                .map(|deleted| {
-                    if let Some(character_id) = deleted {
-                        log::info!(
-                            "Deleted API character {character_id} linked to erased slot {server_id}"
-                        );
-                    }
-                });
+                let result = con
+                    .with_connection(|conn| {
+                        connection::erase_character_slot_with_connection(conn, server_id)
+                    })
+                    .map(|deleted| {
+                        if let Some(character_id) = deleted {
+                            log::info!(
+                                "Deleted API character {character_id} linked to erased slot {server_id}"
+                            );
+                        }
+                    });
                 if tx
                     .send(TickValkeyEvent::WriteCompleted {
                         operation: "erase character slot",
@@ -591,7 +567,7 @@ fn worker_loop(rx: Receiver<TickValkeyRequest>, tx: Sender<TickValkeyEvent>) {
                 }
             }
             TickValkeyRequest::DeleteApiCharacter { character_id } => {
-                let result = with_connection(&mut con, |conn| {
+                let result = con.with_connection(|conn| {
                     connection::delete_api_character_with_connection(conn, character_id)
                 });
                 if tx
@@ -606,7 +582,7 @@ fn worker_loop(rx: Receiver<TickValkeyRequest>, tx: Sender<TickValkeyEvent>) {
                 }
             }
             TickValkeyRequest::BanWrite(request) => {
-                let result = with_connection(&mut con, |conn| match &request.action {
+                let result = con.with_connection(|conn| match &request.action {
                     BanWriteAction::Upsert(record) => {
                         ban::upsert_ban_record_with_connection(conn, record)
                             .map(BanWriteResult::Upserted)
@@ -625,7 +601,7 @@ fn worker_loop(rx: Receiver<TickValkeyRequest>, tx: Sender<TickValkeyEvent>) {
                 }
             }
             TickValkeyRequest::AdminStatus { kind, request_id } => {
-                let result = with_connection(&mut con, |conn| {
+                let result = con.with_connection(|conn| {
                     admin_watcher::write_applied_status(conn, kind, &request_id)
                 });
                 if tx
@@ -638,7 +614,7 @@ fn worker_loop(rx: Receiver<TickValkeyRequest>, tx: Sender<TickValkeyEvent>) {
             }
             TickValkeyRequest::ActionStatus(request) => {
                 let request_id = action_status_request_id(&request).to_owned();
-                let result = with_connection(&mut con, |conn| write_action_status(conn, request));
+                let result = con.with_connection(|conn| write_action_status(conn, request));
                 if tx
                     .send(TickValkeyEvent::ActionStatusCompleted { request_id, result })
                     .is_err()
