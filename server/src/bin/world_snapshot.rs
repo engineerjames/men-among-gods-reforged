@@ -17,6 +17,9 @@
 //! # Remove every player character from a snapshot (does not touch Valkey)
 //! world_snapshot clear-players --input world_seed.wsnap --output world_cleared.wsnap
 //!
+//! # Produce a clean character-free seed snapshot (does not touch Valkey)
+//! world_snapshot prepare-seed --input world_full.wsnap --output world_seed.wsnap
+//!
 //! # Reset every mined/damaged mine wall to a full wall (does not touch Valkey)
 //! world_snapshot repair-mines --input world_seed.wsnap --output world_seed.wsnap
 //! ```
@@ -59,6 +62,10 @@ enum Command {
         input: PathBuf,
         output: PathBuf,
     },
+    PrepareSeed {
+        input: PathBuf,
+        output: PathBuf,
+    },
     RepairMines {
         input: PathBuf,
         output: PathBuf,
@@ -82,6 +89,7 @@ fn parse_args() -> Command {
          \n  {prog} import        --input  <file.wsnap> [--skip-if-seeded] [--force]\
          \n  {prog} verify        --input  <file.wsnap>\
          \n  {prog} clear-players --input  <file.wsnap> --output <file.wsnap>\
+         \n  {prog} prepare-seed  --input  <file.wsnap> --output <file.wsnap>\
          \n  {prog} repair-mines  --input  <file.wsnap> --output <file.wsnap>\
          \n\nEnv vars:\
          \n  MAG_VALKEY_URL   — Valkey connection URL (default: redis://127.0.0.1:5556/)\
@@ -133,6 +141,20 @@ fn parse_args() -> Command {
                 process::exit(1);
             });
             Command::ClearPlayers {
+                input: PathBuf::from(input),
+                output: PathBuf::from(output),
+            }
+        }
+        "prepare-seed" => {
+            let input = flag_value(&args, "--input").unwrap_or_else(|| {
+                eprintln!("Error: --input <file> is required for 'prepare-seed'.\n\n{usage}");
+                process::exit(1);
+            });
+            let output = flag_value(&args, "--output").unwrap_or_else(|| {
+                eprintln!("Error: --output <file> is required for 'prepare-seed'.\n\n{usage}");
+                process::exit(1);
+            });
+            Command::PrepareSeed {
                 input: PathBuf::from(input),
                 output: PathBuf::from(output),
             }
@@ -216,6 +238,63 @@ fn cmd_clear_players(input: &Path, output: &Path) {
         stats.removed_players,
         stats.cleared_map_refs,
         stats.destroyed_items,
+        size_bytes as f64 / (1024.0 * 1024.0),
+    );
+}
+
+/// Sanitize a snapshot into a clean character-free seed file.
+///
+/// Does **not** connect to Valkey. `input` and `output` may be the same path.
+/// On first boot against a Valkey database seeded from this file, the game
+/// server detects that no characters exist, rebuilds map lighting, spawns all
+/// respawnable NPCs, and persists the initialized world.
+///
+/// # Arguments
+///
+/// * `input`  - Source `.wsnap` file.
+/// * `output` - Destination `.wsnap` file.
+fn cmd_prepare_seed(input: &Path, output: &Path) {
+    println!("Reading snapshot from {}...", input.display());
+    let start = Instant::now();
+
+    let mut snapshot = WorldSnapshot::from_file(input).unwrap_or_else(|e| {
+        eprintln!("Failed to read snapshot: {e}");
+        process::exit(1);
+    });
+    println!("{}", snapshot.summary());
+
+    println!("Preparing clean character-free seed snapshot...");
+    let stats = prepare_seed_snapshot(&mut snapshot);
+
+    println!("Writing seed snapshot to {}...", output.display());
+    snapshot.to_file(output).unwrap_or_else(|e| {
+        eprintln!("Failed to write snapshot: {e}");
+        process::exit(1);
+    });
+
+    let size_bytes = std::fs::metadata(output).map(|m| m.len()).unwrap_or(0);
+    println!(
+        "\nPrepare-seed complete in {:.2?}.\
+         \n  Cleared active characters: {}\
+         \n  Scrubbed empty character slots: {}\
+         \n  Destroyed character/grave items: {}\
+         \n  Scrubbed empty item slots: {}\
+         \n  Cleared spawner item char links: {}\
+         \n  Cleared map char refs: {}\
+         \n  Cleared map transient gfx tiles: {}\
+         \n  Cleared active effects: {}\
+         \n  Remaining map items: {}\
+         \n  Output size: {:.2} MiB.",
+        start.elapsed(),
+        stats.cleared_characters,
+        stats.scrubbed_empty_characters,
+        stats.destroyed_items,
+        stats.scrubbed_empty_items,
+        stats.cleared_spawner_links,
+        stats.cleared_map_refs,
+        stats.cleared_map_gfx,
+        stats.cleared_effects,
+        stats.remaining_items,
         size_bytes as f64 / (1024.0 * 1024.0),
     );
 }
@@ -306,6 +385,254 @@ fn repair_mines(snapshot: &mut WorldSnapshot) -> usize {
         }
     }
     repaired
+}
+
+/// Statistics returned by [`prepare_seed_snapshot`].
+struct PrepareSeedStats {
+    /// Active/non-empty character slots cleared.
+    cleared_characters: usize,
+    /// Already-empty character slots that contained residual non-default data.
+    scrubbed_empty_characters: usize,
+    /// Character-owned, carried, or grave items destroyed.
+    destroyed_items: usize,
+    /// Already-empty item slots that contained residual non-default data.
+    scrubbed_empty_items: usize,
+    /// Character slot links cleared from map spawner items (drivers 33, 43, 56).
+    cleared_spawner_links: usize,
+    /// Map tile `ch` / `to_ch` references zeroed.
+    cleared_map_refs: usize,
+    /// Map tiles whose transient effect gfx flags were cleared.
+    cleared_map_gfx: usize,
+    /// Active effect slots cleared.
+    cleared_effects: usize,
+    /// Active items remaining on the map after sanitization.
+    remaining_items: usize,
+}
+
+/// Sanitize `snapshot` into a clean, character-free world seed.
+///
+/// Clears all live and residual character data, destroys character-owned and
+/// grave items, scrubs residual empty item slots, clears character back-links
+/// on map spawner items (`driver` 33/43/56), zeros map character references
+/// and transient effect graphics, clears all effects, and resets runtime
+/// counters and `GF_DIRTY` in `globals` while preserving world calendar state
+/// and login cap configuration.
+///
+/// # Arguments
+///
+/// * `snapshot` - The world snapshot to sanitize in place.
+///
+/// # Returns
+///
+/// * A [`PrepareSeedStats`] summary of the changes applied.
+fn prepare_seed_snapshot(snapshot: &mut WorldSnapshot) -> PrepareSeedStats {
+    use core::constants::{
+        GF_CAP, MF_GFX_CMAGIC, MF_GFX_DEATH, MF_GFX_EMAGIC, MF_GFX_GMAGIC, MF_GFX_INJURED,
+        MF_GFX_INJURED1, MF_GFX_INJURED2, MF_GFX_TOMB, SERVER_MAPX, USE_EMPTY,
+    };
+
+    let mut stats = PrepareSeedStats {
+        cleared_characters: 0,
+        scrubbed_empty_characters: 0,
+        destroyed_items: 0,
+        scrubbed_empty_items: 0,
+        cleared_spawner_links: 0,
+        cleared_map_refs: 0,
+        cleared_map_gfx: 0,
+        cleared_effects: 0,
+        remaining_items: 0,
+    };
+
+    let default_char = core::types::v2::Character::default();
+    let default_item = core::types::v2::Item::default();
+
+    // 1. Destroy items referenced by every character slot (including depot tabs).
+    for cn in 1..snapshot.characters.len() {
+        if snapshot.characters[cn].used == USE_EMPTY {
+            continue;
+        }
+        stats.destroyed_items += destroy_all_character_items(snapshot, cn);
+    }
+    let extra_depots = std::mem::take(&mut snapshot.depot_tabs);
+    for extra in extra_depots.into_values() {
+        for tab in extra.tabs {
+            for depot_id in tab {
+                let item_id = depot_id as usize;
+                if core::types::v2::Item::is_sane_item(item_id)
+                    && snapshot.items[item_id].used != USE_EMPTY
+                {
+                    snapshot.items[item_id] = default_item;
+                    stats.destroyed_items += 1;
+                }
+            }
+        }
+    }
+
+    // 2. Zero every character slot (including slot 0 and residual empty slots).
+    for ch in &mut snapshot.characters {
+        if ch.used != USE_EMPTY {
+            stats.cleared_characters += 1;
+            *ch = default_char;
+        } else if *ch != default_char {
+            stats.scrubbed_empty_characters += 1;
+            *ch = default_char;
+        }
+    }
+
+    // 3. Sweep items: destroy remaining carried items and graves, scrub empty
+    //    slots, and clear spawner-to-character links on map spawners.
+    if let Some(slot0) = snapshot.items.first_mut()
+        && *slot0 != default_item
+    {
+        *slot0 = default_item;
+        stats.scrubbed_empty_items += 1;
+    }
+
+    let mapx = SERVER_MAPX as usize;
+    for idx in 1..snapshot.items.len() {
+        let item = &mut snapshot.items[idx];
+        if item.used == USE_EMPTY {
+            if *item != default_item {
+                *item = default_item;
+                stats.scrubbed_empty_items += 1;
+            }
+            continue;
+        }
+
+        if item.carried != 0 {
+            *item = default_item;
+            stats.destroyed_items += 1;
+            continue;
+        }
+
+        if item.driver == 7 {
+            let x = item.x as usize;
+            let y = item.y as usize;
+            if let Some(m) = y.checked_mul(mapx).and_then(|row| row.checked_add(x))
+                && let Some(tile) = snapshot.map.get_mut(m)
+                && tile.it as usize == idx
+            {
+                tile.it = 0;
+            }
+            *item = default_item;
+            stats.destroyed_items += 1;
+            continue;
+        }
+
+        if matches!(item.driver, 33 | 43 | 56) {
+            for slot in 1..4 {
+                if item.data[slot] != 0 {
+                    item.data[slot] = 0;
+                    stats.cleared_spawner_links += 1;
+                }
+            }
+        }
+
+        stats.remaining_items += 1;
+    }
+
+    // 4. Clear map character references and transient effect graphic flags.
+    let transient_gfx = MF_GFX_DEATH
+        | MF_GFX_TOMB
+        | MF_GFX_EMAGIC
+        | MF_GFX_GMAGIC
+        | MF_GFX_CMAGIC
+        | MF_GFX_INJURED
+        | MF_GFX_INJURED1
+        | MF_GFX_INJURED2;
+
+    for tile in &mut snapshot.map {
+        if tile.ch != 0 {
+            tile.ch = 0;
+            stats.cleared_map_refs += 1;
+        }
+        if tile.to_ch != 0 {
+            tile.to_ch = 0;
+            stats.cleared_map_refs += 1;
+        }
+        if (tile.flags & transient_gfx) != 0 {
+            tile.flags &= !transient_gfx;
+            stats.cleared_map_gfx += 1;
+        }
+    }
+
+    // 5. Clear all effect slots.
+    let default_effect = core::types::v2::Effect::default();
+    for fx in &mut snapshot.effects {
+        if fx.used != USE_EMPTY {
+            stats.cleared_effects += 1;
+        }
+        *fx = default_effect;
+    }
+
+    // 6. Reset runtime globals and dirty flag while preserving world calendar
+    //    and login cap configuration.
+    let preserved = snapshot.globals.clone();
+    snapshot.globals = core::types::v2::Global {
+        mdtime: preserved.mdtime,
+        mdday: preserved.mdday,
+        mdyear: preserved.mdyear,
+        dlight: preserved.dlight,
+        fullmoon: preserved.fullmoon,
+        newmoon: preserved.newmoon,
+        cap: preserved.cap,
+        flags: preserved.flags & GF_CAP,
+        item_cnt: stats.remaining_items as i32,
+        ..core::types::v2::Global::default()
+    };
+
+    stats
+}
+
+/// Destroy every item referenced by character slot `char_id` (inventory, worn,
+/// spells, cursor item, primary depot, and extra depot tabs).
+///
+/// Only increments the returned count when an item slot was previously non-empty.
+///
+/// # Arguments
+///
+/// * `snapshot` - The snapshot whose item array will be mutated.
+/// * `char_id`  - Index of the character whose items are to be destroyed.
+///
+/// # Returns
+///
+/// * Number of active item slots cleared.
+fn destroy_all_character_items(snapshot: &mut WorldSnapshot, char_id: usize) -> usize {
+    let ch = snapshot.characters[char_id];
+    let default_item = core::types::v2::Item::default();
+    let mut destroyed = 0;
+
+    let mut clear_slot = |item_id: usize| {
+        if core::types::v2::Item::is_sane_item(item_id)
+            && snapshot.items[item_id].used != core::constants::USE_EMPTY
+        {
+            snapshot.items[item_id] = default_item;
+            destroyed += 1;
+        }
+    };
+
+    for &item_id in &ch.item {
+        clear_slot(item_id as usize);
+    }
+    for &worn_id in &ch.worn {
+        clear_slot(worn_id as usize);
+    }
+    for &spell_id in &ch.spell {
+        clear_slot(spell_id as usize);
+    }
+    clear_slot(ch.citem as usize);
+    for &depot_id in &ch.depot {
+        clear_slot(depot_id as usize);
+    }
+    if let Some(extra) = snapshot.depot_tabs.remove(&(char_id as u32)) {
+        for tab in extra.tabs {
+            for depot_id in tab {
+                clear_slot(depot_id as usize);
+            }
+        }
+    }
+
+    destroyed
 }
 
 /// Statistics returned by [`clear_player_characters`].
@@ -762,6 +1089,7 @@ fn main() {
         } => cmd_import(&input, skip_if_seeded, force),
         Command::Verify { input } => cmd_verify(&input),
         Command::ClearPlayers { input, output } => cmd_clear_players(&input, &output),
+        Command::PrepareSeed { input, output } => cmd_prepare_seed(&input, &output),
         Command::RepairMines { input, output } => cmd_repair_mines(&input, &output),
     }
 }
@@ -900,5 +1228,114 @@ mod tests {
 
         assert_eq!(stats.removed_players, 1);
         assert_eq!(snapshot.characters[2].used, core::constants::USE_ACTIVE);
+    }
+
+    /// `prepare_seed_snapshot` clears all characters (players, NPCs, and stale
+    /// empty slots), destroys carried/grave/depot items, preserves map items
+    /// while clearing spawner links, clears map refs/gfx and effects, and
+    /// resets runtime globals while preserving world time and cap config.
+    #[test]
+    fn prepare_seed_clears_characters_links_effects_and_runtime_globals() {
+        let mut snapshot = minimal_snapshot_with_player();
+        let mapx = core::constants::SERVER_MAPX as usize;
+
+        // Stale player remnant in empty slot 0.
+        snapshot.characters[0].flags = core::constants::CharacterFlags::Player.bits();
+        core::string_operations::write_ascii_into_fixed(&mut snapshot.characters[0].name, "Ghost");
+
+        // Live NPC in slot 2 with a worn item in slot 2.
+        snapshot.characters[2].used = core::constants::USE_ACTIVE;
+        snapshot.characters[2].worn[0] = 2;
+        snapshot.items[2].used = core::constants::USE_ACTIVE;
+        snapshot.items[2].carried = 2;
+        snapshot.map[200].ch = 2;
+        snapshot.map[201].to_ch = 2;
+        snapshot.map[202].flags |= core::constants::MF_GFX_EMAGIC;
+
+        // Grave item (driver 7) placed on the map at (5, 3).
+        let grave_tile = 5 + 3 * mapx;
+        snapshot.items[3].used = core::constants::USE_ACTIVE;
+        snapshot.items[3].driver = 7;
+        snapshot.items[3].x = 5;
+        snapshot.items[3].y = 3;
+        snapshot.map[grave_tile].it = 3;
+
+        // Pentagram spawner item (driver 33) on the map with a char back-link.
+        let penta_tile = 6 + 3 * mapx;
+        snapshot.items[4].used = core::constants::USE_ACTIVE;
+        snapshot.items[4].driver = 33;
+        snapshot.items[4].x = 6;
+        snapshot.items[4].y = 3;
+        snapshot.items[4].data[1] = 2;
+        snapshot.map[penta_tile].it = 4;
+
+        // Residual non-default empty item slot.
+        snapshot.items[5].used = core::constants::USE_EMPTY;
+        snapshot.items[5].temp = 99;
+
+        // Active effect.
+        snapshot.effects[1].used = core::constants::USE_ACTIVE;
+        snapshot.effects[1].effect_type = 2;
+
+        // Globals with runtime counters, dirty flag, and calendar/cap state.
+        snapshot.globals.mdtime = 43200;
+        snapshot.globals.mdday = 12;
+        snapshot.globals.mdyear = 3;
+        snapshot.globals.dlight = 255;
+        snapshot.globals.cap = 150;
+        snapshot.globals.flags = core::constants::GF_CAP | core::constants::GF_DIRTY | 1;
+        snapshot.globals.character_cnt = 2;
+        snapshot.globals.players_created = 10;
+        snapshot.globals.npcs_created = 99;
+        snapshot.globals.ticker = 123_456;
+        snapshot.globals.uptime = 999_999;
+
+        let stats = prepare_seed_snapshot(&mut snapshot);
+
+        assert_eq!(stats.cleared_characters, 2);
+        assert_eq!(stats.scrubbed_empty_characters, 1);
+        assert_eq!(stats.destroyed_items, 3); // player item 1, NPC worn 2, grave 3
+        assert_eq!(stats.scrubbed_empty_items, 1); // empty item 5
+        assert_eq!(stats.cleared_spawner_links, 1);
+        assert_eq!(stats.cleared_map_refs, 3); // tile 100 ch, tile 200 ch, tile 201 to_ch
+        assert_eq!(stats.cleared_map_gfx, 1);
+        assert_eq!(stats.cleared_effects, 1);
+        assert_eq!(stats.remaining_items, 1); // pentagram 4
+
+        assert!(
+            snapshot
+                .characters
+                .iter()
+                .all(|c| *c == core::types::v2::Character::default())
+        );
+        assert!(snapshot.depot_tabs.is_empty());
+        assert_eq!(snapshot.items[1], core::types::v2::Item::default());
+        assert_eq!(snapshot.items[2], core::types::v2::Item::default());
+        assert_eq!(snapshot.items[3], core::types::v2::Item::default());
+        assert_eq!(snapshot.map[grave_tile].it, 0);
+        assert_eq!(snapshot.items[4].used, core::constants::USE_ACTIVE);
+        assert_eq!(snapshot.items[4].data[1..4], [0, 0, 0]);
+        assert_eq!(snapshot.items[5], core::types::v2::Item::default());
+        assert_eq!(snapshot.map[202].flags & core::constants::MF_GFX_EMAGIC, 0);
+        assert!(
+            snapshot
+                .effects
+                .iter()
+                .all(|fx| *fx == core::types::v2::Effect::default())
+        );
+
+        assert_eq!(snapshot.globals.mdtime, 43200);
+        assert_eq!(snapshot.globals.mdday, 12);
+        assert_eq!(snapshot.globals.mdyear, 3);
+        assert_eq!(snapshot.globals.dlight, 255);
+        assert_eq!(snapshot.globals.cap, 150);
+        assert_eq!(snapshot.globals.flags, core::constants::GF_CAP);
+        assert!(!snapshot.globals.is_dirty());
+        assert_eq!(snapshot.globals.character_cnt, 0);
+        assert_eq!(snapshot.globals.item_cnt, 1);
+        assert_eq!(snapshot.globals.players_created, 0);
+        assert_eq!(snapshot.globals.npcs_created, 0);
+        assert_eq!(snapshot.globals.ticker, 0);
+        assert_eq!(snapshot.globals.uptime, 0);
     }
 }

@@ -447,24 +447,13 @@ impl Server {
     /// * `Ok(())` on success.
     /// * `Err(String)` if socket bind or subsystem initialization fails.
     pub fn initialize(&mut self, gs: &mut GameState) -> Result<(), String> {
-        // Create and configure TCP socket (matching server.cpp socket setup)
-        let listener =
-            bind_game_listener_at(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, GAME_SERVER_PORT))?;
-
-        self.sock = Some(listener);
-        log::info!("Socket bound to port {}", GAME_SERVER_PORT);
-
-        // Load TLS configuration (mandatory).
+        // Load TLS configuration (mandatory) before doing expensive startup work.
         let tls_config =
             tls::load_tls_config().map_err(|e| format!("TLS initialization failed: {e}"))?;
-        log::info!("TLS enabled — accepting encrypted connections on port 5555");
         self.tls_config = Some(tls_config);
 
         let workers = player::update::resolve_tick_worker_count();
         self.tick_workers = player::update::build_tick_worker_pool(workers);
-
-        // Mark data as dirty so a crash before clean shutdown is detectable.
-        gs.globals.set_dirty(true);
 
         // Start the worker before startup logout so metadata cleanup also stays
         // off the server thread.
@@ -543,6 +532,44 @@ impl Server {
                 return Result::Err("Character template has invalid resting position.".to_owned());
             }
         }
+
+        // First-boot world initialization: when seeded from a character-free
+        // snapshot, rebuild static lighting, synchronously spawn all respawnable
+        // NPCs, and persist the populated world to Valkey before accepting any
+        // client connections. Subsequent restarts see existing characters and
+        // skip this step.
+        if !populate::has_any_characters(gs) {
+            log::info!(
+                "Loaded world has no characters; rebuilding map lighting and populating initial NPCs..."
+            );
+            let stats = populate::populate_initial_world(gs);
+            log::info!(
+                "Initial world population complete: spawned {} NPCs ({} via fuzzy placement, {} scheduled for retry, {} permanently skipped), character_cnt={}, item_cnt={}.",
+                stats.spawned,
+                stats.fuzzy_spawned,
+                stats.scheduled_retries,
+                stats.failed,
+                gs.globals.character_cnt,
+                gs.globals.item_cnt,
+            );
+            gs.globals.set_dirty(false);
+            gs.save().map_err(|e| {
+                format!("Failed to persist initially populated world to Valkey: {e}")
+            })?;
+            log::info!("Persisted initially populated world state to Valkey.");
+        }
+
+        // Mark data as dirty so a crash before clean shutdown is detectable.
+        gs.globals.set_dirty(true);
+
+        // Create and configure TCP socket after the world is initialized and
+        // ready to serve clients (matching server.cpp socket setup).
+        let listener =
+            bind_game_listener_at(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, GAME_SERVER_PORT))?;
+
+        self.sock = Some(listener);
+        log::info!("Socket bound to port {}", GAME_SERVER_PORT);
+        log::info!("TLS enabled — accepting encrypted connections on port 5555");
 
         // Always spawn the background Valkey saver.
         log::info!("Starting background Valkey saver thread...");

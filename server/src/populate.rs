@@ -1550,11 +1550,199 @@ pub fn populate(gs: &mut GameState) {
     log::info!("World populated");
 }
 
+/// Summary returned by [`populate_initial_world`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InitialPopulationStats {
+    /// Total number of respawnable NPCs spawned and placed on the map
+    /// (including those placed via fuzzy fallback).
+    pub spawned: usize,
+    /// Subset of `spawned` placed onto an adjacent free tile because their
+    /// exact spawn tile was occupied by another character.
+    pub fuzzy_spawned: usize,
+    /// Number of templates that could not be placed immediately and were
+    /// scheduled for a timed respawn retry (`effect_type = 2`).
+    pub scheduled_retries: usize,
+    /// Number of templates that could not be placed or scheduled (e.g. their
+    /// spawn tile is permanently blocked or out of bounds).
+    pub failed: usize,
+}
+
+/// Returns whether any live or inactive character occupies slots `1..MAXCHARS`.
+///
+/// Slot `0` is ignored because it is reserved/sentinel. Used during server
+/// startup to detect a freshly seeded, character-free world that needs
+/// one-time initial lighting rebuild and NPC population.
+///
+/// # Arguments
+///
+/// * `gs` - Game state to inspect.
+///
+/// # Returns
+///
+/// * `true` if at least one slot in `1..MAXCHARS` has `used != USE_EMPTY`.
+pub fn has_any_characters(gs: &GameState) -> bool {
+    gs.characters[1..MAXCHARS]
+        .iter()
+        .any(|ch| ch.used != USE_EMPTY)
+}
+
+/// Rebuilds map lighting and synchronously spawns every respawnable NPC template.
+///
+/// Intended for first-boot initialization when the loaded world has zero
+/// characters (e.g., freshly imported from a `prepare-seed` snapshot). Running
+/// [`init_lights`] before spawning ensures static indoor daylight and map-item
+/// lights are computed cleanly, after which each spawned NPC computes its
+/// derived stats and adds its own light on top via `really_update_char`.
+///
+/// # Arguments
+///
+/// * `gs` - Active game state to populate.
+///
+/// # Returns
+///
+/// * An [`InitialPopulationStats`] count of spawned and unplaceable templates.
+pub fn populate_initial_world(gs: &mut GameState) -> InitialPopulationStats {
+    // 1. Rebuild static map lighting (indoor dlight + map item lights) before
+    //    placing any characters so NPC-contributed lights are layered cleanly on top.
+    init_lights(gs);
+
+    // 2. Synchronously spawn every active respawnable character template.
+    let mut spawned = 0usize;
+    let mut fuzzy_spawned = 0usize;
+    let mut scheduled_retries = 0usize;
+    let mut failed = 0usize;
+
+    for n in 1..MAXTCHARS {
+        let used = gs.character_templates[n].used;
+        let has_respawn = (gs.character_templates[n].flags & CharacterFlags::Respawn.bits()) != 0;
+        if used != USE_ACTIVE || !has_respawn {
+            continue;
+        }
+
+        let points_tot = points::calculate_points_tot(&gs.character_templates[n]);
+        gs.character_templates[n].points_tot = points_tot;
+
+        if let Some(cn) = pop_create_char(gs, n, true) {
+            gs.really_update_char(cn);
+            gs.characters[cn].flags &= !CharacterFlags::Update.bits();
+            spawned += 1;
+            continue;
+        }
+
+        let tx = gs.character_templates[n].x;
+        let ty = gs.character_templates[n].y;
+        let name = gs.character_templates[n].get_name().to_owned();
+
+        let (permanently_blocked, tile_occupied) =
+            if tx < 0 || ty < 0 || !core::types::Map::is_sane_coordinates(tx as usize, ty as usize)
+            {
+                (true, false)
+            } else {
+                let m = tx as usize + ty as usize * SERVER_MAPX as usize;
+                let tile = &gs.map[m];
+                let item_blocks = tile.it != 0
+                    && (gs.items[tile.it as usize].flags & ItemFlags::IF_MOVEBLOCK.bits()) != 0;
+                let static_block = (tile.flags
+                    & u64::from(
+                        MF_MOVEBLOCK | core::constants::MF_TAVERN | core::constants::MF_DEATHTRAP,
+                    ))
+                    != 0
+                    || item_blocks;
+                (static_block, tile.ch != 0)
+            };
+
+        if permanently_blocked {
+            log::warn!(
+                "Initial population: skipping template {} ({}) at ({},{}): spawn tile is permanently blocked or out of bounds",
+                n,
+                name,
+                tx,
+                ty
+            );
+            failed += 1;
+            continue;
+        }
+
+        // If another character occupies the exact spawn tile, try placing on a
+        // nearby free tile immediately.
+        if tile_occupied && let Some(cn) = pop_create_char(gs, n, false) {
+            if God::drop_char_fuzzy(gs, cn, tx as usize, ty as usize) {
+                gs.really_update_char(cn);
+                gs.characters[cn].flags &= !CharacterFlags::Update.bits();
+                log::info!(
+                    "Initial population: placed template {} ({}) near occupied ({},{}) at ({},{})",
+                    n,
+                    name,
+                    tx,
+                    ty,
+                    gs.characters[cn].x,
+                    gs.characters[cn].y
+                );
+                spawned += 1;
+                fuzzy_spawned += 1;
+                continue;
+            }
+            God::destroy_items(gs, cn);
+            gs.characters[cn].used = USE_EMPTY;
+            gs.globals.npcs_created = gs.globals.npcs_created.saturating_sub(1);
+        }
+
+        // Schedule a standard respawn timer so transient collisions/blockers
+        // can still place the template once the tile clears.
+        if EffectManager::fx_add_effect(gs, 2, TICKS * 10, i32::from(tx), i32::from(ty), n as i32)
+            .is_some()
+        {
+            log::warn!(
+                "Initial population: scheduled respawn retry for template {} ({}) at ({},{})",
+                n,
+                name,
+                tx,
+                ty
+            );
+            scheduled_retries += 1;
+        } else {
+            log::warn!(
+                "Initial population: failed to place or schedule retry for template {} ({}) at ({},{})",
+                n,
+                name,
+                tx,
+                ty
+            );
+            failed += 1;
+        }
+    }
+
+    gs.globals.character_cnt = gs.characters[1..MAXCHARS]
+        .iter()
+        .filter(|ch| ch.used != USE_EMPTY)
+        .count() as i32;
+    gs.globals.item_cnt = gs.items[1..MAXITEM]
+        .iter()
+        .filter(|it| it.used != USE_EMPTY)
+        .count() as i32;
+    gs.globals.effect_cnt = gs.effects[1..MAXEFFECT]
+        .iter()
+        .filter(|fx| fx.used != USE_EMPTY)
+        .count() as i32;
+
+    InitialPopulationStats {
+        spawned,
+        fuzzy_spawned,
+        scheduled_retries,
+        failed,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{clear_map_item, despawn_pentagram_enemies, place_map_item_from_template};
+    use super::{
+        clear_map_item, despawn_pentagram_enemies, has_any_characters,
+        place_map_item_from_template, populate_initial_world,
+    };
     use crate::test_helpers::with_test_gs;
-    use core::constants::{CharacterFlags, SERVER_MAPX, USE_ACTIVE, USE_EMPTY};
+    use core::constants::{
+        CharacterFlags, MAXCHARS, SERVER_MAPX, USE_ACTIVE, USE_EMPTY, USE_NONACTIVE,
+    };
 
     #[test]
     fn despawn_pentagram_enemies_only_removes_linked_enemies() {
@@ -1627,6 +1815,197 @@ mod tests {
 
             assert_eq!(gs.map[map_index].it, 0);
             assert_eq!(gs.items[item_id].used, USE_EMPTY);
+        });
+    }
+
+    #[test]
+    fn has_any_characters_ignores_slot_zero_and_detects_active_or_inactive() {
+        with_test_gs(|gs| {
+            assert!(!has_any_characters(gs));
+
+            gs.characters[0].used = USE_ACTIVE;
+            assert!(!has_any_characters(gs));
+
+            gs.characters[42].used = USE_NONACTIVE;
+            assert!(has_any_characters(gs));
+
+            gs.characters[42].used = USE_EMPTY;
+            gs.characters[MAXCHARS - 1].used = USE_ACTIVE;
+            assert!(has_any_characters(gs));
+        });
+    }
+
+    #[test]
+    fn populate_initial_world_rebuilds_lights_and_spawns_respawnable_templates() {
+        with_test_gs(|gs| {
+            let mapx = SERVER_MAPX as usize;
+
+            // Place a light-emitting map item to verify init_lights runs.
+            let lamp_x = 12;
+            let lamp_y = 12;
+            gs.items[1].used = USE_ACTIVE;
+            gs.items[1].x = lamp_x as u16;
+            gs.items[1].y = lamp_y as u16;
+            gs.items[1].light[0] = 64;
+            gs.map[lamp_x + lamp_y * mapx].it = 1;
+
+            // Stale light on an unlit tile should be cleared by init_lights.
+            let stale_tile = 200 + 200 * mapx;
+            gs.map[stale_tile].light = 99;
+
+            // Template 10: active + Respawn + worn torch item template 20.
+            gs.item_templates[20].used = USE_ACTIVE;
+            gs.item_templates[20].light[0] = 32;
+            gs.character_templates[10].used = USE_ACTIVE;
+            gs.character_templates[10].flags = CharacterFlags::Respawn.bits();
+            gs.character_templates[10].x = 40;
+            gs.character_templates[10].y = 40;
+            gs.character_templates[10].worn[0] = 20;
+
+            // Template 11: active without Respawn — must be skipped.
+            gs.character_templates[11].used = USE_ACTIVE;
+            gs.character_templates[11].flags = 0;
+            gs.character_templates[11].x = 42;
+            gs.character_templates[11].y = 40;
+
+            // Template 12: active + Respawn sharing (40, 40) with template 10 —
+            // should succeed via fuzzy fallback on an adjacent free tile.
+            gs.character_templates[12].used = USE_ACTIVE;
+            gs.character_templates[12].flags = CharacterFlags::Respawn.bits();
+            gs.character_templates[12].x = 40;
+            gs.character_templates[12].y = 40;
+
+            // Template 13: active + Respawn on a permanently blocked tile —
+            // skipped without leaking a stuck respawn effect.
+            gs.map[60 + 60 * mapx].flags |= u64::from(core::constants::MF_MOVEBLOCK);
+            gs.character_templates[13].used = USE_ACTIVE;
+            gs.character_templates[13].flags = CharacterFlags::Respawn.bits();
+            gs.character_templates[13].x = 60;
+            gs.character_templates[13].y = 60;
+
+            // Template 14: active + Respawn on an occupied tile whose entire
+            // 5x5 fuzzy neighborhood is walled off — schedules a type-2 retry.
+            let (rx, ry) = (80usize, 80usize);
+            for dy in -2i32..=2 {
+                for dx in -2i32..=2 {
+                    if dx == 0 && dy == 0 {
+                        continue;
+                    }
+                    let mx = (rx as i32 + dx) as usize;
+                    let my = (ry as i32 + dy) as usize;
+                    gs.map[mx + my * mapx].flags |= u64::from(core::constants::MF_MOVEBLOCK);
+                }
+            }
+            gs.character_templates[14].used = USE_ACTIVE;
+            gs.character_templates[14].flags = CharacterFlags::Respawn.bits();
+            gs.character_templates[14].x = rx as i16;
+            gs.character_templates[14].y = ry as i16;
+            gs.character_templates[15].used = USE_ACTIVE;
+            gs.character_templates[15].flags = CharacterFlags::Respawn.bits();
+            gs.character_templates[15].x = rx as i16;
+            gs.character_templates[15].y = ry as i16;
+
+            let stats = populate_initial_world(gs);
+
+            assert_eq!(stats.spawned, 3); // templates 10, 12 (fuzzy), 14
+            assert_eq!(stats.fuzzy_spawned, 1); // template 12
+            assert_eq!(stats.scheduled_retries, 1); // template 15
+            assert_eq!(stats.failed, 1); // template 13 (MF_MOVEBLOCK)
+            assert!(has_any_characters(gs));
+            assert_eq!(gs.globals.character_cnt, 3);
+            assert_eq!(gs.globals.item_cnt, 2); // map lamp + template 10 worn torch
+            assert_eq!(gs.globals.effect_cnt, 1); // retry effect for template 15 only
+            assert!(
+                gs.effects
+                    .iter()
+                    .any(|fx| { fx.used == USE_ACTIVE && fx.effect_type == 2 && fx.data[2] == 15 })
+            );
+            assert!(
+                !gs.effects
+                    .iter()
+                    .any(|fx| { fx.used == USE_ACTIVE && fx.effect_type == 2 && fx.data[2] == 13 })
+            );
+
+            // Static map light rebuilt and stale light cleared.
+            assert!(gs.map[lamp_x + lamp_y * mapx].light > 0);
+            assert_eq!(gs.map[stale_tile].light, 0);
+
+            // Spawned NPC 10 is on the exact tile with derived light applied and Update cleared.
+            let npc_tile = 40 + 40 * mapx;
+            let cn = gs.map[npc_tile].ch as usize;
+            assert_ne!(cn, 0);
+            assert_eq!(gs.characters[cn].temp, 10);
+            assert_eq!(gs.characters[cn].flags & CharacterFlags::Update.bits(), 0);
+            assert!(gs.characters[cn].light > 0);
+            assert!(gs.map[npc_tile].light > 0);
+
+            // Template 12 was fuzzy-placed adjacent to (40, 40).
+            let cn12 = (1..MAXCHARS)
+                .find(|&c| gs.characters[c].used == USE_ACTIVE && gs.characters[c].temp == 12)
+                .expect("template 12 should be fuzzy-placed");
+            assert_ne!((gs.characters[cn12].x, gs.characters[cn12].y), (40, 40));
+            assert!((gs.characters[cn12].x - 40).abs() <= 2);
+            assert!((gs.characters[cn12].y - 40).abs() <= 2);
+        });
+    }
+
+    #[test]
+    fn seed_world_starts_empty_and_populates_cleanly_on_first_boot() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/world_seed.wsnap");
+        let seed = server::valkey::snapshot::WorldSnapshot::from_file(&path).unwrap();
+
+        with_test_gs(|gs| {
+            gs.map = seed.map;
+            gs.items = seed.items;
+            gs.item_templates = seed.item_templates;
+            gs.characters = seed.characters;
+            gs.character_templates = seed.character_templates;
+            gs.effects = seed.effects;
+            gs.globals = seed.globals;
+
+            assert!(
+                !has_any_characters(gs),
+                "world_seed.wsnap should contain zero characters before first-boot population"
+            );
+            assert!(
+                !gs.globals.is_dirty(),
+                "world_seed.wsnap should not be dirty"
+            );
+
+            let stats = populate_initial_world(gs);
+
+            assert!(
+                stats.spawned >= 1072,
+                "expected >=1072 respawnable NPCs spawned (including fuzzy fallback), got {:?}",
+                stats
+            );
+            assert_eq!(stats.fuzzy_spawned, 1); // template 576 Knight beside 479 Knight
+            assert_eq!(stats.scheduled_retries, 0);
+            assert_eq!(stats.failed, 1); // template 1093 Barkeeper on MF_MOVEBLOCK tile
+            assert!(has_any_characters(gs));
+            assert_eq!(gs.globals.character_cnt, stats.spawned as i32);
+
+            let mapx = SERVER_MAPX as usize;
+            let mut active_chars = 0usize;
+            let mut lit_npcs = 0usize;
+            for cn in 1..MAXCHARS {
+                if gs.characters[cn].used == USE_EMPTY {
+                    continue;
+                }
+                active_chars += 1;
+                assert_eq!(gs.characters[cn].used, USE_ACTIVE);
+                let m = gs.characters[cn].x as usize + gs.characters[cn].y as usize * mapx;
+                assert_eq!(gs.map[m].ch as usize, cn);
+                if gs.characters[cn].light > 0 {
+                    lit_npcs += 1;
+                }
+            }
+            assert_eq!(active_chars as i32, gs.globals.character_cnt);
+            assert!(lit_npcs > 0, "expected some spawned NPCs to emit light");
+            assert!(
+                gs.map.iter().any(|t| t.light > 0),
+                "expected rebuilt map lighting to illuminate tiles"
+            );
         });
     }
 }
