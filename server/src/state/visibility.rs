@@ -415,19 +415,6 @@ impl GameState {
         update::tile_daylight(&self.map[map_index], self.globals.dlight)
     }
 
-    /// Port of `do_character_calculate_light(cn, light)` from original code.
-    ///
-    /// Adjusts a raw light value according to the character's perception
-    /// skill and infrared ability, clamping to valid bounds. Returns the
-    /// adjusted light value used in visibility calculations.
-    ///
-    /// # Arguments
-    /// * `cn` - Character id
-    /// * `light` - Raw light value
-    pub(crate) fn do_character_calculate_light(&mut self, cn: usize, light: i32) -> i32 {
-        update::calculate_light(&self.characters[cn], light)
-    }
-
     /// Port of `do_char_can_see(cn, co)` from original server logic.
     ///
     /// Determines whether character `cn` can perceive character `co`, using
