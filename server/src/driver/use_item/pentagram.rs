@@ -1,206 +1,180 @@
+use std::ops::RangeInclusive;
+
 use crate::area;
 use crate::game_state::GameState;
 use crate::god::God;
-use crate::helpers::{self};
+use crate::helpers;
 use crate::populate;
-use core::constants::{CharacterFlags, DX_RIGHT, MAXITEM, MAXSKILL, TICKS, USE_EMPTY};
+use core::constants::{
+    CharacterFlags, DX_RIGHT, IT_DRIVER_PENTAGRAM, ITEM_ACTIVE_PERMANENT, LEGACY_TICKS, MAXCHARS,
+    MAXITEM, SERVER_MAPX, TICKS, USE_ACTIVE, USE_EMPTY,
+};
+use core::string_operations::write_ascii_into_fixed;
+use core::types::FontColor;
 
-/// Handles the legacy `boost_char` item-use hook.
-///
-/// # Arguments
-///
-/// * `gs` - Active game state used by this legacy driver hook.
-/// * `cn` - Character index executing this legacy driver hook.
-/// * `divi` - Value passed through to the legacy `boost_char` hook.
-///
-/// # Returns
-///
-/// * `true` when `boost_char` reports that it handled the legacy action, otherwise `false`.
-///
-/// # Panics
-///
-/// * Panics if any legacy id or index parameter used by `boost_char` is outside the corresponding game-state collection.
-pub fn boost_char(gs: &mut GameState, cn: usize, divi: usize) -> bool {
-    // Boost attributes
-    for n in 0..5 {
-        if i32::from(gs.characters[cn].attrib[n][0]) > divi as i32 {
-            let boost =
-                crate::helpers::random_mod(u32::from(gs.characters[cn].attrib[n][0]) / divi as u32)
-                    as u16;
-            gs.characters[cn].attrib[n][0] = gs.characters[cn].attrib[n][0].saturating_add(boost);
-        }
-    }
+/// Item `data` indices storing the three guard characters spawned by a pentagram.
+const GUARD_SLOTS: RangeInclusive<usize> = 1..=3;
 
-    // Boost skills
-    for n in 0..MAXSKILL {
-        if i32::from(gs.characters[cn].skill[n][0]) > divi as i32 {
-            let boost =
-                crate::helpers::random_mod(u32::from(gs.characters[cn].skill[n][0]) / divi as u32)
-                    as u16;
-            gs.characters[cn].skill[n][0] = gs.characters[cn].skill[n][0].saturating_add(boost);
-        }
-    }
+/// Maximum number of active pentagrams that contribute to a player's bonus pool.
+const TOP_PENTAGRAM_COUNT: usize = 5;
 
-    // Update name
-    let old_name = gs.characters[cn].get_name();
-    let new_name = format!("Strong {}", old_name);
-    let new_name_bytes = new_name.as_bytes();
-    let len = new_name_bytes.len().min(39);
-    gs.characters[cn].name[..len].copy_from_slice(&new_name_bytes[..len]);
-    gs.characters[cn].name[len..].fill(0);
-    gs.characters[cn].reference = gs.characters[cn].name;
-
-    // Create soulstone
-    if let Some(in_idx) = God::create_item(gs, 1146) {
-        let (exp, rank) = {
-            let exp = gs.characters[cn].points_tot as u32 / 10
-                + crate::helpers::random_mod(gs.characters[cn].points_tot as u32 / 20 + 1);
-            let rank = core::ranks::points2rank(exp);
-            (exp, rank)
-        };
-
-        let name = b"Soulstone";
-        gs.items[in_idx].name[..name.len()].copy_from_slice(name);
-        gs.items[in_idx].name[name.len()..].fill(0);
-
-        let reference = b"soulstone";
-        gs.items[in_idx].reference[..reference.len()].copy_from_slice(reference);
-        gs.items[in_idx].reference[reference.len()..].fill(0);
-
-        let description = format!("Level {} soulstone, holding {} exp.", rank, exp);
-        let desc_bytes = description.as_bytes();
-        let len = desc_bytes.len().min(gs.items[in_idx].description.len());
-        gs.items[in_idx].description[..len].copy_from_slice(&desc_bytes[..len]);
-        gs.items[in_idx].description[len..].fill(0);
-
-        gs.items[in_idx].data[0] = rank;
-        gs.items[in_idx].data[1] = exp;
-        gs.items[in_idx].temp = 0;
-        gs.items[in_idx].driver = 68;
-
-        God::give_character_item(gs, cn, in_idx);
-    }
-
-    false
+/// Computes the per-pentagram experience reward for a pentagram value.
+fn pentagram_exp(value: u32) -> u32 {
+    value.saturating_mul(value) / 7 + 1
 }
 
-/// Handles the legacy `spawn_penta_enemy` item-use hook.
+/// Computes the extra solve bonus awarded to the character who finishes the quest.
+fn solved_pentagram_bonus(value: u32) -> u32 {
+    value.saturating_mul(value).saturating_mul(3) / 7 + 1
+}
+
+/// Returns the maximum rank index allowed to activate a pentagram with `enemy_level` (`data[9]`).
+fn max_rank_for_pentagram(enemy_level: u32) -> u32 {
+    let offset = match enemy_level {
+        0..=4 => 5,
+        5..=6 => 6,
+        7..=8 => 7,
+        9..=10 => 8,
+        _ => 9,
+    };
+    enemy_level.saturating_add(offset)
+}
+
+/// Selects a guard character template ID for a pentagram's `enemy_level` (`data[9]`).
+fn enemy_template_for_level(enemy_level: u32) -> usize {
+    let tmp = match enemy_level {
+        10 => helpers::random_mod(2) + 9,
+        11 => helpers::random_mod(2) + 11,
+        17 => helpers::random_mod(2) + 17,
+        18 => helpers::random_mod(2) + 18,
+        21..=23 => enemy_level + 1,
+        // [enemy_level - 1, enemy_level + 1]: e.g. 7 -> Master, First and Sergeant Major Grolm.
+        _ => enemy_level
+            .saturating_add(helpers::random_mod(3))
+            .saturating_sub(1),
+    };
+
+    if tmp >= 22 {
+        1094 + (tmp - 22).min(3) as usize
+    } else if tmp > 17 {
+        538 + (tmp - 17).min(4) as usize
+    } else {
+        364 + tmp as usize
+    }
+}
+
+/// Returns whether guard `slot` on pentagram `item_idx` is empty, invalid, unlinked, or dead.
+fn guard_slot_needs_spawn(gs: &GameState, item_idx: usize, slot: usize) -> bool {
+    let co = gs.items[item_idx].data[slot] as usize;
+    co == 0
+        || co >= gs.characters.len()
+        || gs.characters[co].used == USE_EMPTY
+        || gs.characters[co].data[0] != item_idx as i32
+        || (gs.characters[co].flags & CharacterFlags::Body.bits()) != 0
+}
+
+/// Respawns up to `max_spawns` missing or dead guards for pentagram `item_idx`.
+fn respawn_missing_guards(gs: &mut GameState, item_idx: usize, max_spawns: usize) {
+    let mut attempts = 0;
+    for slot in GUARD_SLOTS {
+        if guard_slot_needs_spawn(gs, item_idx, slot) {
+            gs.items[item_idx].data[slot] = spawn_penta_enemy(gs, item_idx).unwrap_or(0) as u32;
+            attempts += 1;
+            if attempts >= max_spawns {
+                break;
+            }
+        }
+    }
+}
+
+/// Strengthens a newly spawned pentagram guard ("Strong ...") and grants it a soulstone.
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used by this legacy driver hook.
-/// * `item_idx` - Value passed through to the legacy `spawn_penta_enemy` hook.
+/// * `gs` - Active game state.
+/// * `cn` - Character index of the spawned guard to boost.
+/// * `divi` - Divisor controlling the maximum random stat boost (`base / divi`).
+fn boost_char(gs: &mut GameState, cn: usize, divi: usize) {
+    let divi = divi as u32;
+    if divi == 0 {
+        return;
+    }
+
+    let ch = &mut gs.characters[cn];
+    for stat in ch.attrib.iter_mut().chain(ch.skill.iter_mut()) {
+        let base = u32::from(stat[0]);
+        if base > divi {
+            let boost = helpers::random_mod(base / divi) as u16;
+            stat[0] = stat[0].saturating_add(boost);
+        }
+    }
+
+    let new_name = format!("Strong {}", ch.get_name());
+    write_ascii_into_fixed(&mut ch.name, &new_name);
+    ch.reference = ch.name;
+
+    let points_tot = ch.points_tot.max(0) as u32;
+    let exp = points_tot / 10 + helpers::random_mod(points_tot / 20 + 1);
+    gs.do_make_soulstone(cn, exp as i32);
+}
+
+/// Spawns and places a guard enemy for pentagram `item_idx`.
+///
+/// # Arguments
+///
+/// * `gs` - Active game state.
+/// * `item_idx` - Item index of the pentagram spawning a guard.
 ///
 /// # Returns
 ///
-/// * Value produced by the legacy `spawn_penta_enemy` implementation.
-///
-/// # Panics
-///
-/// * Panics if any legacy id or index parameter used by `spawn_penta_enemy` is outside the corresponding game-state collection.
-pub fn spawn_penta_enemy(gs: &mut GameState, item_idx: usize) -> i32 {
-    // Determine enemy type from data[9]
-    let data9 = gs.items[item_idx].data[9];
-
-    let mut tmp = if data9 == 10 {
-        crate::helpers::random_mod(2) + 9
-    } else if data9 == 11 {
-        crate::helpers::random_mod(2) + 11
-    } else if data9 == 17 {
-        crate::helpers::random_mod(2) + 17
-    } else if data9 == 18 {
-        crate::helpers::random_mod(2) + 18
-    } else if data9 == 21 {
-        22
-    } else if data9 == 22 {
-        23
-    } else if data9 == 23 {
-        24
-    } else {
-        // [data9 - 1, data9 + 1]: e.g. data9 7 -> Master, First and Sergeant Major Grolm.
-        (crate::helpers::random_mod(3) + data9).saturating_sub(1)
-    };
-
-    // Create appropriate character template
-    let spawned = if tmp >= 22 {
-        tmp -= 22;
-        if tmp > 3 {
-            tmp = 3;
-        }
-        populate::pop_create_char(gs, (1094 + tmp) as usize, false)
-    } else if tmp > 17 {
-        tmp -= 17;
-        if tmp > 4 {
-            tmp = 4;
-        }
-        populate::pop_create_char(gs, (538 + tmp) as usize, false)
-    } else {
-        populate::pop_create_char(gs, (364 + tmp) as usize, false)
-    };
-
-    let cn = match spawned {
-        Some(cn) => cn,
-        None => return 0,
-    };
-
-    // Configure character
-    gs.characters[cn].flags &= !CharacterFlags::Respawn.bits();
+/// * `Some(cn)` when a guard was created and placed near the pentagram, otherwise `None`.
+fn spawn_penta_enemy(gs: &mut GameState, item_idx: usize) -> Option<usize> {
+    let template_id = enemy_template_for_level(gs.items[item_idx].data[9]);
+    let cn = populate::pop_create_char(gs, template_id, false)?;
 
     let (x, y) = (gs.items[item_idx].x, gs.items[item_idx].y);
 
-    gs.characters[cn].data[0] = item_idx as i32;
-    gs.characters[cn].data[29] = i32::from(x) + i32::from(y) * core::constants::SERVER_MAPX;
-    gs.characters[cn].data[60] = TICKS * 60 * 2;
-    gs.characters[cn].data[73] = 8;
-    gs.characters[cn].dir = DX_RIGHT;
+    let ch = &mut gs.characters[cn];
+    ch.flags &= !CharacterFlags::Respawn.bits();
+    ch.data[0] = item_idx as i32;
+    ch.data[29] = i32::from(x) + i32::from(y) * SERVER_MAPX;
+    ch.data[60] = TICKS * 60 * 2;
+    ch.data[73] = 8;
+    ch.dir = DX_RIGHT;
 
     // Randomly boost character (1 in 25 chance)
-    if crate::helpers::random_mod(25) == 0 {
+    if helpers::random_mod(25) == 0 {
         boost_char(gs, cn, 5);
     }
 
-    // Try to drop character
     if !God::drop_char_fuzzy(gs, cn, x as usize, y as usize) {
         God::destroy_items(gs, cn);
         gs.characters[cn].used = USE_EMPTY;
-        return 0;
+        return None;
     }
 
-    cn as i32
+    Some(cn)
 }
 
-/// Handles the legacy `solved_pentagram` item-use hook.
+/// Completes the pentagram quest, pays out pending experience, puts all pentagrams on cooldown,
+/// and computes the target count for the next solve.
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used by this legacy driver hook.
-/// * `cn` - Character index executing this legacy driver hook.
-/// * `item_idx` - Value passed through to the legacy `solved_pentagram` hook.
-///
-/// # Returns
-///
-/// * `true` when `solved_pentagram` reports that it handled the legacy action, otherwise `false`.
-///
-/// # Panics
-///
-/// * Panics if any legacy id or index parameter used by `solved_pentagram` is outside the corresponding game-state collection.
-pub fn solved_pentagram(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
-    // Calculate bonus
-    let bonus = {
-        let data0 = gs.items[item_idx].data[0];
-        (data0 * data0 * 3) / 7 + 1
-    };
+/// * `gs` - Active game state.
+/// * `cn` - Character index of the player who activated the solving pentagram.
+/// * `item_idx` - Item index of the solving pentagram.
+fn solved_pentagram(gs: &mut GameState, cn: usize, item_idx: usize) {
+    let bonus = solved_pentagram_bonus(gs.items[item_idx].data[0]);
 
-    // Add bonus to character's pending exp
     gs.characters[cn].data[18] += bonus as i32;
     gs.characters[cn].future3[0] = gs.characters[cn].future3[0].saturating_add(1);
 
     crate::player::commands::resend_completion_data_for_character(gs, cn);
 
-    // Log to character
     gs.do_character_log(
         cn,
-        core::types::FontColor::Green,
+        FontColor::Red,
         &format!(
             "You solved the pentagram quest. Congratulations! You will get {} bonus experience points.\n",
             bonus
@@ -211,42 +185,30 @@ pub fn solved_pentagram(gs: &mut GameState, cn: usize, item_idx: usize) -> bool 
 
     let cn_name = gs.characters[cn].get_name().to_owned();
     let mut characters_in_pents: usize = 0;
+    let char_limit = gs.characters.len().min(MAXCHARS);
 
     // Notify all players and award pending exp
-    for n in 1..core::constants::MAXCHARS {
-        if n >= gs.characters.len() {
+    for n in 1..char_limit {
+        let used = gs.characters[n].used;
+        if used == USE_EMPTY {
             continue;
         }
-        let (used, flags, active, has_bonus) = (
-            gs.characters[n].used,
-            gs.characters[n].flags,
-            if gs.characters[n].used == core::constants::USE_ACTIVE {
-                1
-            } else {
-                0
-            },
-            gs.characters[n].data[18],
-        );
-
-        if used == core::constants::USE_EMPTY {
-            continue;
-        }
+        let flags = gs.characters[n].flags;
         if (flags & (CharacterFlags::Player.bits() | CharacterFlags::Usurp.bits())) == 0 {
             continue;
         }
 
-        // Notify other active players
-        if active != 0 && n != cn {
+        if used == USE_ACTIVE && n != cn {
             gs.do_character_log(
                 n,
-                core::types::FontColor::Green,
+                FontColor::Red,
                 &format!("{} solved the pentagram quest!\n", cn_name),
             );
         }
 
-        // Award pending bonus exp
-        if has_bonus != 0 {
-            gs.do_give_exp(n, has_bonus, 0, -1);
+        let pending_bonus = gs.characters[n].data[18];
+        if pending_bonus != 0 {
+            gs.do_give_exp(n, pending_bonus, 0, -1);
             gs.characters[n].data[18] = 0;
         }
 
@@ -255,12 +217,11 @@ pub fn solved_pentagram(gs: &mut GameState, cn: usize, item_idx: usize) -> bool 
         }
     }
 
-    // Activate all pentagram items (driver 33)
-    for n in 1..gs.items.len() {
-        if gs.items[n].used == core::constants::USE_EMPTY {
-            continue;
-        }
-        if gs.items[n].driver != 33 {
+    // Put all pentagrams on a finite post-solve cooldown matching legacy
+    // `TICKS * (10 + RANDOM(20))` (item_tick_expire decays at LEGACY_TICKS/sec).
+    let item_limit = gs.items.len().min(MAXITEM);
+    for n in 1..item_limit {
+        if gs.items[n].used == USE_EMPTY || gs.items[n].driver != IT_DRIVER_PENTAGRAM {
             continue;
         }
         if gs.items[n].active == 0
@@ -273,75 +234,41 @@ pub fn solved_pentagram(gs: &mut GameState, cn: usize, item_idx: usize) -> bool 
                 i32::from(gs.items[n].light[1]) - i32::from(gs.items[n].light[0]),
             );
         }
-        gs.items[n].duration = 10 * 60 + crate::helpers::random_mod(20 * 60);
-        gs.items[n].active = gs.items[n].duration;
+        let cooldown = LEGACY_TICKS as u32 * (10 + helpers::random_mod(20));
+        gs.items[n].duration = cooldown;
+        gs.items[n].active = cooldown;
     }
 
-    let new_solve = {
-        let state = gs;
-        state.penta_needed = characters_in_pents * 5 + crate::helpers::random_mod_usize(6);
-
-        // Ensure at least 5 are needed
-        state.penta_needed.max(5)
-    };
+    gs.penta_needed = (characters_in_pents * 5 + helpers::random_mod_usize(6)).max(5);
 
     log::info!(
         "Pentagram quest solved. Characters in pents: {}, new penta_needed: {}",
         characters_in_pents,
-        new_solve
+        gs.penta_needed
     );
-
-    false
 }
 
-/// Handles the legacy `use_pentagram` item-use hook.
+/// Handles the legacy `use_pentagram` item-use hook (driver 33).
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used by this legacy driver hook.
-/// * `cn` - Character index executing this legacy driver hook.
-/// * `item_idx` - Value passed through to the legacy `use_pentagram` hook.
+/// * `gs` - Active game state.
+/// * `cn` - Character index using the pentagram, or `0` when called by `item_tick_expire` on cooldown expiry.
+/// * `item_idx` - Item index of the pentagram.
 ///
 /// # Returns
 ///
-/// * `true` when `use_pentagram` reports that it handled the legacy action, otherwise `false`.
+/// * `true` when the pentagram should be activated by `use_driver` (`active = duration`), otherwise `false`.
 ///
 /// # Panics
 ///
-/// * Panics if any legacy id or index parameter used by `use_pentagram` is outside the corresponding game-state collection.
+/// * Panics if `cn` or `item_idx` is outside the corresponding game-state collection.
 pub fn use_pentagram(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
-    // Check if already active
-    let active = gs.items[item_idx].active;
-    if active != 0 {
+    if gs.items[item_idx].active != 0 {
         if cn != 0 {
-            gs.do_character_log(
-                cn,
-                core::types::FontColor::Green,
-                "This pentagram is already active.\n",
-            );
+            gs.do_character_log(cn, FontColor::Red, "This pentagram is already active.\n");
         } else {
-            // Respawn enemies if needed
-            for m in 1..4 {
-                let needs_spawn = {
-                    let co = gs.items[item_idx].data[m] as usize;
-
-                    if co == 0 {
-                        true
-                    } else {
-                        co >= gs.characters.len()
-                            || gs.characters[co].used == USE_EMPTY
-                            || gs.characters[co].data[0] != item_idx as i32
-                            || (gs.characters[co].flags & CharacterFlags::Body.bits()) != 0
-                    }
-                };
-
-                if needs_spawn {
-                    let new_enemy = spawn_penta_enemy(gs, item_idx);
-                    {
-                        gs.items[item_idx].data[m] = new_enemy as u32;
-                    };
-                }
-            }
+            respawn_missing_guards(gs, item_idx, 3);
         }
         return false;
     }
@@ -350,161 +277,92 @@ pub fn use_pentagram(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
         return false;
     }
 
-    // Check rank restriction
-    let (r1, r2) = {
-        let r1 = core::ranks::points2rank(gs.characters[cn].points_tot as u32) as i32;
-        let r2 = {
-            let mut r2 = gs.items[item_idx].data[9];
-            if r2 < 5 {
-                r2 += 5;
-            } else if r2 < 7 {
-                r2 += 6;
-            } else if r2 < 9 {
-                r2 += 7;
-            } else if r2 < 11 {
-                r2 += 8;
-            } else {
-                r2 += 9;
-            }
-            r2
-        };
-        (r1, r2)
-    };
-
-    if r1 as u32 > r2 {
+    let char_rank = core::ranks::points2rank(gs.characters[cn].points_tot.max(0) as u32);
+    let max_rank = max_rank_for_pentagram(gs.items[item_idx].data[9]);
+    if char_rank > max_rank {
         gs.do_character_log(
             cn,
-            core::types::FontColor::Green,
+            FontColor::Red,
             &format!(
                 "You cannot use this pentagram. It is reserved for rank '{}' and below.\n",
-                core::ranks::rank_name_by_index(r2 as usize)
+                core::ranks::rank_name_by_index(max_rank as usize)
             ),
         );
         return false;
     }
 
-    // Activate pentagram
-    let v = {
-        let v = gs.items[item_idx].data[0];
-        gs.items[item_idx].data[8] = cn as u32;
-        gs.items[item_idx].duration = u32::MAX; // TODO: What should this be? Max int?
-        v
-    };
+    // Mark as owned by `cn` and permanently active (until `solved_pentagram` resets it).
+    let activated_value = gs.items[item_idx].data[0];
+    gs.items[item_idx].data[8] = cn as u32;
+    gs.items[item_idx].duration = ITEM_ACTIVE_PERMANENT;
 
-    let exp_points = (v * v) / 7 + 1;
+    let exp_points = pentagram_exp(activated_value);
     gs.do_character_log(
         cn,
-        core::types::FontColor::Yellow,
+        FontColor::Yellow,
         &format!(
             "You activated the pentagram with the value {}. It is worth {} experience point{}.\n",
-            v,
+            activated_value,
             exp_points,
-            if v == 1 { "" } else { "s" }
+            if exp_points == 1 { "" } else { "s" }
         ),
     );
 
-    // Count active pentagrams and find top 5
-    let mut tot = 0;
-    let mut act = 0;
-    let mut exp = 0;
-    let mut b = [0usize; 5];
-    let mut bv = [0i32; 5];
+    // Count total and player-activated pentagrams, tracking this player's top 5 values.
+    // Pentagrams with `0 < active < ITEM_ACTIVE_PERMANENT` are in post-solve cooldown and excluded.
+    let mut tot = 0usize;
+    let mut act = 0usize;
+    let mut top_values = [0u32; TOP_PENTAGRAM_COUNT];
+    let item_limit = gs.items.len().min(MAXITEM);
 
-    for n in 1..MAXITEM {
-        if n >= gs.items.len() {
-            break;
-        }
-        let (item_used, item_driver, item_active, item_data8, item_data0) = (
-            gs.items[n].used,
-            gs.items[n].driver,
-            gs.items[n].active,
-            gs.items[n].data[8],
-            gs.items[n].data[0],
-        );
-
-        if item_used == USE_EMPTY {
-            continue;
-        }
-        if item_driver != 33 {
+    for n in 1..item_limit {
+        let item = &gs.items[n];
+        if item.used == USE_EMPTY || item.driver != IT_DRIVER_PENTAGRAM {
             continue;
         }
         tot += 1;
-        if n != item_idx && item_active != u32::MAX {
-            // TODO: This was -1 vs. 0 (now u32::MAX) before but I'm not sure how it worked? Need to re-evaluate...
+        if n != item_idx && item.active != ITEM_ACTIVE_PERMANENT {
             continue;
         }
         act += 1;
-        if item_data8 as usize != cn {
+        if item.data[8] as usize != cn {
             continue;
         }
 
-        let v = item_data0;
-        // Insert into sorted top 5 list
-        if v > bv[0] as u32 {
-            bv[4] = bv[3];
-            bv[3] = bv[2];
-            bv[2] = bv[1];
-            bv[1] = bv[0];
-            bv[0] = v as i32;
-            b[4] = b[3];
-            b[3] = b[2];
-            b[2] = b[1];
-            b[1] = b[0];
-            b[0] = n;
-        } else if v > bv[1] as u32 {
-            bv[4] = bv[3];
-            bv[3] = bv[2];
-            bv[2] = bv[1];
-            bv[1] = v as i32;
-            b[4] = b[3];
-            b[3] = b[2];
-            b[2] = b[1];
-            b[1] = n;
-        } else if v > bv[2] as u32 {
-            bv[4] = bv[3];
-            bv[3] = bv[2];
-            bv[2] = v as i32;
-            b[4] = b[3];
-            b[3] = b[2];
-            b[2] = n;
-        } else if v > bv[3] as u32 {
-            bv[4] = bv[3];
-            bv[3] = v as i32;
-            b[4] = b[3];
-            b[3] = n;
-        } else if v > bv[4] as u32 {
-            bv[4] = v as i32;
-            b[4] = n;
+        let val = item.data[0];
+        if let Some(pos) = top_values.iter().position(|&cur| val > cur) {
+            top_values.copy_within(pos..(TOP_PENTAGRAM_COUNT - 1), pos + 1);
+            top_values[pos] = val;
         }
     }
 
-    // Display top 5 pentagrams
-    if b[0] != 0 {
-        gs.do_character_log(cn, core::types::FontColor::Yellow, "You're holding:\n");
+    if top_values[0] != 0 {
+        gs.do_character_log(cn, FontColor::Yellow, "You're holding:\n");
     }
 
-    for n in 0..5 {
-        if b[n] != 0 {
-            let points = (bv[n] * bv[n]) / 7 + 1;
+    let mut exp = 0u32;
+    for &val in &top_values {
+        if val != 0 {
+            let points = pentagram_exp(val);
             gs.do_character_log(
                 cn,
-                core::types::FontColor::Yellow,
+                FontColor::Yellow,
                 &format!(
                     "Pentagram {:3}, worth {:5} point{}.\n",
-                    bv[n],
+                    val,
                     points,
-                    if bv[n] == 1 { "" } else { "s" }
+                    if points == 1 { "" } else { "s" }
                 ),
             );
-            exp += points;
+            exp = exp.saturating_add(points);
         }
     }
 
-    gs.characters[cn].data[18] = exp;
+    gs.characters[cn].data[18] = exp as i32;
 
     gs.do_character_log(
         cn,
-        core::types::FontColor::Yellow,
+        FontColor::Yellow,
         &format!(
             "Your pentagrammas are worth a total of {} experience points. Note that only the highest 5 pentagrammas count towards your experience bonus.\n",
             exp
@@ -512,7 +370,7 @@ pub fn use_pentagram(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     );
     gs.do_character_log(
         cn,
-        core::types::FontColor::Yellow,
+        FontColor::Yellow,
         &format!(
             "There are {} pentagrammas total, of which {} are active.\n",
             tot, act
@@ -520,90 +378,34 @@ pub fn use_pentagram(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
     );
 
     log::info!(
-        "Character {} activated pentagram {} ({} of needed)",
+        "Character {} activated pentagram {} ({} of {} needed)",
         cn,
-        v,
-        act
+        activated_value,
+        act,
+        gs.penta_needed
     );
 
-    // Check if quest solved
-    let penta_needed = gs.penta_needed;
-    if act >= penta_needed {
+    if act >= gs.penta_needed {
         solved_pentagram(gs, cn, item_idx);
         return false;
     }
 
-    // Spawn enemies
-    for m in 1..4 {
-        let needs_spawn = {
-            let co = gs.items[item_idx].data[m] as usize;
-
-            if co == 0 {
-                true
-            } else {
-                co >= gs.characters.len()
-                    || gs.characters[co].used == USE_EMPTY
-                    || gs.characters[co].data[0] != item_idx as i32
-                    || (gs.characters[co].flags & CharacterFlags::Body.bits()) != 0
-            }
-        };
-
-        if needs_spawn {
-            let new_enemy = spawn_penta_enemy(gs, item_idx);
-            gs.items[item_idx].data[m] = new_enemy as u32;
-        }
-    }
-
+    respawn_missing_guards(gs, item_idx, 3);
     true
 }
 
-/// Handles the legacy `use_blook_pentagram` item-use hook.
+/// Handles the legacy `pentagram` periodic tick hook (driver 33).
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used by this legacy driver hook.
-/// * `cn` - Character index executing this legacy driver hook.
-/// * `item_idx` - Value passed through to the legacy `use_blook_pentagram` hook.
-///
-/// # Returns
-///
-/// * `true` when `use_blook_pentagram` reports that it handled the legacy action, otherwise `false`.
+/// * `gs` - Active game state.
+/// * `item_idx` - Item index of the pentagram being ticked.
 ///
 /// # Panics
 ///
-/// * Panics if any legacy id or index parameter used by `use_blook_pentagram` is outside the corresponding game-state collection.
-pub fn use_blook_pentagram(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
-    if cn == 0 {
-        return false;
-    }
-
-    gs.do_character_log(
-        cn,
-        core::types::FontColor::Green,
-        "You try to wipe off the blood, but it seems to be coming back slowly.\n",
-    );
-
-    // Set blood state and update sprite
-    gs.items[item_idx].data[0] = 1;
-    gs.items[item_idx].sprite[0] =
-        gs.items[item_idx].data[1] as i16 + gs.items[item_idx].data[0] as i16;
-
-    true
-}
-
-/// Handles the legacy `pentagram` item-use hook.
-///
-/// # Arguments
-///
-/// * `gs` - Active game state used by this legacy driver hook.
-/// * `item_idx` - Value passed through to the legacy `pentagram` hook.
-///
-/// # Panics
-///
-/// * Panics if any legacy id or index parameter used by `pentagram` is outside the corresponding game-state collection.
+/// * Panics if `item_idx` is outside `gs.items`.
 pub fn pentagram(gs: &mut GameState, item_idx: usize) {
-    let active = gs.items[item_idx].active;
-    if active != 0 {
+    if gs.items[item_idx].active != 0 {
         return;
     }
 
@@ -611,42 +413,56 @@ pub fn pentagram(gs: &mut GameState, item_idx: usize) {
         return;
     }
 
-    // Check data[1-3] for spawned enemies
-    for n in 1..4 {
-        let stored_cn = gs.items[item_idx].data[n];
-
-        // Check if slot is empty or enemy is dead
-        let should_spawn = if stored_cn == 0 {
-            true
-        } else {
-            let cn = stored_cn as usize;
-
-            gs.characters[cn].data[0] != item_idx as i32
-                || gs.characters[cn].used == USE_EMPTY
-                || (gs.characters[cn].flags & CharacterFlags::Body.bits()) != 0
-        };
-
-        if should_spawn {
-            // Use the dedicated spawn helper which encapsulates template selection
-            let new_cn = spawn_penta_enemy(gs, item_idx);
-            if new_cn != 0 {
-                gs.items[item_idx].data[n] = new_cn as u32;
-            }
-            break;
-        }
-    }
+    respawn_missing_guards(gs, item_idx, 1);
 }
 
-/// Handles the legacy `expire_blood_penta` item-use hook.
+// =============================================================================
+// Blood Pentagram (driver 49)
+// =============================================================================
+
+/// Handles the legacy `use_blook_penta` item-use hook (driver 49).
 ///
 /// # Arguments
 ///
-/// * `gs` - Active game state used by this legacy driver hook.
-/// * `item_idx` - Value passed through to the legacy `expire_blood_penta` hook.
+/// * `gs` - Active game state.
+/// * `cn` - Character index using the blood pentagram.
+/// * `item_idx` - Item index of the blood pentagram.
+///
+/// # Returns
+///
+/// * `true` when handled by a player character, otherwise `false`.
 ///
 /// # Panics
 ///
-/// * Panics if any legacy id or index parameter used by `expire_blood_penta` is outside the corresponding game-state collection.
+/// * Panics if `item_idx` is outside `gs.items`.
+pub fn use_blood_pentagram(gs: &mut GameState, cn: usize, item_idx: usize) -> bool {
+    if cn == 0 {
+        return false;
+    }
+
+    gs.do_character_log(
+        cn,
+        FontColor::Yellow,
+        "You try to wipe off the blood, but it seems to be coming back slowly.\n",
+    );
+
+    let item = &mut gs.items[item_idx];
+    item.data[0] = 1;
+    item.sprite[0] = (item.data[1] as i16).wrapping_add(item.data[0] as i16);
+
+    true
+}
+
+/// Handles the legacy `expire_blood_penta` expire hook (driver 49).
+///
+/// # Arguments
+///
+/// * `gs` - Active game state.
+/// * `item_idx` - Item index of the blood pentagram.
+///
+/// # Panics
+///
+/// * Panics if `item_idx` is outside `gs.items`.
 pub fn expire_blood_penta(gs: &mut GameState, item_idx: usize) {
     let item = &mut gs.items[item_idx];
     if item.data[0] != 0 {
@@ -654,7 +470,7 @@ pub fn expire_blood_penta(gs: &mut GameState, item_idx: usize) {
         if item.data[0] > 7 {
             item.data[0] = 0;
         }
-        item.sprite[0] = item.data[1] as i16 + item.data[0] as i16;
+        item.sprite[0] = (item.data[1] as i16).wrapping_add(item.data[0] as i16);
     }
 }
 
@@ -663,12 +479,13 @@ mod tests {
     use super::*;
     use crate::test_helpers::{add_test_player, with_test_gs};
     use core::{
-        constants::{USE_ACTIVE, USE_EMPTY},
-        string_operations::{c_string_to_str, write_ascii_into_fixed},
+        constants::{IT_DRIVER_SOULSTONE, IT_GENERIC_SOULSTONE},
+        ranks::RANK_THRESHOLDS,
+        string_operations::c_string_to_str,
     };
 
     /// Seed the item template slot needed by `God::create_item`.
-    fn seed_template(gs: &mut GameState, template_id: usize) {
+    fn seed_item_template(gs: &mut GameState, template_id: usize) {
         gs.item_templates[template_id] = core::types::Item::default();
         gs.item_templates[template_id].used = USE_ACTIVE;
         write_ascii_into_fixed(
@@ -681,11 +498,26 @@ mod tests {
         );
     }
 
-    /// Mark a runtime item as an active pentagram driver item.
-    fn active_pentagram(gs: &mut GameState, item_idx: usize, value: u32) {
+    /// Seed a character template slot so `pop_create_char` succeeds.
+    fn seed_char_template(gs: &mut GameState, template_id: usize) {
+        gs.character_templates[template_id] = core::types::Character::default();
+        gs.character_templates[template_id].used = USE_ACTIVE;
+        gs.character_templates[template_id].flags = CharacterFlags::Respawn.bits();
+        write_ascii_into_fixed(
+            &mut gs.character_templates[template_id].name,
+            &format!("Guard {template_id}"),
+        );
+        write_ascii_into_fixed(
+            &mut gs.character_templates[template_id].reference,
+            &format!("Guard {template_id}"),
+        );
+    }
+
+    /// Mark a runtime item as a pentagram driver item.
+    fn seed_pentagram(gs: &mut GameState, item_idx: usize, value: u32) {
         gs.items[item_idx] = core::types::Item::default();
         gs.items[item_idx].used = USE_ACTIVE;
-        gs.items[item_idx].driver = 33;
+        gs.items[item_idx].driver = IT_DRIVER_PENTAGRAM;
         gs.items[item_idx].data[0] = value;
         gs.items[item_idx].x = 20 + item_idx as u16;
         gs.items[item_idx].y = 20;
@@ -695,7 +527,7 @@ mod tests {
     fn boost_char_prefixes_name_saturates_stats_and_creates_soulstone() {
         with_test_gs(|gs| {
             let (cn, _nr) = add_test_player(gs);
-            seed_template(gs, 1146);
+            seed_item_template(gs, IT_GENERIC_SOULSTONE);
             gs.characters[cn].points_tot = 0;
             for attr in &mut gs.characters[cn].attrib {
                 attr[0] = u16::MAX;
@@ -704,7 +536,7 @@ mod tests {
                 skill[0] = u16::MAX;
             }
 
-            assert!(!boost_char(gs, cn, 1));
+            boost_char(gs, cn, 1);
 
             assert_eq!(c_string_to_str(&gs.characters[cn].name), "Strong Tester");
             assert!(
@@ -722,28 +554,64 @@ mod tests {
             let soulstone = gs.characters[cn].item[0] as usize;
             assert_ne!(soulstone, 0);
             assert_eq!(gs.items[soulstone].used, USE_ACTIVE);
-            assert_eq!(gs.items[soulstone].driver, 68);
+            assert_eq!(gs.items[soulstone].driver, IT_DRIVER_SOULSTONE);
             assert_eq!(gs.items[soulstone].data[0], 0);
             assert_eq!(gs.items[soulstone].data[1], 0);
         });
     }
 
     #[test]
-    fn solved_pentagram_awards_formula_bonus_and_activates_pentagrams() {
+    fn boost_char_ignores_zero_divisor_and_does_not_leak_soulstone_when_full() {
         with_test_gs(|gs| {
             let (cn, _nr) = add_test_player(gs);
-            active_pentagram(gs, 1, 7);
-            active_pentagram(gs, 2, 3);
+            seed_item_template(gs, IT_GENERIC_SOULSTONE);
+            gs.characters[cn].attrib[0][0] = 20;
+
+            // Zero divisor returns safely without panicking or mutating name.
+            boost_char(gs, cn, 0);
+            assert_eq!(c_string_to_str(&gs.characters[cn].name), "Tester");
+
+            // Fill all 40 backpack slots so give_character_item fails.
+            gs.characters[cn].item = [1; 40];
+            gs.characters[cn].points_tot = -500;
+            boost_char(gs, cn, 5);
+
+            // No item slot should have been leaked as USE_ACTIVE.
+            assert!(gs.items.iter().skip(1).all(|it| it.used == USE_EMPTY));
+        });
+    }
+
+    #[test]
+    fn solved_pentagram_awards_bonus_sets_legacy_cooldown_and_clamps_penta_needed() {
+        with_test_gs(|gs| {
+            let (cn, _nr) = add_test_player(gs);
+            seed_pentagram(gs, 1, 7);
+            seed_pentagram(gs, 2, 3);
             gs.items[2].light = [0, 3];
 
-            assert!(!solved_pentagram(gs, cn, 1));
+            solved_pentagram(gs, cn, 1);
 
             assert_eq!(gs.characters[cn].points_tot, 22);
             assert_eq!(gs.characters[cn].points, 22);
             assert_eq!(gs.characters[cn].data[18], 0);
             assert_eq!(gs.characters[cn].future3[0], 1);
-            assert!(gs.items[1].active >= 10 * 60);
-            assert!(gs.items[2].active >= 10 * 60);
+
+            let min_cooldown = LEGACY_TICKS as u32 * 10;
+            let max_cooldown = LEGACY_TICKS as u32 * 29;
+            for idx in [1, 2] {
+                assert!((min_cooldown..=max_cooldown).contains(&gs.items[idx].active));
+                assert_eq!(gs.items[idx].duration, gs.items[idx].active);
+            }
+
+            // Repeated solves with 0 players in pentagram areas must always clamp penta_needed >= 5.
+            for _ in 0..32 {
+                solved_pentagram(gs, cn, 1);
+                assert!(
+                    gs.penta_needed >= 5,
+                    "penta_needed should be clamped to at least 5, got {}",
+                    gs.penta_needed
+                );
+            }
         });
     }
 
@@ -751,7 +619,7 @@ mod tests {
     fn use_pentagram_active_item_returns_false_without_changing_owner() {
         with_test_gs(|gs| {
             let (cn, _nr) = add_test_player(gs);
-            active_pentagram(gs, 1, 5);
+            seed_pentagram(gs, 1, 5);
             gs.items[1].active = 1;
             gs.items[1].data[8] = 0;
 
@@ -763,15 +631,147 @@ mod tests {
     }
 
     #[test]
+    fn use_pentagram_enforces_rank_restriction() {
+        with_test_gs(|gs| {
+            let (cn, _nr) = add_test_player(gs);
+            seed_pentagram(gs, 1, 10);
+            gs.items[1].data[9] = 0; // max rank = 5
+            gs.penta_needed = 10;
+
+            // Rank 6 exceeds cap of 5 -> rejected.
+            gs.characters[cn].points_tot = RANK_THRESHOLDS[6] as i32;
+            assert!(!use_pentagram(gs, cn, 1));
+            assert_eq!(gs.items[1].duration, 0);
+            assert_eq!(gs.items[1].data[8], 0);
+
+            // Rank 5 is allowed.
+            gs.characters[cn].points_tot = RANK_THRESHOLDS[5] as i32;
+            assert!(use_pentagram(gs, cn, 1));
+            assert_eq!(gs.items[1].duration, ITEM_ACTIVE_PERMANENT);
+            assert_eq!(gs.items[1].data[8], cn as u32);
+        });
+    }
+
+    #[test]
+    fn use_pentagram_counts_only_permanent_active_and_keeps_top_five_values() {
+        with_test_gs(|gs| {
+            let (cn, _nr) = add_test_player(gs);
+            gs.penta_needed = 20;
+
+            // 5 already permanently-active pentagrams owned by `cn` with values 10, 20, 30, 40, 50.
+            for (idx, value) in [(1, 10), (2, 20), (3, 30), (4, 40), (5, 50)] {
+                seed_pentagram(gs, idx, value);
+                gs.items[idx].active = ITEM_ACTIVE_PERMANENT;
+                gs.items[idx].data[8] = cn as u32;
+            }
+
+            // A cooling-down pentagram (finite active) with a huge value must be ignored.
+            seed_pentagram(gs, 6, 999);
+            gs.items[6].active = 100;
+            gs.items[6].data[8] = cn as u32;
+
+            // Activate a 6th pentagram with value 35 -> replaces 10 in top 5: {50, 40, 35, 30, 20}.
+            seed_pentagram(gs, 7, 35);
+            assert!(use_pentagram(gs, cn, 7));
+
+            let expected_exp = [50, 40, 35, 30, 20]
+                .into_iter()
+                .map(pentagram_exp)
+                .sum::<u32>() as i32;
+            assert_eq!(gs.characters[cn].data[18], expected_exp);
+            assert_eq!(gs.items[7].duration, ITEM_ACTIVE_PERMANENT);
+        });
+    }
+
+    #[test]
+    fn use_pentagram_triggers_solve_when_threshold_reached() {
+        with_test_gs(|gs| {
+            let (cn, _nr) = add_test_player(gs);
+            gs.penta_needed = 2;
+
+            seed_pentagram(gs, 1, 7);
+            gs.items[1].active = ITEM_ACTIVE_PERMANENT;
+            gs.items[1].data[8] = cn as u32;
+
+            seed_pentagram(gs, 2, 14);
+            // Activation hits act == 2 == penta_needed -> solved_pentagram runs and returns false.
+            assert!(!use_pentagram(gs, cn, 2));
+
+            let expected_total = pentagram_exp(7) + pentagram_exp(14) + solved_pentagram_bonus(14);
+            assert_eq!(gs.characters[cn].points_tot, expected_total as i32);
+            assert_eq!(gs.characters[cn].data[18], 0);
+            assert_eq!(gs.characters[cn].future3[0], 1);
+            assert_ne!(gs.items[1].active, ITEM_ACTIVE_PERMANENT);
+            assert_ne!(gs.items[2].active, ITEM_ACTIVE_PERMANENT);
+        });
+    }
+
+    #[test]
+    fn use_pentagram_cooldown_expiry_respawns_all_missing_guards() {
+        with_test_gs(|gs| {
+            seed_char_template(gs, 1094);
+            seed_pentagram(gs, 1, 5);
+            gs.items[1].active = 1;
+            gs.items[1].data[9] = 21; // deterministic template 1094
+            gs.items[1].data[1] = 999_999; // out-of-bounds stale slot
+
+            assert!(!use_pentagram(gs, 0, 1));
+
+            for slot in GUARD_SLOTS {
+                let guard_cn = gs.items[1].data[slot] as usize;
+                assert_ne!(guard_cn, 0);
+                assert_eq!(gs.characters[guard_cn].used, USE_ACTIVE);
+                assert_eq!(gs.characters[guard_cn].data[0], 1);
+                assert_eq!(
+                    gs.characters[guard_cn].flags & CharacterFlags::Respawn.bits(),
+                    0
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn enemy_template_for_level_matches_legacy_ranges() {
+        for _ in 0..32 {
+            assert!((364..=365).contains(&enemy_template_for_level(0)));
+            assert!((373..=374).contains(&enemy_template_for_level(10)));
+            assert!((375..=376).contains(&enemy_template_for_level(11)));
+            assert!([381, 539].contains(&enemy_template_for_level(17)));
+            assert!((539..=540).contains(&enemy_template_for_level(18)));
+            assert_eq!(enemy_template_for_level(21), 1094);
+            assert_eq!(enemy_template_for_level(22), 1095);
+            assert_eq!(enemy_template_for_level(23), 1096);
+            assert_eq!(enemy_template_for_level(99), 1097);
+        }
+    }
+
+    #[test]
     fn pentagram_active_item_does_not_spawn_enemies() {
         with_test_gs(|gs| {
-            active_pentagram(gs, 1, 5);
+            seed_pentagram(gs, 1, 5);
             gs.items[1].active = 1;
 
             pentagram(gs, 1);
 
             assert_eq!(&gs.items[1].data[1..4], &[0, 0, 0]);
             assert!(gs.characters.iter().all(|ch| ch.used == USE_EMPTY));
+        });
+    }
+
+    #[test]
+    fn respawn_missing_guards_respects_max_spawns_and_clears_stale_oob_slot() {
+        with_test_gs(|gs| {
+            seed_char_template(gs, 1094);
+            seed_pentagram(gs, 1, 5);
+            gs.items[1].data[9] = 21; // template 1094
+            gs.items[1].data[1] = 999_999; // OOB slot
+
+            respawn_missing_guards(gs, 1, 1);
+
+            assert_ne!(gs.items[1].data[1], 0);
+            assert_ne!(gs.items[1].data[1], 999_999);
+            assert_eq!(gs.items[1].data[2], 0);
+            assert_eq!(gs.items[1].data[3], 0);
         });
     }
 
@@ -784,7 +784,7 @@ mod tests {
             gs.items[1].data[1] = 40;
             gs.items[1].sprite[0] = 40;
 
-            assert!(use_blook_pentagram(gs, cn, 1));
+            assert!(use_blood_pentagram(gs, cn, 1));
 
             assert_eq!(gs.items[1].data[0], 1);
             assert_eq!(gs.items[1].sprite[0], 41);

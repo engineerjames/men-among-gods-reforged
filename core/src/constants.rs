@@ -544,6 +544,10 @@ pub const USE_EMPTY: u8 = 0;
 pub const USE_ACTIVE: u8 = 1;
 pub const USE_NONACTIVE: u8 = 2;
 
+/// Sentinel for `Item::active` / `Item::duration` meaning "permanently active"
+/// (does not decay on `item_tick_expire`, legacy `(unsigned int)-1`).
+pub const ITEM_ACTIVE_PERMANENT: u32 = u32::MAX;
+
 // =============================================================================
 // Global Flags (from data.h)
 // =============================================================================
@@ -1058,6 +1062,9 @@ pub const IT_GENERIC_SOULSTONE: usize = 1146;
 
 /// Item driver shared by every soulstone instance (`use_soulstone`).
 pub const IT_DRIVER_SOULSTONE: u8 = 68;
+
+/// Item driver for pentagram quest items (`use_pentagram` / `pentagram`).
+pub const IT_DRIVER_PENTAGRAM: u8 = 33;
 
 // Ratling eyes, one template per social rank (lowest to highest).
 pub const IT_RATLING_EYE: usize = 254;
