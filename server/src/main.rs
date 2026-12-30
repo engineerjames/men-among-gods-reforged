@@ -183,6 +183,7 @@ fn main() -> Result<(), String> {
     server.shutdown_background_saver();
 
     gs.shutdown();
+    player_logging::shutdown();
 
     log::info!("Server shutdown complete.");
 
