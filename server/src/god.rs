@@ -3757,6 +3757,7 @@ impl God {
             // Restore depot
             character.depot = old_depot;
 
+            character.future3 = [0; 12];
             character.future3[0] = old_pentagram_solves;
             character.future3[1] = old_quest_completion_bits;
             character.future3[crate::quest_completion::QUEST_STARTED_IDX] = old_quest_started_bits;
@@ -3764,10 +3765,6 @@ impl God {
                 old_quest_item_obtained_bits;
             character.future3[crate::quest_completion::QUEST_SUBITEM_OBTAINED_IDX] =
                 old_quest_subitem_bits;
-            // Reset the Seyan'Du rune loadout so a fresh class never starts
-            // out with a bogus swap cooldown inherited from template garbage.
-            character.future3[3] = 0;
-            character.future3[4] = 0;
 
             character.set_do_update_flags();
 

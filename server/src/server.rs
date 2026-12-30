@@ -1764,14 +1764,11 @@ impl Server {
                     items,
                     characters,
                 } => {
-                    if let Some(mut items) = items {
-                        let migrated =
-                            GameState::normalize_legacy_spell_template_timers(&mut items);
+                    if let Some(items) = items {
                         log::info!(
-                            "template reload {}: swapped {} item templates (normalized {} spell timers)",
+                            "template reload {}: swapped {} item templates",
                             request_id,
                             items.len(),
-                            migrated
                         );
                         gs.item_templates = items;
                     }

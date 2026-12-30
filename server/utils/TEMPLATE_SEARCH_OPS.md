@@ -23,7 +23,7 @@ The file is a YAML list. Each entry is a map of the normal CLI flags, without th
 - All operations are parsed first; a bad flag aborts the whole batch (exit 2) before anything runs.
 - `snapshot`, `write`, `output` and `ops` are batch-level: pass them on the command line, not in an entry.
 - Values containing commas that YAML might misread (e.g. `area`) are safest quoted: `area: "15,611,126,703"`.
-- Edit rules are unchanged: `--chars` edits (including `set-worn: [RHAND=442]` and `set-skill: [disarm=1/105/3]`, a full BASE/MAX/DIFFICULTY row) need `ids` or `name`; `set-wv`, `set-min-rank`, `set-max-stack`, `copy-active-attribs` and `copy-attrib` edit items and need `ids` without `chars`.
+- Edit rules are unchanged: `--chars` edits (including `set-worn: [RHAND=442]`, `set-skill: [disarm=1/105/3]` as a full BASE/MAX/DIFFICULTY row, and `clear-future3: true`) need `ids` or `name`; `set-wv`, `set-duration`, `set-min-rank`, `set-max-stack`, `copy-active-attribs` and `copy-attrib` edit items and need `ids` without `chars`.
 
 ## Examples
 

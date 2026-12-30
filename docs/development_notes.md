@@ -57,13 +57,12 @@ completion tracking (see `SV_SETCOMPLETIONDATA` / opcode 77 in
   inventory or hand slot (`record_quest_items_obtained`, fed by the per-tick
   inventory diff via `Deferred::acquired_item_temps`). Both are sent to the
   client in `SetCompletionData` and drive the helper window's quest chains
-  (`client/src/quests.rs`); a one-time migration
-  (`game:meta:quest_progress_future3_reset_v1`) cleared template garbage.
+  (`client/src/quests.rs`); character templates in `world_seed.wsnap` have
+  their `future3` slots zeroed via `server/utils/scripts/clear_char_future3.sh`.
 - `future3[9]` -- sticky quest "sub-item obtained" bitset (bit index =
   `core::quests::QuestSubItem::bit`), e.g. Gordon's three
   flowers; only set while the owning quest is started. Sent in
-  `SetCompletionData` for the helper window's expandable subtasks; cleared
-  once by `game:meta:quest_subitem_future3_reset_v1`.
+  `SetCompletionData` for the helper window's expandable subtasks.
 - Other slots: `[2]` action-speed cache, `[3..=4]` Seyan'Du rune state,
   `[5..=6]` Zoetje tutorial (step `[5]` is sent as `SetCompletionData`'s
   `tutorial_step`, or `TUTORIAL_STEP_LEFT` once the character's temple is no

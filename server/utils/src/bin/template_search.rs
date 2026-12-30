@@ -22,10 +22,10 @@
 //! ```
 //!
 //! Character templates can also be edited (`--chars` plus `--clear-worn`,
-//! `--set-worn`, `--set-armor-bonus`, `--set-weapon-bonus`). Edits apply to every matched
-//! template and are only reported unless `--write` is given. Item templates
-//! picked by `--ids` can be edited with `--set-wv`, `--set-min-rank`, `--copy-active-attribs`
-//! and `--copy-attrib FROM=TO`.
+//! `--set-worn`, `--set-armor-bonus`, `--set-weapon-bonus`, `--clear-future3`). Edits apply to
+//! every matched template and are only reported unless `--write` is given. Item templates
+//! picked by `--ids` can be edited with `--set-wv`, `--set-min-rank`, `--set-duration`,
+//! `--set-max-stack`, `--copy-active-attribs` and `--copy-attrib FROM=TO`.
 //!
 //! `--ops FILE.yaml` runs a list of operations against one loaded snapshot and
 //! saves once at the end (with `--write`). Each operation is a map of the flags
@@ -155,9 +155,17 @@ struct Cli {
     #[arg(long = "set-skill")]
     set_skill: Vec<String>,
 
+    /// Edit: zero all 12 `future3` scratch slots on matched character templates.
+    #[arg(long)]
+    clear_future3: bool,
+
     /// Edit: set the base weapon value (`weapon[0]`) on the item templates picked by `--ids`.
     #[arg(long, value_parser = clap::value_parser!(i8).range(0..))]
     set_wv: Option<i8>,
+
+    /// Edit: set `duration` (in server ticks) on the item templates picked by `--ids`.
+    #[arg(long)]
+    set_duration: Option<u32>,
 
     /// Edit: make each non-zero activated attribute modifier (`attrib[n][1]`) the passive one
     /// (`attrib[n][0]`) too, on the item templates picked by `--ids`.
@@ -583,20 +591,22 @@ fn run(cli: &Cli, snapshot: &mut WorldSnapshot) -> Option<usize> {
         || cli.set_rank.is_some()
         || !cli.cap_attrib.is_empty()
         || !cli.cap_skill.is_empty()
-        || !cli.set_skill.is_empty();
+        || !cli.set_skill.is_empty()
+        || cli.clear_future3;
     // Refuse to edit every template by accident.
     if editing && (!cli.chars || (cli.ids.is_empty() && needle.is_none())) {
         eprintln!("edits require --chars and a selector (--ids or --name)");
         std::process::exit(2);
     }
     let item_editing = cli.set_wv.is_some()
+        || cli.set_duration.is_some()
         || cli.set_min_rank.is_some()
         || cli.set_max_stack.is_some()
         || cli.copy_active_attribs
         || !cli.copy_attrib.is_empty();
     if item_editing && (cli.chars || cli.ids.is_empty()) {
         eprintln!(
-            "item edits (--set-wv, --set-min-rank, --set-max-stack, --copy-*) need --ids and not --chars"
+            "item edits (--set-wv, --set-duration, --set-min-rank, --set-max-stack, --copy-*) need --ids and not --chars"
         );
         std::process::exit(2);
     }
@@ -859,6 +869,10 @@ fn run(cli: &Cli, snapshot: &mut WorldSnapshot) -> Option<usize> {
                     (row[0], row[2], row[3]) = (base, max, diff);
                 }
             }
+            if cli.clear_future3 && ch.future3 != [0; 12] {
+                changes.push("future3 -> [0; 12]".to_owned());
+                ch.future3 = [0; 12];
+            }
             if !changes.is_empty() {
                 edited += 1;
                 println!("      edit: {}", changes.join(", "));
@@ -950,6 +964,13 @@ fn run(cli: &Cli, snapshot: &mut WorldSnapshot) -> Option<usize> {
         {
             println!("      edit: weapon[0] {} -> {v}", item.weapon[0]);
             item.weapon[0] = v;
+            changed = true;
+        }
+        if let Some(d) = cli.set_duration
+            && item.duration != d
+        {
+            println!("      edit: duration {} -> {d}", item.duration);
+            item.duration = d;
             changed = true;
         }
         if let Some(r) = cli.set_min_rank
@@ -1107,15 +1128,20 @@ mod tests {
     #[test]
     fn yaml_op_becomes_cli() {
         let ops: Vec<BTreeMap<String, serde_yaml::Value>> = serde_yaml::from_str(
-            "- {chars: true, ids: 364-374, clear-worn: [RHAND, LHAND], set-worn: [RHAND=442], set-armor-bonus: 0, verbose: false}\n- {write: true}",
+            "- {chars: true, ids: 364-374, clear-worn: [RHAND, LHAND], set-worn: [RHAND=442], set-armor-bonus: 0, clear-future3: true, verbose: false}\n- {ids: 135, set-duration: 360}\n- {write: true}",
         )
         .unwrap();
         let cli = Cli::try_parse_from(op_args(&ops[0]).unwrap()).unwrap();
-        assert!(cli.chars && !cli.verbose);
+        assert!(cli.chars && cli.clear_future3 && !cli.verbose);
         assert_eq!(cli.ids, vec![(364, 374)]);
         assert_eq!(cli.clear_worn, vec!["RHAND", "LHAND"]);
         assert_eq!(cli.set_worn, vec!["RHAND=442"]);
         assert_eq!(cli.set_armor_bonus, Some(0));
-        assert!(op_args(&ops[1]).is_err());
+
+        let item_cli = Cli::try_parse_from(op_args(&ops[1]).unwrap()).unwrap();
+        assert_eq!(item_cli.ids, vec![(135, 135)]);
+        assert_eq!(item_cli.set_duration, Some(360));
+
+        assert!(op_args(&ops[2]).is_err());
     }
 }

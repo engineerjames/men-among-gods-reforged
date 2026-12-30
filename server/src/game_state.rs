@@ -1,10 +1,9 @@
 use crate::path_finding::PathFinder;
 use crate::server::ServerPlayer;
 
-use core::constants::{CharacterFlags, ItemFlags, USE_EMPTY};
+use core::constants::{CharacterFlags, USE_EMPTY};
 use core::depot::{DEPOT_EXTRA_TAB_COUNT, DEPOT_SLOTS_PER_TAB, DEPOT_TAB_COUNT, DepotExtraTabs};
 use core::talent_trees::total_points_spent;
-use redis::Commands;
 use std::collections::{BTreeMap, HashMap};
 
 /// Runtime state for the Harakim Element Switching passive.
@@ -189,11 +188,6 @@ pub struct GameState {
 }
 
 impl GameState {
-    const TIMER_MIGRATION_KEY: &'static str = "game:meta:timers_migrated_v1";
-    const COMPLETION_SCRATCH_MIGRATION_KEY: &'static str = "game:meta:completion_future3_reset_v1";
-    const QUEST_PROGRESS_MIGRATION_KEY: &'static str = "game:meta:quest_progress_future3_reset_v1";
-    const QUEST_SUBITEM_MIGRATION_KEY: &'static str = "game:meta:quest_subitem_future3_reset_v1";
-
     /// Create a new `GameState` initialized with default values.
     ///
     /// Allocates and initializes all in-memory collections with sizes based on
@@ -301,25 +295,7 @@ impl GameState {
     /// * `Err(String)` if the Valkey connection or load fails.
     fn load_from_valkey(&mut self) -> Result<(), String> {
         let mut con = valkey::connect()?;
-        let mut data = store::load_all(&mut con)?;
-
-        self.migrate_legacy_timer_data_once(&mut con, &mut data)?;
-        self.migrate_completion_scratch_once(&mut con, &mut data)?;
-        Self::migrate_quest_progress_scratch_once(
-            &mut con,
-            &mut data,
-            Self::QUEST_PROGRESS_MIGRATION_KEY,
-            &[
-                crate::quest_completion::QUEST_STARTED_IDX,
-                crate::quest_completion::QUEST_ITEM_OBTAINED_IDX,
-            ],
-        )?;
-        Self::migrate_quest_progress_scratch_once(
-            &mut con,
-            &mut data,
-            Self::QUEST_SUBITEM_MIGRATION_KEY,
-            &[crate::quest_completion::QUEST_SUBITEM_OBTAINED_IDX],
-        )?;
+        let data = store::load_all(&mut con)?;
 
         self.map = data.map;
         self.items = data.items;
@@ -347,262 +323,6 @@ impl GameState {
         );
 
         Ok(())
-    }
-
-    /// Performs a one-time migration that rescales persisted legacy spell/item
-    /// countdown timers from 18 TPS units to current TPS units.
-    ///
-    /// # Arguments
-    ///
-    /// * `con` - Open Valkey connection used to read/write migration marker.
-    /// * `data` - Loaded snapshot data that may need timer normalization.
-    ///
-    /// # Returns
-    ///
-    /// * `Ok(())` if migration is complete or already applied.
-    /// * `Err(String)` if marker read/write fails.
-    fn migrate_legacy_timer_data_once(
-        &self,
-        con: &mut redis::Connection,
-        data: &mut store::GameData,
-    ) -> Result<(), String> {
-        let already_migrated: bool = con
-            .exists(Self::TIMER_MIGRATION_KEY)
-            .map_err(|e| format!("Valkey EXISTS {}: {e}", Self::TIMER_MIGRATION_KEY))?;
-
-        if already_migrated {
-            return Ok(());
-        }
-
-        // TODO: We will eventually want to take this migration out once we are updating the templates
-        let runtime_count = Self::normalize_legacy_runtime_item_timers(&mut data.items);
-        let template_count = Self::normalize_legacy_spell_template_timers(&mut data.item_templates);
-
-        con.set::<_, _, ()>(Self::TIMER_MIGRATION_KEY, 1)
-            .map_err(|e| format!("Valkey SET {}: {e}", Self::TIMER_MIGRATION_KEY))?;
-
-        log::info!(
-            "Applied timer migration v1: normalized {} runtime items and {} item templates",
-            runtime_count,
-            template_count
-        );
-
-        Ok(())
-    }
-
-    /// Performs a one-time migration that zeroes `Character::future3[0]` and
-    /// `future3[1]`, the two slots newly repurposed for Journal completion
-    /// tracking (pentagram solve count / quest completion bitset).
-    ///
-    /// `future3` was undocumented legacy expansion space in the original C
-    /// server and was never guaranteed to contain zeroed bytes for
-    /// already-persisted characters, so existing saves can carry meaningless
-    /// leftover values in these slots. This migration clears them exactly
-    /// once so completion tracking starts from a known-good baseline.
-    ///
-    /// # Arguments
-    ///
-    /// * `con` - Open Valkey connection used to read/write migration marker.
-    /// * `data` - Loaded snapshot data that may need scratch-slot clearing.
-    ///
-    /// # Returns
-    ///
-    /// * `Ok(())` if migration is complete or already applied.
-    /// * `Err(String)` if marker read/write fails.
-    fn migrate_completion_scratch_once(
-        &self,
-        con: &mut redis::Connection,
-        data: &mut store::GameData,
-    ) -> Result<(), String> {
-        let already_migrated: bool =
-            con.exists(Self::COMPLETION_SCRATCH_MIGRATION_KEY)
-                .map_err(|e| {
-                    format!(
-                        "Valkey EXISTS {}: {e}",
-                        Self::COMPLETION_SCRATCH_MIGRATION_KEY
-                    )
-                })?;
-
-        if already_migrated {
-            return Ok(());
-        }
-
-        let changed = Self::clear_completion_scratch_slots(&mut data.characters);
-
-        con.set::<_, _, ()>(Self::COMPLETION_SCRATCH_MIGRATION_KEY, 1)
-            .map_err(|e| format!("Valkey SET {}: {e}", Self::COMPLETION_SCRATCH_MIGRATION_KEY))?;
-
-        log::info!(
-            "Applied completion-scratch migration v1: cleared future3[0..2] on {} characters",
-            changed
-        );
-
-        Ok(())
-    }
-
-    /// Performs a one-time migration (marked by `key`) that zeroes quest
-    /// progress bitsets in `future3` (see [`crate::quest_completion`]).
-    ///
-    /// Characters copied from templates during a race change inherited
-    /// template garbage in these previously unused slots, which would show
-    /// up as bogus quest progress. Each newly used slot gets its own `key` so
-    /// earlier slots' real progress is never cleared again.
-    ///
-    /// # Arguments
-    ///
-    /// * `con` - Open Valkey connection used to read/write migration marker.
-    /// * `data` - Loaded snapshot data whose characters are cleared.
-    /// * `key` - Valkey marker key recording that this migration ran.
-    /// * `slots` - `future3` indices to zero.
-    ///
-    /// # Returns
-    ///
-    /// * `Ok(())` if migration is complete or already applied.
-    /// * `Err(String)` if marker read/write fails.
-    fn migrate_quest_progress_scratch_once(
-        con: &mut redis::Connection,
-        data: &mut store::GameData,
-        key: &str,
-        slots: &[usize],
-    ) -> Result<(), String> {
-        let already_migrated: bool = con
-            .exists(key)
-            .map_err(|e| format!("Valkey EXISTS {key}: {e}"))?;
-        if already_migrated {
-            return Ok(());
-        }
-
-        let changed = Self::clear_quest_progress_slots(&mut data.characters, slots);
-        con.set::<_, _, ()>(key, 1)
-            .map_err(|e| format!("Valkey SET {key}: {e}"))?;
-        log::info!(
-            "Applied quest-progress migration {key}: cleared future3{slots:?} on {changed} characters"
-        );
-        Ok(())
-    }
-
-    /// Zeroes the given `future3` slots on every non-empty character.
-    ///
-    /// # Arguments
-    ///
-    /// * `characters` - Character slots to clear in-place.
-    /// * `slots` - `future3` indices to zero.
-    ///
-    /// # Returns
-    ///
-    /// * Number of characters that had a nonzero value cleared.
-    pub(crate) fn clear_quest_progress_slots(
-        characters: &mut [core::types::Character],
-        slots: &[usize],
-    ) -> usize {
-        let mut changed = 0usize;
-        for character in characters.iter_mut().filter(|c| c.used != USE_EMPTY) {
-            if slots.iter().any(|&i| character.future3[i] != 0) {
-                slots.iter().for_each(|&i| character.future3[i] = 0);
-                changed += 1;
-            }
-        }
-        changed
-    }
-
-    /// Zeroes `future3[0]` and `future3[1]` on every non-empty character that
-    /// has a nonzero value in either slot.
-    ///
-    /// # Arguments
-    ///
-    /// * `characters` - Character slots to clear in-place.
-    ///
-    /// # Returns
-    ///
-    /// * Number of characters that had a nonzero value cleared.
-    pub(crate) fn clear_completion_scratch_slots(
-        characters: &mut [core::types::Character],
-    ) -> usize {
-        let mut changed = 0usize;
-        for character in characters.iter_mut() {
-            if character.used == USE_EMPTY {
-                continue;
-            }
-            for i in 0..character.future3.len() {
-                if character.future3[i] != 0 {
-                    character.future3[i] = 0;
-                    changed += 1;
-                }
-            }
-        }
-        changed
-    }
-
-    /// Normalizes runtime item timers that represent active countdown-based spell effects.
-    ///
-    /// # Arguments
-    ///
-    /// * `items` - Runtime item slots to normalize in-place.
-    ///
-    /// # Returns
-    ///
-    /// * Number of items modified.
-    pub(crate) fn normalize_legacy_runtime_item_timers(items: &mut [core::types::Item]) -> usize {
-        let mut changed = 0usize;
-
-        for item in items.iter_mut() {
-            if item.used == USE_EMPTY {
-                continue;
-            }
-            if (item.flags & ItemFlags::IF_SPELL.bits()) == 0 {
-                continue;
-            }
-
-            let mut item_changed = false;
-
-            if item.duration > 0 {
-                item.duration = core::constants::scale_legacy_ticks_u32(item.duration);
-                item_changed = true;
-            }
-
-            if item.active > 0 && item.active != u32::MAX {
-                item.active = core::constants::scale_legacy_ticks_u32(item.active);
-                item_changed = true;
-            }
-
-            if item_changed {
-                changed += 1;
-            }
-        }
-
-        changed
-    }
-
-    /// Normalizes spell-related item-template timers from legacy 18 TPS units.
-    ///
-    /// # Arguments
-    ///
-    /// * `item_templates` - Item templates to normalize in-place.
-    ///
-    /// # Returns
-    ///
-    /// * Number of templates modified.
-    pub(crate) fn normalize_legacy_spell_template_timers(
-        item_templates: &mut [core::types::Item],
-    ) -> usize {
-        let mut changed = 0usize;
-
-        for template in item_templates.iter_mut() {
-            if template.used == USE_EMPTY {
-                continue;
-            }
-            if (template.flags & ItemFlags::IF_SPELL.bits()) == 0 {
-                continue;
-            }
-            if template.duration == 0 {
-                continue;
-            }
-
-            template.duration = core::constants::scale_legacy_ticks_u32(template.duration);
-            changed += 1;
-        }
-
-        changed
     }
 
     /// Mark loaded characters with learned talents for one stat recompute.
@@ -983,93 +703,50 @@ impl Drop for GameState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::constants::ItemFlags;
 
     #[test]
-    fn normalize_legacy_runtime_item_timers_scales_spell_items_only() {
-        let mut items = vec![core::types::Item::default(); 4];
+    fn seed_world_character_templates_have_zeroed_future3() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/world_seed.wsnap");
+        let seed = server::valkey::snapshot::WorldSnapshot::from_file(&path).unwrap();
 
-        items[1].used = core::constants::USE_ACTIVE;
-        items[1].flags = core::constants::ItemFlags::IF_SPELL.bits();
-        items[1].duration = 180;
-        items[1].active = 90;
-
-        items[2].used = core::constants::USE_ACTIVE;
-        items[2].duration = 180;
-        items[2].active = 90;
-
-        items[3].used = core::constants::USE_ACTIVE;
-        items[3].flags = core::constants::ItemFlags::IF_SPELL.bits();
-        items[3].duration = 0;
-        items[3].active = u32::MAX;
-
-        let changed = GameState::normalize_legacy_runtime_item_timers(&mut items);
-        assert_eq!(changed, 1);
-        assert_eq!(items[1].duration, 360);
-        assert_eq!(items[1].active, 180);
-        assert_eq!(items[2].duration, 180);
-        assert_eq!(items[2].active, 90);
-        assert_eq!(items[3].duration, 0);
-        assert_eq!(items[3].active, u32::MAX);
+        for (id, ch) in seed.character_templates.iter().enumerate() {
+            if ch.used == USE_EMPTY {
+                continue;
+            }
+            assert_eq!(
+                ch.future3,
+                [0; 12],
+                "character template {id} ({}) carries non-zero future3 data",
+                ch.get_name()
+            );
+        }
     }
 
     #[test]
-    fn normalize_legacy_spell_template_timers_scales_spell_templates_only() {
-        let mut templates = vec![core::types::Item::default(); 3];
+    fn seed_world_spell_source_templates_use_36_tps_durations() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/world_seed.wsnap");
+        let seed = server::valkey::snapshot::WorldSnapshot::from_file(&path).unwrap();
 
-        templates[1].used = core::constants::USE_ACTIVE;
-        templates[1].flags = core::constants::ItemFlags::IF_SPELL.bits();
-        templates[1].duration = 180;
+        // No item templates should carry IF_SPELL (spells are created dynamically from template 1).
+        for (id, tmpl) in seed.item_templates.iter().enumerate() {
+            if tmpl.used == USE_EMPTY {
+                continue;
+            }
+            assert_eq!(
+                tmpl.flags & ItemFlags::IF_SPELL.bits(),
+                0,
+                "item template {id} ({}) unexpectedly sets IF_SPELL",
+                tmpl.get_name()
+            );
+        }
 
-        templates[2].used = core::constants::USE_ACTIVE;
-        templates[2].duration = 180;
-
-        let changed = GameState::normalize_legacy_spell_template_timers(&mut templates);
-        assert_eq!(changed, 1);
-        assert_eq!(templates[1].duration, 360);
-        assert_eq!(templates[2].duration, 180);
-    }
-
-    #[test]
-    fn clear_quest_progress_slots_only_touches_quest_slots_of_used_characters() {
-        let mut characters = vec![core::types::Character::default(); 2];
-        characters[0].used = core::constants::USE_ACTIVE;
-        characters[0].future3 = [5; 12];
-        // Empty slot: left untouched.
-        characters[1].future3[7] = 9;
-
-        assert_eq!(
-            GameState::clear_quest_progress_slots(&mut characters, &[7, 8]),
-            1
-        );
-        let mut expected = [5; 12];
-        expected[7] = 0;
-        expected[8] = 0;
-        assert_eq!(characters[0].future3, expected);
-        assert_eq!(characters[1].future3[7], 9);
-    }
-
-    #[test]
-    fn clear_completion_scratch_slots_zeroes_nonzero_used_characters_only() {
-        let mut characters = vec![core::types::Character::default(); 3];
-
-        characters[0].used = core::constants::USE_ACTIVE;
-        characters[0].future3[0] = 83_886_080;
-        characters[0].future3[1] = 42;
-
-        // Empty slot with garbage should be left untouched (nothing to migrate).
-        characters[1].future3[0] = 7;
-
-        // Used but already-zeroed character should not be counted as changed.
-        characters[2].used = core::constants::USE_ACTIVE;
-
-        let changed = GameState::clear_completion_scratch_slots(&mut characters);
-
-        // The helper returns the number of cleared *slots*, not characters.
-        // Character 0 has both future3[0] and future3[1] non-zero.
-        assert_eq!(changed, 2);
-        assert_eq!(characters[0].future3[0], 0);
-        assert_eq!(characters[0].future3[1], 0);
-        assert_eq!(characters[1].future3[0], 7);
-        assert_eq!(characters[2].future3[0], 0);
+        // Representative IF_USEDESTROY consumables and god weapons updated to 36 TPS ticks.
+        assert_eq!(seed.item_templates[135].duration, 360); // Strength Potion (10s)
+        assert_eq!(seed.item_templates[140].duration, 2160); // Yellow Flower (1m)
+        assert_eq!(seed.item_templates[267].duration, 60480); // Ratling Eye Essence (28m)
+        assert_eq!(seed.item_templates[635].duration, 129600); // Labyrinth Green Potion (60m)
+        assert_eq!(seed.item_templates[280].duration, 32400); // Skua's Bronze Dagger (15m)
+        assert_eq!(seed.item_templates[572].duration, 32400); // Purple One's Bronze Dagger (15m)
     }
 }
