@@ -34,30 +34,60 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
+use mag_core::autoloot::AutolootConfig;
 use mag_core::client_commands::ClientCommand;
-use mag_core::constants::{SERVER_MAPX, SERVER_MAPY};
+use mag_core::constants::{HOME_START_X, HOME_START_Y, SERVER_MAPX, SERVER_MAPY};
+use mag_core::depot::DepotActionKind;
 use mag_core::server_commands::{ServerCommand, ServerCommandData};
 use mag_core::skills::get_skill_name;
 use rand::Rng;
 use rand::SeedableRng;
 use rand::rngs::StdRng;
+use rand::seq::IndexedRandom;
 use tokio::io::{AsyncWriteExt, ReadHalf, WriteHalf};
-use tokio::sync::broadcast;
+use tokio::sync::{Semaphore, broadcast};
 use tokio::time::{Duration, MissedTickBehavior, interval};
+use tokio_rustls::TlsConnector;
 
 use crate::api_bootstrap::{BotCharacter, RateLimiter, bootstrap_client, mint_ticket};
-use crate::behavior::{BotProfile, pick_chat_message, pick_interact_target};
+use crate::behavior::{BotProfile, Persona, pick_chat_message, pick_interact_target};
 use crate::config::LoadTestConfig;
 use crate::login_gate::LoginGate;
 use crate::metrics::Metrics;
 use crate::net_impair;
 use crate::protocol::{FramedReader, GameStream, TlsGameStream};
+use crate::valkey_bootstrap::{SeededBot, ValkeyBootstrapper};
 use crate::world_view::WorldView;
+
+/// Shared bootstrap backend selected for the run (`api` vs `valkey`).
+#[derive(Clone)]
+pub enum BootstrapBackend {
+    /// Traditional HTTP account API bootstrap + ticket minting.
+    Api {
+        http: Arc<reqwest::Client>,
+        rate_limiter: Arc<RateLimiter>,
+    },
+    /// Pre-seeded Valkey bots + direct Valkey ticket minting.
+    Valkey {
+        bootstrapper: Arc<ValkeyBootstrapper>,
+        seeded: Arc<Vec<SeededBot>>,
+    },
+}
 
 /// Margin (in tiles) kept away from the map edges when picking a random
 /// dispersion `/goto` target, avoiding `usize` underflow in the server's
 /// fuzzy-placement logic (`God::transfer_char` tries the target ± 3 tiles).
 const DISPERSION_MARGIN: i32 = 20;
+
+/// Chebyshev radius around the Temple of Rebirth spawn point
+/// (`HOME_START_X`, `HOME_START_Y`) within which a bot is considered still
+/// crowding the spawn room (e.g. its initial `/goto` hit an unwalkable area or
+/// it died and respawned) and will retry dispersion.
+const SPAWN_CROWDING_RADIUS: i32 = 20;
+
+/// Minimum interval between dispersion `/goto` retries when a bot remains near
+/// the spawn point, staying well below the server's 1 say/sec limit.
+const DISPERSION_RETRY_INTERVAL: Duration = Duration::from_secs(3);
 
 // ---------------------------------------------------------------------------
 // Per-client state
@@ -80,9 +110,12 @@ struct ClientState {
     last_tick_instant: Option<Instant>,
     /// Milliseconds elapsed since the task started, used as CL_PING timestamp.
     start: Instant,
-    /// Whether the one-shot login dispersion sequence (god password + `/goto`)
+    /// Whether the initial login dispersion sequence (god password + `/goto`)
     /// has already been sent for this client.
     dispersion_done: bool,
+    /// When the most recent dispersion `/goto` was sent, used to throttle
+    /// retries if the bot is still (or back) near the shared spawn point.
+    last_dispersion_attempt: Option<Instant>,
     /// Tracked identity (class, sex, name) and server-reported skills.
     profile: BotProfile,
     /// Bot-side model of the visible map window (usable items, characters).
@@ -101,6 +134,7 @@ impl ClientState {
             last_tick_instant: None,
             start: Instant::now(),
             dispersion_done: false,
+            last_dispersion_attempt: None,
             profile: BotProfile::new(character),
             world: WorldView::new(),
         }
@@ -132,10 +166,11 @@ impl ClientState {
 pub async fn run(
     index: usize,
     config: Arc<LoadTestConfig>,
-    rate_limiter: Arc<RateLimiter>,
+    backend: BootstrapBackend,
+    tls_connector: Arc<TlsConnector>,
     login_gate: Arc<LoginGate>,
+    login_concurrency: Arc<Semaphore>,
     god_password: Arc<String>,
-    http: Arc<reqwest::Client>,
     metrics: Arc<Metrics>,
     mut shutdown: broadcast::Receiver<()>,
 ) {
@@ -152,41 +187,84 @@ pub async fn run(
         _ = shutdown.recv() => return,
     }
 
-    // Bootstrap: ensure account and character exist.
-    let bootstrap_result = bootstrap_client(index, &config, &http, &rate_limiter).await;
-    let (jwt, character) = match bootstrap_result {
-        Ok(v) => v,
-        Err(e) => {
-            log::warn!("Client {index}: bootstrap failed — {e:#}");
-            metrics.connect_errors.fetch_add(1, Ordering::Relaxed);
-            return;
-        }
-    };
+    let persona = Persona::for_index(index);
+
+    // Resolve character identity via either HTTP API or pre-seeded Valkey records.
+    let (character, api_jwt, valkey_bot): (BotCharacter, Option<String>, Option<SeededBot>) =
+        match &backend {
+            BootstrapBackend::Api { http, rate_limiter } => {
+                match bootstrap_client(index, &config, http, rate_limiter).await {
+                    Ok((jwt, ch)) => (ch, Some(jwt), None),
+                    Err(e) => {
+                        log::warn!("Client {index}: bootstrap failed — {e:#}");
+                        metrics.connect_errors.fetch_add(1, Ordering::Relaxed);
+                        return;
+                    }
+                }
+            }
+            BootstrapBackend::Valkey { seeded, .. } => match seeded.get(index) {
+                Some(bot) => (bot.character.clone(), None, Some(bot.clone())),
+                None => {
+                    log::warn!("Client {index}: missing pre-seeded Valkey bot record");
+                    metrics.connect_errors.fetch_add(1, Ordering::Relaxed);
+                    return;
+                }
+            },
+        };
     let character_id = character.id;
     metrics.record_class(character.class);
+    if config.behavior.use_personas {
+        metrics.record_persona(persona);
+    }
 
-    // Wait for exclusive access to the login sequence: only one client mints
-    // a ticket, connects, and completes the handshake at a time, and the
-    // next client's cooldown only starts once *this* client's login actually
-    // finishes (or fails) — see `LoginGate` for why a simpler "pre-scheduled
-    // slot" design can be defeated by shared downstream API rate-limit bursts.
+    // Bound simultaneous in-flight handshakes so fast ramps never trip the
+    // server's `MAX_PENDING_HANDSHAKES` / `MAX_PREAUTH_PLAYERS` caps, and
+    // optionally serialize logins via `LoginGate` when `login_stagger_secs > 0`.
+    let _login_permit = tokio::select! {
+        p = login_concurrency.acquire() => match p {
+            Ok(permit) => permit,
+            Err(_) => return,
+        },
+        _ = shutdown.recv() => return,
+    };
     let login_slot = tokio::select! {
         slot = login_gate.acquire() => slot,
         _ = shutdown.recv() => return,
     };
 
-    // Mint a fresh ticket just before connecting (30 s TTL).
-    let ticket = match mint_ticket(&jwt, character_id, &config, &http, &rate_limiter).await {
-        Ok(t) => t,
-        Err(e) => {
-            log::warn!("Client {index}: ticket mint failed — {e}");
-            metrics.connect_errors.fetch_add(1, Ordering::Relaxed);
-            return;
+    // Mint a fresh one-time ticket just before connecting.
+    let ticket = match (&backend, api_jwt.as_deref(), valkey_bot.as_ref()) {
+        (BootstrapBackend::Api { http, rate_limiter }, Some(jwt), _) => {
+            match mint_ticket(jwt, character_id, &config, http, rate_limiter).await {
+                Ok(t) => t,
+                Err(e) => {
+                    log::warn!("Client {index}: ticket mint failed — {e}");
+                    metrics.connect_errors.fetch_add(1, Ordering::Relaxed);
+                    return;
+                }
+            }
         }
+        (BootstrapBackend::Valkey { bootstrapper, .. }, _, Some(bot)) => {
+            match bootstrapper.mint_ticket(bot).await {
+                Ok(t) => t,
+                Err(e) => {
+                    log::warn!("Client {index}: Valkey ticket mint failed — {e:#}");
+                    metrics.connect_errors.fetch_add(1, Ordering::Relaxed);
+                    return;
+                }
+            }
+        }
+        _ => unreachable!("bootstrap backend matches resolved identity"),
     };
 
-    // Establish TLS connection.
-    let mut stream = match GameStream::connect(&config.server.host, config.server.port).await {
+    // Establish TLS connection using the shared connector.
+    let mut stream = match GameStream::connect_with_connector(
+        &tls_connector,
+        &config.server.host,
+        config.server.port,
+    )
+    .await
+    {
         Ok(s) => s,
         Err(e) => {
             log::warn!("Client {index}: connect failed — {e}");
@@ -204,23 +282,23 @@ pub async fn run(
 
     metrics.connected.fetch_add(1, Ordering::Relaxed);
     let connected_at = Instant::now();
-    log::info!(
-        "Client {index}: logged in (character_id={character_id} name={} class={:?} sex={:?})",
+    log::debug!(
+        "Client {index}: logged in (character_id={character_id} name={} class={:?} persona={})",
         character.name,
         character.class,
-        character.sex,
+        persona.as_str(),
     );
 
-    // The character has fully spawned into the world — release the gate so
-    // the next client's cooldown starts counting from now, giving this
-    // character time to move away from the spawn point.
+    // Release login gate and concurrency permit once the handshake finishes.
     drop(login_slot);
+    drop(_login_permit);
 
     // Split the TLS stream so reads and writes are independent.
     let (read_half, write_half) = tokio::io::split(stream.into_inner());
 
     game_loop(
         index,
+        persona,
         character,
         read_half,
         write_half,
@@ -235,7 +313,7 @@ pub async fn run(
         .total_client_connected_ms
         .fetch_add(connected_at.elapsed().as_millis() as u64, Ordering::Relaxed);
     metrics.disconnects.fetch_add(1, Ordering::Relaxed);
-    log::info!("Client {index}: disconnected");
+    log::debug!("Client {index}: disconnected");
 }
 
 // ---------------------------------------------------------------------------
@@ -245,6 +323,7 @@ pub async fn run(
 #[allow(clippy::too_many_arguments)]
 async fn game_loop(
     index: usize,
+    persona: Persona,
     character: BotCharacter,
     read_half: ReadHalf<TlsGameStream>,
     mut write_half: WriteHalf<TlsGameStream>,
@@ -280,54 +359,112 @@ async fn game_loop(
     let mut framed = FramedReader::new();
     let mut rng = StdRng::from_os_rng();
 
-    let mut move_timer = interval(Duration::from_millis(config.movement.interval_ms));
-    move_timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
-
-    // In-world behaviours. Each timer is built even when disabled (the
-    // select! guard skips it) so the branch set stays static. A small random
-    // phase offset per bot keeps hundreds of clients from firing in lockstep.
+    // Send one-time session setup packets matching a real client:
+    // upload grave autoloot preferences and set combat stance for hunters.
     let behavior = &config.behavior;
+    if behavior.combat.autoloot_graves {
+        let autoloot_bytes =
+            ClientCommand::new_autoloot_config(&AutolootConfig::default()).to_bytes();
+        let _ = write_half.write_all(&autoloot_bytes).await;
+        metrics
+            .bytes_out
+            .fetch_add(autoloot_bytes.len() as u64, Ordering::Relaxed);
+        metrics.pkts_out.fetch_add(1, Ordering::Relaxed);
+    }
+    if behavior.combat.enabled && (!behavior.use_personas || persona == Persona::Hunter) {
+        let mode_bytes = ClientCommand::new_mode(2).to_bytes();
+        let _ = write_half.write_all(&mode_bytes).await;
+        metrics
+            .bytes_out
+            .fetch_add(mode_bytes.len() as u64, Ordering::Relaxed);
+        metrics.pkts_out.fetch_add(1, Ordering::Relaxed);
+    }
+
+    // Persona-scaled movement cadence & radius.
+    let (move_interval_ms, move_radius, does_move) = if behavior.use_personas {
+        match persona {
+            Persona::Hunter => (
+                config.movement.interval_ms.clamp(2_000, 4_500),
+                config.movement.radius.min(12),
+                true,
+            ),
+            Persona::TownSocial => (
+                (config.movement.interval_ms * 2).clamp(4_500, 9_000),
+                config.movement.radius.min(10),
+                true,
+            ),
+            Persona::Explorer => (
+                (config.movement.interval_ms / 2).clamp(1_500, 3_000),
+                config.movement.radius.max(16),
+                true,
+            ),
+            Persona::TownIdle => (config.movement.interval_ms.max(15_000), 0, false),
+        }
+    } else {
+        (config.movement.interval_ms, config.movement.radius, true)
+    };
+
+    let mut move_timer = phased_interval(move_interval_ms, &mut rng);
+    let mut combat_timer = phased_interval(behavior.combat.interval_ms, &mut rng);
     let mut cast_timer = phased_interval(behavior.cast.interval_ms, &mut rng);
     let mut chat_timer = phased_interval(behavior.chat.interval_ms, &mut rng);
     let mut interact_timer = phased_interval(behavior.interact.interval_ms, &mut rng);
 
     let ping_interval_ms = (config.ping.interval_secs * 1000.0) as u64;
-    let mut ping_timer = interval(Duration::from_millis(ping_interval_ms.max(1)));
-    ping_timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    // Delay first ping until we have at least one server tick.
-    ping_timer.reset();
+    let mut ping_timer = phased_interval(ping_interval_ms.max(1), &mut rng);
 
-    // Periodic slash-commands (`[[commands]]`): each entry fires on its own
-    // interval, tracked as an absolute due-time so entries with different
-    // periods don't need one `select!` branch each (which would require a
-    // fixed, compile-time-known count). Checked on a fine-grained shared
-    // tick; see `maybe_send_commands`.
+    // Periodic slash-commands (`[[commands]]`) with randomized initial phase so
+    // bots never fire `/who` or `/rank` in synchronized waves.
     let now = Instant::now();
     let mut command_due: Vec<Instant> = config
         .commands
         .iter()
-        .map(|c| now + Duration::from_secs_f64(c.interval_secs.max(0.0)))
+        .map(|c| {
+            let period = c.interval_secs.max(1.0);
+            let initial_delay = rng.random_range(0.0..period);
+            now + Duration::from_secs_f64(initial_delay)
+        })
         .collect();
-    let mut command_timer = interval(Duration::from_millis(100));
+    let mut command_timer = interval(Duration::from_millis(500));
     command_timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
+    let mut anchor_pos: Option<(i16, i16)> = None;
+    let mut active_target: Option<u16> = None;
+    let mut graceful_shutdown = false;
+
     'main: loop {
-        // Precompute flag so the borrow checker is happy inside select!
         let has_position = state.self_x.is_some();
+        if has_position && anchor_pos.is_none() {
+            anchor_pos = Some((state.self_x.unwrap(), state.self_y.unwrap()));
+        }
+
         let ping_enabled = config.ping.enabled && state.client_ticker > 0;
-        let cast_enabled = behavior.cast.enabled && has_position;
-        let chat_enabled = behavior.chat.enabled && has_position;
-        let interact_enabled = behavior.interact.enabled && has_position;
+        let combat_enabled = behavior.combat.enabled
+            && has_position
+            && (!behavior.use_personas || persona == Persona::Hunter);
+        let cast_enabled = behavior.cast.enabled
+            && has_position
+            && (!behavior.use_personas || matches!(persona, Persona::Hunter | Persona::Explorer));
+        let chat_enabled = behavior.chat.enabled
+            && has_position
+            && (!behavior.use_personas || persona != Persona::Explorer);
+        let interact_enabled = behavior.interact.enabled
+            && has_position
+            && (!behavior.use_personas
+                || matches!(persona, Persona::TownSocial | Persona::Explorer));
 
         tokio::select! {
-            // Shutdown signal
-            _ = shutdown.recv() => break 'main,
+            // Shutdown signal — send graceful CmdExit + TLS close_notify.
+            _ = shutdown.recv() => {
+                graceful_shutdown = true;
+                break 'main;
+            }
 
             // Inbound data from the background read task
             maybe_data = data_rx.recv() => {
                 let data = match maybe_data {
                     Some(d) => d,
-                    None => break 'main, // read task exited (server closed connection)
+                    None => break 'main,
                 };
 
                 framed.feed(&data);
@@ -338,9 +475,8 @@ async fn game_loop(
                             log::warn!("Client {index}: frame error — {e}");
                             break 'main;
                         }
-                        Ok(None) => break, // wait for more bytes
+                        Ok(None) => break,
                         Ok(Some(payload)) => {
-                            // Process server commands inside this frame.
                             if !payload.is_empty() {
                                 match FramedReader::split_commands(&payload) {
                                     Err(e) => {
@@ -354,7 +490,6 @@ async fn game_loop(
                                                 &mut state,
                                                 &metrics,
                                             );
-                                            // Check if process_command signalled disconnect.
                                             if state.client_ticker == u32::MAX {
                                                 break 'main;
                                             }
@@ -363,12 +498,8 @@ async fn game_loop(
                                 }
                             }
 
-                            // One frame = one server tick.
                             on_tick(index, &mut state, &mut write_half, &metrics).await;
 
-                            // One-shot login dispersion: fires exactly once, right after
-                            // the first confirmed world position, before normal periodic
-                            // movement continues below.
                             maybe_send_dispersion(
                                 index,
                                 &mut state,
@@ -384,24 +515,94 @@ async fn game_loop(
                 }
             }
 
+            // PvE Combat & Grave Auto-Loot (Hunters)
+            _ = combat_timer.tick(), if combat_enabled => {
+                if behavior.combat.autoloot_graves
+                    && let Some(&(gx, gy)) = state
+                        .world
+                        .graves_within(behavior.combat.loot_radius)
+                        .first()
+                {
+                    let cmd = ClientCommand::new_autoloot_graves(gx as i16, gy);
+                    send_impaired(index, &mut write_half, cmd, &config, &mut rng, &metrics).await;
+                    metrics.autoloots_sent.fetch_add(1, Ordering::Relaxed);
+                }
+
+                let monsters = state
+                    .world
+                    .hostile_monsters_within(behavior.combat.engage_radius);
+                if let Some(target) = monsters.first() {
+                    let ch_nr = target.ch_nr;
+                    active_target = Some(ch_nr);
+                    let cmd = ClientCommand::new_attack(u32::from(ch_nr));
+                    send_impaired(index, &mut write_half, cmd, &config, &mut rng, &metrics).await;
+                    metrics.attacks_sent.fetch_add(1, Ordering::Relaxed);
+
+                    if behavior.cast.enabled
+                        && behavior.cast.allow_hostile
+                        && let Some(c) = state.profile.pick_offensive_cast(u32::from(ch_nr), &mut rng)
+                    {
+                        let skill_cmd = ClientCommand::new_skill(
+                            c.skill as u32,
+                            c.target,
+                            u32::from(state.profile.braveness),
+                        );
+                        send_impaired(
+                            index,
+                            &mut write_half,
+                            skill_cmd,
+                            &config,
+                            &mut rng,
+                            &metrics,
+                        )
+                        .await;
+                        metrics.casts_sent.fetch_add(1, Ordering::Relaxed);
+                    }
+                } else {
+                    active_target = None;
+                }
+            }
+
             // Periodic movement
             _ = move_timer.tick(), if has_position => {
+                if !does_move {
+                    if let Some(peer) = state.world.friendly_chars_within(8).choose(&mut rng) {
+                        let cmd = ClientCommand::new_look(u32::from(peer.ch_nr));
+                        send_impaired(index, &mut write_half, cmd, &config, &mut rng, &metrics).await;
+                        metrics.looks_sent.fetch_add(1, Ordering::Relaxed);
+                    } else {
+                        let (x, y) = (state.self_x.unwrap(), state.self_y.unwrap());
+                        let dx: i16 = rng.random_range(-1..=1);
+                        let dy: i16 = rng.random_range(-1..=1);
+                        if dx != 0 || dy != 0 {
+                            let cmd = ClientCommand::new_turn(x.saturating_add(dx), i32::from(y.saturating_add(dy)));
+                            send_impaired(index, &mut write_half, cmd, &config, &mut rng, &metrics).await;
+                        }
+                    }
+                    continue;
+                }
+
+                if behavior.use_personas && persona == Persona::Hunter && active_target.is_some() {
+                    continue;
+                }
+
                 let (x, y) = (state.self_x.unwrap(), state.self_y.unwrap());
-                let radius = config.movement.radius;
-                let dx: i16 = rng.random_range(-radius..=radius);
-                let dy: i16 = rng.random_range(-radius..=radius);
-                let tx = x.saturating_add(dx);
-                let ty = y.saturating_add(dy);
-                let cmd = ClientCommand::new_move(tx, i32::from(ty));
-                send_impaired(
-                    index,
-                    &mut write_half,
-                    cmd,
-                    &config,
-                    &mut rng,
-                    &metrics,
-                )
-                .await;
+                let (base_x, base_y) = if behavior.use_personas && persona != Persona::Explorer {
+                    let (ax, ay) = anchor_pos.unwrap_or((x, y));
+                    let dist = (i32::from(x) - i32::from(ax))
+                        .abs()
+                        .max((i32::from(y) - i32::from(ay)).abs());
+                    if dist > 28 { (ax, ay) } else { (x, y) }
+                } else {
+                    (x, y)
+                };
+
+                let dx: i16 = rng.random_range(-move_radius..=move_radius);
+                let dy: i16 = rng.random_range(-move_radius..=move_radius);
+                let tx = base_x.saturating_add(dx).clamp(20, SERVER_MAPX as i16 - 20);
+                let ty = i32::from(base_y.saturating_add(dy)).clamp(20, SERVER_MAPY - 20);
+                let cmd = ClientCommand::new_move(tx, ty);
+                send_impaired(index, &mut write_half, cmd, &config, &mut rng, &metrics).await;
             }
 
             // Periodic ping
@@ -411,15 +612,7 @@ async fn game_loop(
                 let elapsed_ms = state.start.elapsed().as_millis() as u32;
                 state.ping_times.insert(seq, Instant::now());
                 let cmd = ClientCommand::new_ping(seq, elapsed_ms);
-                send_impaired(
-                    index,
-                    &mut write_half,
-                    cmd,
-                    &config,
-                    &mut rng,
-                    &metrics,
-                )
-                .await;
+                send_impaired(index, &mut write_half, cmd, &config, &mut rng, &metrics).await;
             }
 
             // Periodic slash-commands (`[[commands]]`)
@@ -429,14 +622,24 @@ async fn game_loop(
                     &config,
                     &mut command_due,
                     &mut write_half,
+                    &mut rng,
                     &metrics,
                 )
                 .await;
             }
 
-            // Periodic spell casting (`[behavior.cast]`)
+            // Periodic healing, aura maintenance, and self-buff casting
             _ = cast_timer.tick(), if cast_enabled => {
-                let choice = state.profile.pick_cast(&state.world, behavior.cast.allow_hostile, &mut rng);
+                let choice = if behavior.use_personas {
+                    state
+                        .profile
+                        .pick_heal_cast()
+                        .or_else(|| state.profile.pick_buff_cast(&mut rng))
+                } else {
+                    state
+                        .profile
+                        .pick_cast(&state.world, behavior.cast.allow_hostile, &mut rng)
+                };
                 match choice {
                     Some(c) => {
                         let cmd = ClientCommand::new_skill(
@@ -470,8 +673,41 @@ async fn game_loop(
                 }
             }
 
-            // Periodic environment interaction (`[behavior.interact]`)
+            // Periodic world interaction
             _ = interact_timer.tick(), if interact_enabled => {
+                if behavior.use_personas && persona == Persona::TownSocial {
+                    let roll: u8 = rng.random_range(0..10);
+                    if roll < 4
+                        && let Some(peer) = state.world.friendly_chars_within(10).choose(&mut rng)
+                    {
+                        let cmd = ClientCommand::new_look(u32::from(peer.ch_nr));
+                        send_impaired(index, &mut write_half, cmd, &config, &mut rng, &metrics).await;
+                        metrics.looks_sent.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    } else if roll < 6
+                        && let Some(&(ix, iy)) = state.world.ground_items_within(8).choose(&mut rng)
+                    {
+                        let cmd = ClientCommand::new_look_item(ix as i16, iy);
+                        send_impaired(index, &mut write_half, cmd, &config, &mut rng, &metrics).await;
+                        metrics.looks_sent.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    } else if roll == 6 {
+                        let cmd = ClientCommand::new_depot_action(DepotActionKind::SelectTab, 0);
+                        send_impaired(index, &mut write_half, cmd, &config, &mut rng, &metrics).await;
+                        metrics.interacts_sent.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    }
+                } else if behavior.use_personas
+                    && persona == Persona::Explorer
+                    && rng.random_bool(0.25)
+                    && let Some(&(ix, iy)) = state.world.ground_items_within(4).choose(&mut rng)
+                {
+                    let cmd = ClientCommand::new_pickup(ix as i16, iy);
+                    send_impaired(index, &mut write_half, cmd, &config, &mut rng, &metrics).await;
+                    metrics.interacts_sent.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
+
                 match pick_interact_target(&state.world, behavior.interact.radius, &mut rng) {
                     Some((x, y)) => {
                         log::debug!("Client {index}: using item at {x},{y}");
@@ -485,6 +721,12 @@ async fn game_loop(
                 }
             }
         }
+    }
+
+    if graceful_shutdown {
+        let exit_bytes = ClientCommand::new_exit().to_bytes();
+        let _ = write_half.write_all(&exit_bytes).await;
+        let _ = write_half.shutdown().await;
     }
 }
 
@@ -553,6 +795,32 @@ fn process_command(index: usize, cmd_bytes: &[u8], state: &mut ClientState, metr
             values,
         } => {
             state.profile.set_attrib(attrib, &values);
+        }
+        ServerCommandData::SetCharHp { values } => {
+            state.profile.set_hp_max(&values);
+        }
+        ServerCommandData::SetCharEndur { values } => {
+            state.profile.set_end_max(&values);
+        }
+        ServerCommandData::SetCharMana { values } => {
+            state.profile.set_mana_max(&values);
+        }
+        ServerCommandData::SetCharAHP { value } => {
+            state.profile.hp_cur = value;
+        }
+        ServerCommandData::SetCharAEnd { value } => {
+            state.profile.end_cur = value;
+        }
+        ServerCommandData::SetCharAMana { value } => {
+            state.profile.mana_cur = value;
+        }
+        ServerCommandData::SetCharSpell {
+            index: slot,
+            active,
+            skill_nr,
+            ..
+        } => {
+            state.profile.set_active_spell(slot, active, skill_nr);
         }
         ServerCommandData::Pong { seq, .. } => {
             if let Some(sent_at) = state.ping_times.remove(&seq) {
@@ -645,20 +913,30 @@ async fn send_impaired(
     metrics.pkts_out.fetch_add(1, Ordering::Relaxed);
 }
 
-/// Sends the one-shot login dispersion sequence exactly once per client.
+/// Returns whether `(x, y)` lies within [`SPAWN_CROWDING_RADIUS`] tiles of the
+/// shared starting spawn point (`HOME_START_X`, `HOME_START_Y`).
+fn is_near_start_spawn(x: i16, y: i16) -> bool {
+    let dx = (i32::from(x) - HOME_START_X).abs();
+    let dy = (i32::from(y) - HOME_START_Y).abs();
+    dx.max(dy) <= SPAWN_CROWDING_RADIUS
+}
+
+/// Sends the login dispersion sequence and retries `/goto` if the bot remains
+/// (or respawns after death) near the shared starting spawn room.
 ///
 /// The first time a world position is known (`state.self_x.is_some()`) and
 /// dispersion is enabled, this says the god password (granting God/Imp flags
 /// server-side) and then `/goto`s a random in-bounds map location, so the
 /// character moves away from the crowded shared spawn point before normal
-/// periodic movement takes over. No-op (and cheap to call every frame) once
-/// `state.dispersion_done` is set or dispersion is disabled/unconfigured.
+/// periodic movement takes over. If a `/goto` target was unwalkable or the bot
+/// later dies and respawns at the Temple of Rebirth, it retries `/goto` every
+/// [`DISPERSION_RETRY_INTERVAL`] until it leaves the spawn area.
 ///
 /// # Arguments
 ///
 /// * `index` - Bot index, used in log messages.
 /// * `state` - Mutable per-client state; consulted for the current position
-///   and updated to mark dispersion as done.
+///   and updated to track dispersion attempts.
 /// * `write_half` - Write half of the TLS connection to send packets on.
 /// * `config` - Shared load-test configuration (`movement.enable_dispersion`).
 /// * `god_password` - God password to say; dispersion is skipped when empty.
@@ -673,29 +951,56 @@ async fn maybe_send_dispersion(
     rng: &mut StdRng,
     metrics: &Metrics,
 ) {
-    if state.dispersion_done || god_password.is_empty() || !config.movement.enable_dispersion {
+    if god_password.is_empty() || !config.movement.enable_dispersion {
         return;
     }
-    if state.self_x.is_none() {
+    let (Some(x), Some(y)) = (state.self_x, state.self_y) else {
+        return;
+    };
+
+    let now = Instant::now();
+    if !state.dispersion_done {
+        // Mark done immediately so the god password is only sent once.
+        state.dispersion_done = true;
+        state.last_dispersion_attempt = Some(now);
+
+        let (tx, ty) = random_dispersion_target(rng);
+        let goto_text = format!("/goto {tx} {ty}");
+
+        let ok = send_say_text(write_half, god_password, metrics).await
+            && send_say_text(write_half, &goto_text, metrics).await;
+
+        if ok {
+            metrics.dispersion_sent.fetch_add(1, Ordering::Relaxed);
+            log::info!("Client {index}: dispersion — said god password, /goto {tx} {ty}");
+        } else {
+            metrics.dispersion_errors.fetch_add(1, Ordering::Relaxed);
+            log::warn!("Client {index}: dispersion send failed");
+        }
         return;
     }
 
-    // Mark done immediately so this only ever fires once, even if this
-    // function runs again before the sends below complete.
-    state.dispersion_done = true;
+    // If the initial `/goto` hit an unwalkable area or the bot died and
+    // respawned at the Temple of Rebirth, keep retrying `/goto` so the small
+    // spawn room does not fill up and block subsequent logins with `NoRoom`.
+    if !is_near_start_spawn(x, y) {
+        return;
+    }
+    if state
+        .last_dispersion_attempt
+        .is_some_and(|last| now.duration_since(last) < DISPERSION_RETRY_INTERVAL)
+    {
+        return;
+    }
 
+    state.last_dispersion_attempt = Some(now);
     let (tx, ty) = random_dispersion_target(rng);
     let goto_text = format!("/goto {tx} {ty}");
-
-    let ok = send_say_text(write_half, god_password, metrics).await
-        && send_say_text(write_half, &goto_text, metrics).await;
-
-    if ok {
-        metrics.dispersion_sent.fetch_add(1, Ordering::Relaxed);
-        log::info!("Client {index}: dispersion — said god password, /goto {tx} {ty}");
+    if send_say_text(write_half, &goto_text, metrics).await {
+        log::debug!("Client {index}: re-dispersing from ({x},{y}) -> /goto {tx} {ty}");
     } else {
         metrics.dispersion_errors.fetch_add(1, Ordering::Relaxed);
-        log::warn!("Client {index}: dispersion send failed");
+        log::warn!("Client {index}: re-dispersion send failed");
     }
 }
 
@@ -779,6 +1084,7 @@ async fn maybe_send_commands(
     config: &LoadTestConfig,
     command_due: &mut [Instant],
     write_half: &mut WriteHalf<TlsGameStream>,
+    rng: &mut StdRng,
     metrics: &Metrics,
 ) {
     let now = Instant::now();
@@ -786,7 +1092,9 @@ async fn maybe_send_commands(
         if now < command_due[i] {
             continue;
         }
-        command_due[i] = now + Duration::from_secs_f64(entry.interval_secs.max(0.0));
+        let base = entry.interval_secs.max(1.0);
+        let jittered = base * rng.random_range(0.75..=1.25);
+        command_due[i] = now + Duration::from_secs_f64(jittered);
 
         if send_say_text(write_half, &entry.command, metrics).await {
             metrics.commands_sent.fetch_add(1, Ordering::Relaxed);

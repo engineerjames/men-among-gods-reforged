@@ -14,16 +14,20 @@
 //! * `SV_SETORIGIN` gives the world coordinate of grid tile `(0, 0)`; the
 //!   player always sits at the grid centre.
 
-use mag_core::constants::{ISCHAR, ISUSABLE, TILEX, TILEY};
+use mag_core::constants::{DANGER_GLYPH_MASK, IS_GRAVE, ISCHAR, ISITEM, ISUSABLE, TILEX, TILEY};
 use mag_core::server_commands::{ServerCommand, ServerCommandData, ServerCommandType};
 
 /// Per-tile state the bot cares about.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ViewTile {
-    /// Display flags (`ISUSABLE`, `ISITEM`, `ISCHAR`, ...) from `flags1`.
+    /// Display flags (`ISUSABLE`, `ISITEM`, `ISCHAR`, `IS_GRAVE`, ...) from `flags1`.
     pub flags: u32,
+    /// Secondary display flags (`DANGER_GLYPH_MASK`, ...) from `flags2`.
+    pub flags2: u32,
     /// Server character number standing on this tile (0 = none).
     pub ch_nr: u16,
+    /// Visible character health percentage (0..=100) when available.
+    pub ch_proz: u8,
 }
 
 /// A visible character on the map window, in world coordinates.
@@ -35,6 +39,13 @@ pub struct VisibleChar {
     pub x: i32,
     /// World Y coordinate.
     pub y: i32,
+    /// Whether the server attached a hostile danger glyph (`DANGER_GLYPH_MASK`).
+    ///
+    /// Players, friendly merchants, and corpses never carry a danger glyph;
+    /// hostile monsters that aggro on sight or are targeting the bot do.
+    pub is_hostile_npc: bool,
+    /// Reported health percentage (0..=100, or 0 when hidden).
+    pub hp_pct: u8,
 }
 
 /// Bot-side view of the `TILEX x TILEY` map window around the player.
@@ -108,9 +119,18 @@ impl WorldView {
                 off,
                 absolute_tile_index,
                 flags1,
+                flags2,
                 ch_nr,
+                ch_proz,
                 ..
-            } => self.apply_set_map(*off, *absolute_tile_index, *flags1, *ch_nr),
+            } => self.apply_set_map_full(
+                *off,
+                *absolute_tile_index,
+                *flags1,
+                *flags2,
+                *ch_nr,
+                *ch_proz,
+            ),
             ServerCommandData::SetOrigin { x, y } => self.set_origin(*x, *y),
             _ => {}
         }
@@ -126,20 +146,28 @@ impl WorldView {
         self.origin = Some((x, y));
     }
 
-    /// Applies an `SV_SETMAP` update to a single tile.
-    ///
-    /// # Arguments
-    ///
-    /// * `off` - Delta offset from the previous target tile (0 = absolute).
-    /// * `absolute_tile_index` - Flat tile index used when `off == 0`.
-    /// * `flags1` - New display flags, if present in the packet.
-    /// * `ch_nr` - New character number, if present in the packet.
+    /// Applies an `SV_SETMAP` update to a single tile (convenience wrapper
+    /// without `flags2` / `ch_proz`).
+    #[cfg(test)]
     pub fn apply_set_map(
         &mut self,
         off: u8,
         absolute_tile_index: Option<u16>,
         flags1: Option<u32>,
         ch_nr: Option<u16>,
+    ) {
+        self.apply_set_map_full(off, absolute_tile_index, flags1, None, ch_nr, None);
+    }
+
+    /// Applies an `SV_SETMAP` update including `flags2` (danger glyph) and `ch_proz`.
+    pub fn apply_set_map_full(
+        &mut self,
+        off: u8,
+        absolute_tile_index: Option<u16>,
+        flags1: Option<u32>,
+        flags2: Option<u32>,
+        ch_nr: Option<u16>,
+        ch_proz: Option<u8>,
     ) {
         let next_index = if off == 0 {
             absolute_tile_index
@@ -162,21 +190,19 @@ impl WorldView {
         if let Some(v) = flags1 {
             tile.flags = v;
         }
+        if let Some(v) = flags2 {
+            tile.flags2 = v;
+        }
         if let Some(v) = ch_nr {
             tile.ch_nr = v;
+        }
+        if let Some(v) = ch_proz {
+            tile.ch_proz = v;
         }
     }
 
     /// Lists world coordinates of tiles flagged `ISUSABLE` within `radius`
     /// (Chebyshev distance) of the player.
-    ///
-    /// # Arguments
-    ///
-    /// * `radius` - Maximum tile distance from the player.
-    ///
-    /// # Returns
-    ///
-    /// * World `(x, y)` pairs of usable items, empty if the origin is unknown.
     pub fn usable_tiles_within(&self, radius: i32) -> Vec<(i32, i32)> {
         self.tiles_within(radius, |t| t.flags & ISUSABLE != 0)
             .into_iter()
@@ -184,26 +210,70 @@ impl WorldView {
             .collect()
     }
 
+    /// Lists world coordinates of lootable tombstones (`IS_GRAVE`) within `radius`.
+    pub fn graves_within(&self, radius: i32) -> Vec<(i32, i32)> {
+        self.tiles_within(radius, |t| t.flags & IS_GRAVE != 0)
+            .into_iter()
+            .map(|(x, y, _)| (x, y))
+            .collect()
+    }
+
+    /// Lists world coordinates of ground items (`ISITEM`, excluding usable world
+    /// fixtures and graves) within `radius`.
+    pub fn ground_items_within(&self, radius: i32) -> Vec<(i32, i32)> {
+        self.tiles_within(radius, |t| {
+            (t.flags & ISITEM != 0) && (t.flags & (ISUSABLE | IS_GRAVE) == 0)
+        })
+        .into_iter()
+        .map(|(x, y, _)| (x, y))
+        .collect()
+    }
+
     /// Lists characters visible within `radius` of the player, excluding the
     /// player's own tile.
-    ///
-    /// # Arguments
-    ///
-    /// * `radius` - Maximum tile distance from the player.
-    ///
-    /// # Returns
-    ///
-    /// * Visible characters, empty if the origin is unknown.
     pub fn chars_within(&self, radius: i32) -> Vec<VisibleChar> {
         let centre = (TILEX / 2, TILEY / 2);
         self.tiles_within(radius, |t| t.ch_nr != 0 && t.flags & ISCHAR != 0)
             .into_iter()
             .filter(|&(_, _, idx)| idx != centre.0 + centre.1 * TILEX)
-            .map(|(x, y, idx)| VisibleChar {
-                ch_nr: self.tiles[idx].ch_nr,
-                x,
-                y,
+            .map(|(x, y, idx)| {
+                let tile = self.tiles[idx];
+                VisibleChar {
+                    ch_nr: tile.ch_nr,
+                    x,
+                    y,
+                    is_hostile_npc: (tile.flags2 & DANGER_GLYPH_MASK) != 0,
+                    hp_pct: tile.ch_proz,
+                }
             })
+            .collect()
+    }
+
+    /// Lists hostile monsters (`DANGER_GLYPH_MASK != 0`) within `radius`, sorted
+    /// closest-first by Chebyshev distance to the player.
+    pub fn hostile_monsters_within(&self, radius: i32) -> Vec<VisibleChar> {
+        let Some((sx, sy)) = self.self_pos() else {
+            return Vec::new();
+        };
+        let mut monsters: Vec<VisibleChar> = self
+            .chars_within(radius)
+            .into_iter()
+            .filter(|c| c.is_hostile_npc)
+            .collect();
+        monsters.sort_by_key(|c| {
+            (c.x - i32::from(sx))
+                .abs()
+                .max((c.y - i32::from(sy)).abs())
+        });
+        monsters
+    }
+
+    /// Lists non-hostile visible characters (other players, friendly NPCs/merchants)
+    /// within `radius`, excluding the bot's own tile.
+    pub fn friendly_chars_within(&self, radius: i32) -> Vec<VisibleChar> {
+        self.chars_within(radius)
+            .into_iter()
+            .filter(|c| !c.is_hostile_npc)
             .collect()
     }
 
@@ -375,16 +445,37 @@ mod tests {
         let c = centre_index() as usize;
         view.tiles[c] = ViewTile {
             flags: ISCHAR,
+            flags2: 0,
             ch_nr: 7,
+            ch_proz: 100,
         };
         view.tiles[c + 1] = ViewTile {
             flags: ISCHAR,
+            flags2: DANGER_GLYPH_MASK,
             ch_nr: 8,
+            ch_proz: 80,
         };
         let chars = view.chars_within(3);
         assert_eq!(chars.len(), 1);
         assert_eq!(chars[0].ch_nr, 8);
+        assert!(chars[0].is_hostile_npc);
         assert_eq!(chars[0].x, TILEX as i32 / 2 + 1);
+        assert_eq!(view.hostile_monsters_within(3).len(), 1);
+        assert!(view.friendly_chars_within(3).is_empty());
+    }
+
+    #[test]
+    fn graves_and_ground_items_are_classified_separately() {
+        let mut view = WorldView::new();
+        view.origin = Some((100, 100));
+        let c = centre_index() as usize;
+        view.tiles[c + 1].flags = ISITEM | IS_GRAVE;
+        view.tiles[c + 2].flags = ISITEM;
+        view.tiles[c + 3].flags = ISITEM | ISUSABLE;
+
+        assert_eq!(view.graves_within(5).len(), 1);
+        assert_eq!(view.ground_items_within(5).len(), 1);
+        assert_eq!(view.usable_tiles_within(5).len(), 1);
     }
 
     #[test]
