@@ -5,17 +5,17 @@ use core::constants::{CharacterFlags, MAXPLAYER, OBUFSIZE, SPR_EMPTY, TBUFSIZE, 
 use core::logout_reasons::LogoutReason;
 use core::stat_buffer::StatisticsBuffer;
 use core::types::{ClientPlayer, Map};
-use std::collections::HashMap;
-use std::io::ErrorKind;
-use std::io::{Read, Write};
-use std::net::{Ipv4Addr, Shutdown, SocketAddrV4, TcpListener};
+use std::collections::{HashMap, VecDeque};
+use std::io::Write;
+use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::effect::EffectManager;
 use crate::game_state::GameState;
 use crate::god::God;
+use crate::network_io::{CloseReason, IoEvent, NetworkIoWorker, OutboundBatch};
 use crate::player::map::CMap;
 use crate::tls::{self, GameStream};
 use crate::{driver, player, populate};
@@ -30,16 +30,20 @@ use server::valkey::tick_worker::{
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 
 const GAME_SERVER_PORT: u16 = 5555;
-const GAME_LISTEN_BACKLOG: i32 = 5;
+const GAME_LISTEN_BACKLOG: i32 = 128;
 const LOGIN_RESOLUTION_TIMEOUT_TICKS: u32 = (core::constants::TICKS * 5) as u32;
 /// Total time a peer has to complete the TLS handshake.
 const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Most TLS handshakes in flight at once; extra connections are dropped.
 const MAX_PENDING_HANDSHAKES: usize = 64;
-/// Connections accepted per tick; bounds per-tick handshake crypto cost.
-const MAX_ACCEPTS_PER_TICK: usize = 4;
 /// Most player slots that may be held by connections not yet in `ST_NORMAL`.
 const MAX_PREAUTH_PLAYERS: usize = 64;
+/// Maximum buffered inbound bytes beyond `inbuf` before an abusive client is
+/// disconnected.
+const MAX_INBOUND_OVERFLOW_BYTES: usize = 4096;
+/// Grace window given to the I/O worker during server shutdown to flush final
+/// `SV_EXIT` frames before closing sockets.
+const NETWORK_SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_millis(250);
 
 /// zlib level for per-player tick payloads.
 ///
@@ -63,6 +67,9 @@ pub struct ServerPlayer {
     /// all incoming packets have 16 bytes max
     pub inbuf: [u8; 256],
     pub in_len: usize,
+    /// Overflow queue for bursts exceeding `inbuf` between ticks (empty in the
+    /// common case).
+    pub in_overflow: VecDeque<u8>,
 
     /// tick buffer for outgoing data before compression
     pub tbuf: Vec<u8>,
@@ -185,6 +192,7 @@ impl ServerPlayer {
             race: 0,
             inbuf: [0; 256],
             in_len: 0,
+            in_overflow: VecDeque::new(),
             tbuf: vec![0; 16 * TBUFSIZE],
             obuf: vec![0; OBUFSIZE],
             iptr: 0,
@@ -228,6 +236,50 @@ impl ServerPlayer {
             weather_tint: [0; 4],
             weather_flags: 0,
             autoloot: core::autoloot::AutolootConfig::default(),
+        }
+    }
+
+    /// Appends inbound bytes delivered by the network I/O worker into `inbuf`,
+    /// spilling any excess into `in_overflow`.
+    ///
+    /// # Arguments
+    ///
+    /// * `bytes` - Newly received plaintext bytes.
+    ///
+    /// # Returns
+    ///
+    /// * `true` if the bytes fit within the inbound overflow cap, or `false` if
+    ///   the peer exceeded `MAX_INBOUND_OVERFLOW_BYTES`.
+    pub fn push_inbound_bytes(&mut self, bytes: &[u8]) -> bool {
+        let mut offset = 0usize;
+        if self.in_overflow.is_empty() && self.in_len < self.inbuf.len() {
+            let take = (self.inbuf.len() - self.in_len).min(bytes.len());
+            self.inbuf[self.in_len..self.in_len + take].copy_from_slice(&bytes[..take]);
+            self.in_len += take;
+            offset = take;
+        }
+        let rest = &bytes[offset..];
+        if !rest.is_empty() {
+            if self.in_overflow.len().saturating_add(rest.len()) > MAX_INBOUND_OVERFLOW_BYTES {
+                return false;
+            }
+            self.in_overflow.extend(rest.iter().copied());
+        }
+        true
+    }
+
+    /// Tops up `inbuf` from `in_overflow` when overflow bytes are queued.
+    #[inline]
+    pub fn refill_inbuf(&mut self) {
+        if self.in_overflow.is_empty() {
+            return;
+        }
+        while self.in_len < self.inbuf.len() {
+            let Some(byte) = self.in_overflow.pop_front() else {
+                break;
+            };
+            self.inbuf[self.in_len] = byte;
+            self.in_len += 1;
         }
     }
 
@@ -310,20 +362,43 @@ fn kick_matching_ban_target(gs: &mut GameState, target: &BanTarget) -> usize {
 /// Holds the listener socket and timing state used by the main loop. Create
 /// with `Server::new()` and call `initialize()` prior to running ticks.
 pub struct Server {
-    sock: Option<TcpListener>,
     last_tick_time: Option<Instant>,
 
     /// TLS configuration (loaded from `SERVER_TLS_CERT` / `SERVER_TLS_KEY`).
     tls_config: Option<Arc<rustls::ServerConfig>>,
 
-    /// Accepted connections whose TLS handshake is still in progress.
-    pending_tls: Vec<tls::PendingTls>,
+    /// Background event-driven (`mio`) network/TLS I/O worker.
+    network_io: Option<NetworkIoWorker>,
+
+    /// Active offloaded `conn_id` currently bound to each player slot
+    /// (`0` = no offloaded connection in that slot).
+    slot_conn_ids: Vec<u64>,
+
+    /// Reverse lookup from active offloaded `conn_id` to player slot index.
+    conn_to_slot: HashMap<u64, usize>,
+
+    /// Connections rejected during accept (e.g. `MAXPLAYER` or preauth cap)
+    /// queued to be closed on the next outbound batch.
+    pending_io_closes: Vec<u64>,
+
+    /// Sequence number assigned to the next outbound I/O batch.
+    next_io_batch_seq: u64,
+
+    /// Sequence number of the batch currently being submitted by the I/O
+    /// worker (pipelining depth = 1).
+    in_flight_io_batch_seq: Option<u64>,
+
+    /// Cleared `OutboundBatch` recycled from the I/O worker for reuse.
+    spare_io_batch: Option<OutboundBatch>,
 
     /// Tick rate performance statistics buffer.
     tick_perf_stats: StatisticsBuffer<f32>,
 
-    /// Network I/O performance statistics buffer.
+    /// Tick-thread network I/O handoff time statistics buffer (ms).
     net_io_perf_stats: StatisticsBuffer<f32>,
+
+    /// Background I/O worker batch submission time statistics buffer (ms).
+    io_worker_perf_stats: StatisticsBuffer<f32>,
 
     /// Measurement interval in ticks for performance statistics.
     measurement_interval: u32,
@@ -381,12 +456,18 @@ impl Server {
     /// * A new instance configured by `new`.
     pub fn new() -> Self {
         Server {
-            sock: None,
             last_tick_time: None,
             tls_config: None,
-            pending_tls: Vec::new(),
+            network_io: None,
+            slot_conn_ids: vec![0; MAXPLAYER],
+            conn_to_slot: HashMap::new(),
+            pending_io_closes: Vec::new(),
+            next_io_batch_seq: 1,
+            in_flight_io_batch_seq: None,
+            spare_io_batch: Some(OutboundBatch::new()),
             tick_perf_stats: StatisticsBuffer::new(100),
             net_io_perf_stats: StatisticsBuffer::new(100),
+            io_worker_perf_stats: StatisticsBuffer::new(100),
             measurement_interval: 20,
             background_saver: None,
             live_status_publisher: None,
@@ -575,13 +656,20 @@ impl Server {
         gs.globals.set_dirty(true);
 
         // Create and configure TCP socket after the world is initialized and
-        // ready to serve clients (matching server.cpp socket setup).
+        // ready to serve clients, then hand it to the background `mio` I/O
+        // worker so accept, TLS handshakes, and socket I/O stay off the tick thread.
         let listener =
             bind_game_listener_at(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, GAME_SERVER_PORT))?;
-
-        self.sock = Some(listener);
+        let network_io = NetworkIoWorker::spawn(
+            listener,
+            self.tls_config.clone(),
+            TLS_HANDSHAKE_TIMEOUT,
+            MAX_PENDING_HANDSHAKES,
+            OBUFSIZE,
+        )?;
+        self.network_io = Some(network_io);
         log::info!("Socket bound to port {}", GAME_SERVER_PORT);
-        log::info!("TLS enabled — accepting encrypted connections on port 5555");
+        log::info!("TLS enabled — background mio network I/O worker listening on port 5555");
 
         // Always spawn the background Valkey saver.
         log::info!("Starting background Valkey saver thread...");
@@ -624,6 +712,11 @@ impl Server {
         if self.last_tick_time.is_none() {
             self.last_tick_time = Some(Instant::now());
         }
+
+        // Drain any inbound packets/accepts/closes already collected by the
+        // background I/O worker so commands arriving during sleep are handled
+        // in this tick rather than waiting an extra tick.
+        self.drain_network_events(gs);
 
         let now = Instant::now();
         let last_time = self.last_tick_time.unwrap();
@@ -680,9 +773,8 @@ impl Server {
             }
         }
 
-        // Handle network I/O every scheduling tick.
-        // Limiting this to every Nth game tick introduces noticeable input lag
-        // and delayed map/tick packet delivery.
+        // Hand off outbound frames to the background I/O worker (enforcing the
+        // 1-tick pipeline bound) and drain any newly arrived worker events.
         let pre_io_time = Instant::now();
         core::measure!(self.handle_network_io(gs));
 
@@ -701,6 +793,16 @@ impl Server {
                 io_duration,
                 self.net_io_perf_stats.stats().max,
             );
+
+            let worker_stats = self.io_worker_perf_stats.stats();
+            if worker_stats.max > 0.0 {
+                log::info!(
+                    target: "perf",
+                    "Network I/O worker batch time: {:.2} ms (max: {:.2} ms)",
+                    worker_stats.mean,
+                    worker_stats.max,
+                );
+            }
         }
 
         // Sleep for remaining time until next tick
@@ -792,6 +894,7 @@ impl Server {
 
                 // Process all pending commands (16 bytes each)
                 loop {
+                    gs.players[n].refill_inbuf();
                     if gs.players[n].in_len < 16 || gs.players[n].sock.is_none() {
                         break;
                     }
@@ -2191,88 +2294,282 @@ impl Server {
         }
     }
 
-    /// Accept new connections and perform per-player network IO.
+    /// Flushes any final outbound frames (such as `SV_EXIT` queued during
+    /// shutdown logout) and stops the background network I/O thread cleanly.
     ///
-    /// Accepts up to `MAX_ACCEPTS_PER_TICK` new TCP connections, advances
-    /// pending TLS handshakes without blocking, and hands completed ones to
-    /// `new_player`. For existing connections, it calls `rec_player` and
-    /// `send_player` to handle receive and send activity.
+    /// Safe to call multiple times or when the network worker was never started.
+    ///
+    /// # Arguments
+    ///
+    /// * `gs` - Mutable reference to the unified game state.
+    pub fn shutdown_network_io(&mut self, gs: &mut GameState) {
+        if self.network_io.is_none() {
+            return;
+        }
+        self.drain_network_events(gs);
+        self.wait_for_in_flight_batch(gs);
+        self.submit_outbound_batch(gs);
+        if let Some(mut worker) = self.network_io.take() {
+            log::info!("Stopping network I/O worker...");
+            worker.shutdown(NETWORK_SHUTDOWN_DRAIN_TIMEOUT);
+            log::info!("Network I/O worker stopped.");
+        }
+        self.in_flight_io_batch_seq = None;
+        self.conn_to_slot.clear();
+        self.slot_conn_ids.fill(0);
+        self.pending_io_closes.clear();
+    }
+
+    /// Synchronizes offloaded network I/O for this tick.
+    ///
+    /// 1. Drains any newly arrived events from the background I/O worker.
+    /// 2. Enforces the 1-tick pipeline bound by waiting for the previous
+    ///    tick's batch submission ack if it is still in flight (0 ms under
+    ///    normal load because the worker finishes long before the next tick).
+    /// 3. Packages all queued `obuf` bytes and tick-thread disconnects into a
+    ///    single recycled [`OutboundBatch`] and hands it to the worker.
     ///
     /// # Arguments
     ///
     /// * `gs` - Mutable reference to the unified game state.
     fn handle_network_io(&mut self, gs: &mut GameState) {
-        if let (Some(listener), Some(config)) = (&self.sock, &self.tls_config) {
-            for _ in 0..MAX_ACCEPTS_PER_TICK {
-                match listener.accept() {
-                    Ok((stream, addr)) => {
-                        if self.pending_tls.len() >= MAX_PENDING_HANDSHAKES {
-                            log::warn!(
-                                "Dropping connection from {addr}: too many pending TLS handshakes"
-                            );
-                            continue;
-                        }
-                        log::info!("New connection from {}", addr);
-                        tls::configure_accepted_tcp_stream(&stream);
-                        match tls::PendingTls::new(
-                            stream,
-                            addr,
-                            config.clone(),
-                            TLS_HANDSHAKE_TIMEOUT,
-                        ) {
-                            Ok(pending) => self.pending_tls.push(pending),
-                            Err(e) => log::warn!("TLS setup failed for {}: {}", addr, e),
-                        }
-                    }
-                    Err(ref e) if e.kind() == ErrorKind::WouldBlock => break,
-                    Err(e) => {
-                        log::error!("Error accepting connection: {}", e);
-                        break;
-                    }
-                }
-            }
+        if self.network_io.is_none() {
+            return;
         }
 
-        let now = Instant::now();
-        for mut pending in std::mem::take(&mut self.pending_tls) {
-            match pending.poll() {
-                Ok(true) => {
-                    log::info!("TLS handshake completed for {}", pending.addr);
-                    let ip = pending.addr.ip();
-                    self.new_player(gs, pending.into_stream(), ip);
-                }
-                Ok(false) if !pending.is_expired(now) => self.pending_tls.push(pending),
-                Ok(false) => log::warn!("TLS handshake timed out for {}", pending.addr),
-                Err(e) => log::warn!("TLS handshake failed for {}: {}", pending.addr, e),
+        self.drain_network_events(gs);
+        self.wait_for_in_flight_batch(gs);
+        self.submit_outbound_batch(gs);
+    }
+
+    /// Drains all currently available events from the background I/O worker
+    /// without blocking.
+    fn drain_network_events(&mut self, gs: &mut GameState) {
+        let mut events = Vec::new();
+        if let Some(worker) = self.network_io.as_ref() {
+            while let Some(event) = worker.try_recv() {
+                events.push(event);
             }
         }
-
-        // Handle existing player connections
-        for player_idx in 1..gs.players.len() {
-            if gs.players[player_idx].sock.is_none() {
-                continue;
-            }
-
-            self.rec_player(gs, player_idx);
-
-            self.send_player(gs, player_idx);
+        for event in events {
+            self.apply_io_event(gs, event);
         }
     }
 
-    /// Accept a new incoming connection and assign it a player slot.
+    /// Waits until the previous tick's outbound batch finishes its non-blocking
+    /// socket submission pass, applying any intervening events as they arrive.
+    fn wait_for_in_flight_batch(&mut self, gs: &mut GameState) {
+        while self.in_flight_io_batch_seq.is_some() {
+            let next_event = {
+                let Some(worker) = self.network_io.as_ref() else {
+                    self.in_flight_io_batch_seq = None;
+                    return;
+                };
+                worker.recv_timeout(Duration::from_secs(5))
+            };
+            match next_event {
+                Ok(event) => self.apply_io_event(gs, event),
+                Err(RecvTimeoutError::Timeout) => {
+                    log::warn!(
+                        "Timed out waiting for network I/O worker to finish batch {:?}",
+                        self.in_flight_io_batch_seq
+                    );
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    log::error!("Network I/O worker disconnected unexpectedly");
+                    self.in_flight_io_batch_seq = None;
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Applies one [`IoEvent`] on the tick thread, using `conn_id` to ignore
+    /// stale events from already-closed or recycled slots.
+    fn apply_io_event(&mut self, gs: &mut GameState, event: IoEvent) {
+        match event {
+            IoEvent::Accepted { conn_id, addr } => {
+                self.new_player(gs, conn_id, addr.ip());
+            }
+            IoEvent::Data { conn_id, bytes } => {
+                let Some(&slot) = self.conn_to_slot.get(&conn_id) else {
+                    return;
+                };
+                if slot >= gs.players.len()
+                    || gs.players[slot]
+                        .sock
+                        .as_ref()
+                        .and_then(GameStream::offloaded_conn_id)
+                        != Some(conn_id)
+                {
+                    return;
+                }
+
+                gs.globals.recv += bytes.len() as i64;
+                if !gs.players[slot].push_inbound_bytes(&bytes) {
+                    log::warn!(
+                        "Inbound command overflow for player {} (conn {}), disconnecting",
+                        slot,
+                        conn_id
+                    );
+                    let cn = gs.players[slot].usnr;
+                    gs.players[slot].sock = None;
+                    gs.players[slot].ltick = 0;
+                    gs.players[slot].rtick = 0;
+                    gs.players[slot].zs = None;
+                    player::connection::plr_logout(gs, cn, slot, LogoutReason::Unknown);
+                }
+            }
+            IoEvent::Closed { conn_id, reason } => {
+                let Some(slot) = self.conn_to_slot.remove(&conn_id) else {
+                    return;
+                };
+                if slot < self.slot_conn_ids.len() && self.slot_conn_ids[slot] == conn_id {
+                    self.slot_conn_ids[slot] = 0;
+                }
+                if slot < gs.players.len()
+                    && gs.players[slot]
+                        .sock
+                        .as_ref()
+                        .and_then(GameStream::offloaded_conn_id)
+                        == Some(conn_id)
+                {
+                    // Process any complete 16-byte client commands already
+                    // buffered before EOF/close (e.g. `CL_CMD_EXIT` sent right
+                    // before the client shuts down its socket) so a graceful
+                    // exit runs `LogoutReason::Exit` instead of falling through
+                    // to `LogoutReason::Unknown` and granting a lag scroll.
+                    if !matches!(reason, CloseReason::TooSlow) {
+                        loop {
+                            gs.players[slot].refill_inbuf();
+                            if gs.players[slot].in_len < 16 || gs.players[slot].sock.is_none() {
+                                break;
+                            }
+                            player::plr_cmd(gs, slot);
+                            gs.players[slot].in_len -= 16;
+                            gs.players[slot].inbuf.copy_within(16..256, 0);
+                        }
+                    }
+
+                    let already_exited = gs.players[slot].state == core::constants::ST_EXIT
+                        || gs.players[slot].sock.is_none();
+
+                    let logout_reason = match &reason {
+                        CloseReason::Eof => {
+                            log::info!("Connection closed (recv)");
+                            LogoutReason::Unknown
+                        }
+                        CloseReason::TooSlow => {
+                            log::warn!("Connection too slow for player {}, terminating", slot);
+                            LogoutReason::ClientTooSlow
+                        }
+                        CloseReason::Error(err) => {
+                            log::error!("Connection closed ({err})");
+                            LogoutReason::Unknown
+                        }
+                    };
+                    let cn = gs.players[slot].usnr;
+                    gs.players[slot].sock = None;
+                    gs.players[slot].ltick = 0;
+                    gs.players[slot].rtick = 0;
+                    gs.players[slot].zs = None;
+                    if !already_exited {
+                        player::connection::plr_logout(gs, cn, slot, logout_reason);
+                    }
+                }
+            }
+            IoEvent::BatchSubmitted {
+                seq,
+                duration,
+                bytes_sent,
+                recycled,
+            } => {
+                gs.globals.send += bytes_sent as i64;
+                self.io_worker_perf_stats
+                    .push(duration.as_secs_f32() * 1000.0);
+                self.spare_io_batch = Some(recycled);
+                if self.in_flight_io_batch_seq == Some(seq) {
+                    self.in_flight_io_batch_seq = None;
+                }
+            }
+        }
+    }
+
+    /// Collects all pending outbound `obuf` slices and tick-thread disconnects
+    /// into one [`OutboundBatch`] and hands it to the background I/O worker.
+    fn submit_outbound_batch(&mut self, gs: &mut GameState) {
+        if self.network_io.is_none() {
+            return;
+        }
+
+        let mut batch = self
+            .spare_io_batch
+            .take()
+            .unwrap_or_else(OutboundBatch::new);
+        batch.clear();
+
+        for conn_id in self.pending_io_closes.drain(..) {
+            batch.push_close(conn_id);
+        }
+
+        let max_slot = gs.players.len().min(self.slot_conn_ids.len());
+        for slot in 1..max_slot {
+            let tracked_id = self.slot_conn_ids[slot];
+            if tracked_id == 0 {
+                continue;
+            }
+
+            let p = &mut gs.players[slot];
+            let current_id = p.sock.as_ref().and_then(GameStream::offloaded_conn_id);
+
+            if current_id != Some(tracked_id) {
+                self.slot_conn_ids[slot] = 0;
+                self.conn_to_slot.remove(&tracked_id);
+                batch.push_close(tracked_id);
+                continue;
+            }
+
+            if p.iptr != p.optr {
+                let (head, tail) = if p.iptr > p.optr {
+                    (&p.obuf[p.optr..p.iptr], &[][..])
+                } else {
+                    (&p.obuf[p.optr..], &p.obuf[..p.iptr])
+                };
+                batch.push_write(tracked_id, head, tail);
+                p.optr = p.iptr;
+            }
+        }
+
+        if batch.slices.is_empty() && batch.closes.is_empty() {
+            self.spare_io_batch = Some(batch);
+            return;
+        }
+
+        let seq = self.next_io_batch_seq;
+        self.next_io_batch_seq = self.next_io_batch_seq.wrapping_add(1).max(1);
+        batch.seq = seq;
+
+        if let Some(worker) = self.network_io.as_ref() {
+            if let Err(err) = worker.submit_batch(batch) {
+                log::error!("Failed to submit outbound network batch {seq}: {err}");
+            } else {
+                self.in_flight_io_batch_seq = Some(seq);
+            }
+        }
+    }
+
+    /// Assign a newly accepted offloaded connection to a free player slot.
     ///
     /// Converts the peer address into a u32 (IPv4) and initializes a fresh
     /// `ServerPlayer` including zlib compression state. If no free slot is
-    /// available, the connection is closed.
+    /// available, schedules `conn_id` to be closed on the I/O worker.
     ///
     /// # Arguments
     ///
-    /// * `gs` - Reference to the unified game state (for reading ticker).
-    /// * `stream` - The accepted game stream (plain or TLS).
+    /// * `gs` - Mutable reference to the unified game state.
+    /// * `conn_id` - Monotonic connection identifier owned by the I/O worker.
     /// * `addr` - The peer IP address.
-    fn new_player(&mut self, gs: &mut GameState, stream: GameStream, addr: std::net::IpAddr) {
-        let _ = stream.set_nonblocking(true);
-
+    fn new_player(&mut self, gs: &mut GameState, conn_id: u64, addr: std::net::IpAddr) {
         let addr_u32: u32 = match addr {
             std::net::IpAddr::V4(a) => u32::from_be_bytes(a.octets()),
             _ => 0,
@@ -2287,6 +2584,7 @@ impl Server {
             .count();
         if preauth >= MAX_PREAUTH_PLAYERS {
             log::warn!("new_player: dropping {addr}, {preauth} slots already awaiting login");
+            self.pending_io_closes.push(conn_id);
             return;
         }
 
@@ -2300,11 +2598,22 @@ impl Server {
 
         let Some(n) = slot else {
             log::warn!("new_player: MAXPLAYER reached");
+            self.pending_io_closes.push(conn_id);
             return;
         };
 
+        if n < self.slot_conn_ids.len() {
+            let previous_id = self.slot_conn_ids[n];
+            if previous_id != 0 {
+                self.conn_to_slot.remove(&previous_id);
+                self.pending_io_closes.push(previous_id);
+            }
+            self.slot_conn_ids[n] = conn_id;
+        }
+        self.conn_to_slot.insert(conn_id, n);
+
         gs.players[n] = ServerPlayer::new();
-        gs.players[n].sock = Some(stream);
+        gs.players[n].sock = Some(GameStream::Offloaded(conn_id));
         gs.players[n].addr = addr_u32;
         gs.players[n].zs = Some(ZlibEncoder::new(Vec::new(), TICK_COMPRESSION_LEVEL));
         gs.players[n].state = core::constants::ST_CONNECT;
@@ -2330,137 +2639,7 @@ impl Server {
             gs.players[n].smap[m].ba_sprite = core::constants::SPR_EMPTY as i16;
         }
 
-        log::info!("New connection assigned to slot {}", n);
-    }
-
-    /// Read available bytes from a player's socket into their input buffer.
-    ///
-    /// This method attempts a non-blocking read into `inbuf` and updates
-    /// `in_len` accordingly. IO errors and disconnects are handled similarly
-    /// to the original server behavior.
-    ///
-    /// # Arguments
-    ///
-    /// * `gs` - Mutable reference to the unified game state.
-    /// * `_player_idx` - The player slot index.
-    fn rec_player(&self, gs: &mut GameState, player_idx: usize) {
-        if player_idx >= gs.players.len() {
-            log::error!("rec_player: invalid player index {}", player_idx);
-            return;
-        }
-
-        if gs.players[player_idx].sock.is_none() {
-            log::error!("rec_player: no socket for player index {}", player_idx);
-            return;
-        }
-
-        let in_len = gs.players[player_idx].in_len;
-        if in_len >= gs.players[player_idx].inbuf.len() {
-            return;
-        }
-
-        if let Some(mut sock) = gs.players[player_idx].sock.take() {
-            match sock.read(&mut gs.players[player_idx].inbuf[in_len..]) {
-                Ok(0) => {
-                    log::info!("Connection closed (recv)");
-                    let cn = gs.players[player_idx].usnr;
-                    gs.players[player_idx].ltick = 0;
-                    gs.players[player_idx].rtick = 0;
-                    gs.players[player_idx].zs = None;
-                    let _ = sock.shutdown(Shutdown::Both);
-                    player::connection::plr_logout(gs, cn, player_idx, LogoutReason::Unknown);
-                }
-                Ok(len) => {
-                    gs.players[player_idx].in_len += len;
-                    gs.globals.recv += len as i64;
-                    gs.players[player_idx].sock = Some(sock);
-                }
-                Err(ref e) if e.kind() == ErrorKind::WouldBlock => {
-                    gs.players[player_idx].sock = Some(sock);
-                }
-                Err(e) => {
-                    log::error!("Connection closed (recv error): {}", e);
-                    let cn = gs.players[player_idx].usnr;
-                    gs.players[player_idx].ltick = 0;
-                    gs.players[player_idx].rtick = 0;
-                    gs.players[player_idx].zs = None;
-                    let _ = sock.shutdown(Shutdown::Both);
-                    player::connection::plr_logout(gs, cn, player_idx, LogoutReason::Unknown);
-                }
-            }
-        }
-    }
-
-    /// Flush pending output bytes from `obuf` to the player's TCP socket.
-    ///
-    /// Handles partial writes and advances the circular buffer pointers. On
-    /// fatal socket errors the player slot may be disconnected.
-    ///
-    /// # Arguments
-    ///
-    /// * `gs` - Mutable reference to the unified game state.
-    /// * `player_idx` - The player slot index.
-    fn send_player(&self, gs: &mut GameState, player_idx: usize) {
-        if player_idx >= gs.players.len() {
-            log::error!("send_player: invalid player index {}", player_idx);
-            return;
-        }
-        if gs.players[player_idx].sock.is_none() {
-            log::error!("send_player: no socket for player index {}", player_idx);
-            return;
-        }
-
-        let iptr = gs.players[player_idx].iptr;
-        let optr = gs.players[player_idx].optr;
-        let obuf_len = gs.players[player_idx].obuf.len();
-
-        let (len, slice_start) = if iptr < optr {
-            (obuf_len - optr, optr)
-        } else {
-            (iptr - optr, optr)
-        };
-
-        if len == 0 {
-            return;
-        }
-
-        if let Some(mut sock) = gs.players[player_idx].sock.take() {
-            let end = slice_start + len;
-            let to_send = &gs.players[player_idx].obuf
-                [slice_start..end.min(gs.players[player_idx].obuf.len())];
-
-            match sock.write(to_send) {
-                Ok(0) => {
-                    log::error!("Connection closed (send, wrote 0)");
-                    let cn = gs.players[player_idx].usnr;
-                    gs.players[player_idx].ltick = 0;
-                    gs.players[player_idx].rtick = 0;
-                    gs.players[player_idx].zs = None;
-                    let _ = sock.shutdown(Shutdown::Both);
-                    player::connection::plr_logout(gs, cn, player_idx, LogoutReason::Unknown);
-                }
-                Ok(ret) => {
-                    gs.globals.send += ret as i64;
-                    gs.players[player_idx].optr += ret;
-                    if gs.players[player_idx].optr >= gs.players[player_idx].obuf.len() {
-                        gs.players[player_idx].optr = 0;
-                    }
-                    gs.players[player_idx].sock = Some(sock);
-                }
-                Err(ref e) if e.kind() == ErrorKind::WouldBlock => {
-                    gs.players[player_idx].sock = Some(sock);
-                }
-                Err(e) => {
-                    log::error!("Connection closed (send error): {}", e);
-                    let cn = gs.players[player_idx].usnr;
-                    gs.players[player_idx].ltick = 0;
-                    gs.players[player_idx].rtick = 0;
-                    gs.players[player_idx].zs = None;
-                    let _ = sock.shutdown(Shutdown::Both);
-                    player::connection::plr_logout(gs, cn, player_idx, LogoutReason::Unknown);
-                }
-            }
-        }
+        log::info!("New connection assigned to slot {} (conn {})", n, conn_id);
     }
 }
 
@@ -2664,15 +2843,11 @@ fn compress_player_tick(
 }
 
 impl Drop for Server {
-    /// Ensure background writes drain before process teardown.
-    ///
-    /// In the normal shutdown path `shutdown_background_saver()` will already
-    /// have been called explicitly (and will have taken the saver out of
-    /// `self.background_saver`), so this call is a no-op there.  In abnormal
-    /// exit / panic scenarios the saver may still hold queued jobs; calling
-    /// `shutdown_background_saver()` here ensures those writes complete and
-    /// that the Valkey connection is cleanly closed during teardown.
+    /// Ensure background I/O and persistence threads drain before process teardown.
     fn drop(&mut self) {
+        if let Some(mut worker) = self.network_io.take() {
+            worker.shutdown(NETWORK_SHUTDOWN_DRAIN_TIMEOUT);
+        }
         self.shutdown_background_saver();
     }
 }
@@ -2680,6 +2855,7 @@ impl Drop for Server {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{ErrorKind, Read};
     use std::net::TcpStream;
 
     /// Test the Server::new() constructor
@@ -2688,15 +2864,14 @@ mod tests {
         let server = Server::new();
 
         // Verify initial state
-        assert!(server.sock.is_none());
+        assert!(server.network_io.is_none());
         assert!(server.last_tick_time.is_none());
         assert_eq!(server.measurement_interval, 20);
 
         // Verify statistics buffers are initialized with correct capacity
-        // Note: We can't directly access the internal state of StatisticsBuffer,
-        // but we can verify they were created without panicking
         let _ = &server.tick_perf_stats;
         let _ = &server.net_io_perf_stats;
+        let _ = &server.io_worker_perf_stats;
     }
 
     /// Test Server struct field access and initialization
@@ -2705,16 +2880,14 @@ mod tests {
         let server = Server::new();
 
         // Test that we can access all fields (compilation test)
-        let _ = &server.sock;
+        let _ = &server.network_io;
         let _ = &server.last_tick_time;
         let _ = &server.tick_perf_stats;
         let _ = &server.net_io_perf_stats;
         let _ = &server.measurement_interval;
 
-        // Test that statistics buffers are properly initialized
-        // (We can't inspect their internal state, but we can verify they exist)
-        let server2 = Server::new();
         // Each server should have its own statistics buffers
+        let server2 = Server::new();
         let _ = (&server.tick_perf_stats, &server2.tick_perf_stats);
     }
 
@@ -3328,5 +3501,218 @@ mod tests {
         }
 
         assert_eq!(run(false), run(true));
+    }
+
+    #[test]
+    fn server_offloaded_network_io_roundtrip_and_shutdown_flush() {
+        crate::test_helpers::with_test_gs(|gs| {
+            let listener = bind_game_listener_at(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))
+                .expect("bind ephemeral listener");
+            let addr = listener.local_addr().expect("listener addr");
+
+            let mut server = Server::new();
+            server.network_io = Some(
+                NetworkIoWorker::spawn(
+                    listener,
+                    None,
+                    TLS_HANDSHAKE_TIMEOUT,
+                    MAX_PENDING_HANDSHAKES,
+                    OBUFSIZE,
+                )
+                .expect("spawn offloaded worker"),
+            );
+
+            let mut client = TcpStream::connect(addr).expect("connect test client");
+            client
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .expect("set read timeout");
+
+            // Wait for the I/O worker to accept and deliver `Accepted`.
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while gs.players[1].sock.is_none() && Instant::now() < deadline {
+                server.drain_network_events(gs);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let conn_id = gs.players[1]
+                .sock
+                .as_ref()
+                .and_then(GameStream::offloaded_conn_id)
+                .expect("slot 1 should hold an offloaded connection");
+
+            // Send >256 bytes (20 x 16-byte commands) to exercise both `inbuf` and `in_overflow`.
+            let mut burst = Vec::with_capacity(20 * 16);
+            for idx in 0..20u8 {
+                let mut cmd = [0u8; 16];
+                cmd[0] = idx + 1;
+                cmd[15] = 0xEE;
+                burst.extend_from_slice(&cmd);
+            }
+            client.write_all(&burst).expect("send burst");
+
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while (gs.players[1].in_len + gs.players[1].in_overflow.len()) < burst.len()
+                && Instant::now() < deadline
+            {
+                server.drain_network_events(gs);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(
+                gs.players[1].in_len + gs.players[1].in_overflow.len(),
+                burst.len()
+            );
+
+            // Drain all 20 commands via `refill_inbuf` in exact FIFO order.
+            for idx in 0..20u8 {
+                gs.players[1].refill_inbuf();
+                assert!(gs.players[1].in_len >= 16);
+                assert_eq!(gs.players[1].inbuf[0], idx + 1);
+                assert_eq!(gs.players[1].inbuf[15], 0xEE);
+                gs.players[1].in_len -= 16;
+                gs.players[1].inbuf.copy_within(16..256, 0);
+            }
+            assert_eq!(gs.players[1].in_len, 0);
+            assert!(gs.players[1].in_overflow.is_empty());
+
+            // Queue wrapped outbound data in `obuf` and hand off via `handle_network_io`.
+            let cap = gs.players[1].obuf.len();
+            gs.players[1].iptr = cap - 4;
+            gs.players[1].optr = cap - 4;
+            crate::network_manager::csend(gs, 1, b"wrapped_pkt!", 12);
+
+            server.handle_network_io(gs);
+            assert_eq!(gs.players[1].optr, gs.players[1].iptr);
+            assert!(server.in_flight_io_batch_seq.is_some());
+
+            // Second call enforces the 1-tick pipeline bound and recycles the batch.
+            server.handle_network_io(gs);
+            assert!(server.in_flight_io_batch_seq.is_none());
+            assert!(server.spare_io_batch.is_some());
+
+            let mut received = [0u8; 12];
+            client
+                .read_exact(&mut received)
+                .expect("client should receive wrapped packet");
+            assert_eq!(&received, b"wrapped_pkt!");
+
+            // Queue a final exit frame and verify `shutdown_network_io` flushes it before EOF.
+            crate::network_manager::csend(gs, 1, b"EXIT!", 5);
+            assert_eq!(server.slot_conn_ids[1], conn_id);
+            server.shutdown_network_io(gs);
+
+            let mut tail = Vec::new();
+            client
+                .read_to_end(&mut tail)
+                .expect("client should read final flushed bytes then EOF");
+            assert_eq!(tail, b"EXIT!");
+        });
+    }
+
+    /// Regression test: when a client sends `CL_CMD_EXIT` and immediately
+    /// closes its socket, the background I/O worker delivers `Data` and
+    /// `Closed(Eof)` in the same batch. The tick thread must drain `CL_CMD_EXIT`
+    /// before handling EOF so the player receives exit punishment and no lag scroll.
+    #[test]
+    fn graceful_exit_followed_immediately_by_eof_punishes_without_lag_scroll() {
+        crate::test_helpers::with_test_gs(|gs| {
+            let mut server = Server::new();
+            let (cn, nr) = crate::test_helpers::add_test_player(gs);
+            let conn_id = 42u64;
+
+            // Place character far from temple so an unexpected disconnect would
+            // otherwise grant a lag scroll, and give it HP so F12 punishment is observable.
+            gs.item_templates[core::constants::IT_LAGSCROLL].used = core::constants::USE_ACTIVE;
+            gs.characters[cn].x = 200;
+            gs.characters[cn].y = 200;
+            gs.characters[cn].temple_x = 512;
+            gs.characters[cn].temple_y = 512;
+            gs.characters[cn].hp[5] = 100;
+            gs.characters[cn].a_hp = 100_000;
+            gs.map[tile(200, 200)].ch = cn as u32;
+
+            gs.players[nr].sock = Some(GameStream::Offloaded(conn_id));
+            server.slot_conn_ids[nr] = conn_id;
+            server.conn_to_slot.insert(conn_id, nr);
+
+            // Simulate the client's Shutdown path: send CmdExit + immediate EOF.
+            let exit_bytes = core::client_commands::ClientCommand::new_exit()
+                .to_bytes()
+                .to_vec();
+            server.apply_io_event(
+                gs,
+                IoEvent::Data {
+                    conn_id,
+                    bytes: exit_bytes,
+                },
+            );
+            server.apply_io_event(
+                gs,
+                IoEvent::Closed {
+                    conn_id,
+                    reason: CloseReason::Eof,
+                },
+            );
+
+            assert!(gs.players[nr].sock.is_none());
+            assert_eq!(gs.characters[cn].player, 0);
+            assert!(
+                gs.characters[cn].a_hp < 100_000,
+                "graceful exit should apply HP punishment (a_hp={})",
+                gs.characters[cn].a_hp
+            );
+            let has_lag_scroll = gs.characters[cn].item.iter().any(|&item_id| {
+                item_id != 0
+                    && gs.items[item_id as usize].temp == core::constants::IT_LAGSCROLL as u16
+            });
+            assert!(!has_lag_scroll, "graceful exit must not grant a lag scroll");
+        });
+    }
+
+    /// Companion test: an abrupt disconnect/crash with no `CL_CMD_EXIT` must
+    /// still run `LogoutReason::Unknown`, granting a lag scroll without F12
+    /// punishment.
+    #[test]
+    fn unexpected_disconnect_without_exit_grants_lag_scroll_without_punishment() {
+        crate::test_helpers::with_test_gs(|gs| {
+            let mut server = Server::new();
+            let (cn, nr) = crate::test_helpers::add_test_player(gs);
+            let conn_id = 43u64;
+
+            gs.item_templates[core::constants::IT_LAGSCROLL].used = core::constants::USE_ACTIVE;
+            gs.characters[cn].x = 200;
+            gs.characters[cn].y = 200;
+            gs.characters[cn].temple_x = 512;
+            gs.characters[cn].temple_y = 512;
+            gs.characters[cn].hp[5] = 100;
+            gs.characters[cn].a_hp = 100_000;
+            gs.map[tile(200, 200)].ch = cn as u32;
+
+            gs.players[nr].sock = Some(GameStream::Offloaded(conn_id));
+            server.slot_conn_ids[nr] = conn_id;
+            server.conn_to_slot.insert(conn_id, nr);
+
+            // Simulate a sudden crash/network drop: EOF without `CmdExit`.
+            server.apply_io_event(
+                gs,
+                IoEvent::Closed {
+                    conn_id,
+                    reason: CloseReason::Eof,
+                },
+            );
+
+            assert!(gs.players[nr].sock.is_none());
+            assert_eq!(gs.characters[cn].player, 0);
+            assert_eq!(
+                gs.characters[cn].a_hp, 100_000,
+                "unexpected disconnect must not apply F12 HP punishment"
+            );
+            let has_lag_scroll = gs.characters[cn].item.iter().any(|&item_id| {
+                item_id != 0
+                    && gs.items[item_id as usize].temp == core::constants::IT_LAGSCROLL as u16
+            });
+            assert!(
+                has_lag_scroll,
+                "unexpected disconnect should grant a lag scroll"
+            );
+        });
     }
 }

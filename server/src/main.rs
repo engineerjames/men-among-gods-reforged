@@ -14,6 +14,7 @@ mod test_helpers;
 pub mod helpers;
 mod lab9;
 mod live_status;
+mod network_io;
 mod network_manager;
 mod npc_speech;
 mod path_finding;
@@ -177,6 +178,10 @@ fn main() -> Result<(), String> {
     for (usnr, n) in &logout_entries {
         player::connection::plr_logout(&mut gs, *usnr, *n, LogoutReason::Shutdown);
     }
+
+    // Flush final SV_EXIT frames and stop the network I/O thread before
+    // persisting final world state.
+    server.shutdown_network_io(&mut gs);
 
     // Drain and stop background Valkey threads first so no in-flight periodic
     // save can race with the authoritative final save in `gs.shutdown()`.

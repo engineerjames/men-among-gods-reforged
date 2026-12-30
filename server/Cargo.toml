@@ -25,7 +25,7 @@ serde.workspace = true
 serde_yaml = "0.9"
 flate2.workspace = true
 zstd = "0.13"
-chrono = "0.4"
+chrono.workspace = true
 log.workspace = true
 bincode.workspace = true
 rand.workspace = true
@@ -34,5 +34,6 @@ ctrlc = { version = "3.5.1", features = ["termination"] }
 redis.workspace = true
 dotenvy = "0.15"
 rustls = { workspace = true, default-features = true }
-rustls-pemfile.workspace = true
-socket2.workspace = true
+rustls-pemfile = "2"
+mio = { version = "1", features = ["net", "os-poll"] }
+socket2 = "0.6"
