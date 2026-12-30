@@ -1,0 +1,6 @@
+# template-search --ops file; run via clear_char_future3.sh.
+# Zero legacy uninitialized `future3` padding across all used character templates
+# so newly created, race-changed, and spawned characters start with clean scratch slots.
+- chars: true
+  ids: 1-4547
+  clear-future3: true

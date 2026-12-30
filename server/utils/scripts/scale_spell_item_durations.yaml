@@ -1,0 +1,24 @@
+# template-search --ops file; run via scale_spell_item_durations.sh.
+# Convert durations on `spell_from_item` source templates from legacy 18 TPS ticks
+# to 36 TPS ticks (2x) so `spell_from_item` can use template `duration` directly.
+
+# IF_USEDESTROY consumables (potions, flowers, eyes, pills, mushrooms, drinks).
+- {ids: "135,224", set-duration: 360}               # Strength / Agility Potion (was 180 = 10s)
+- {ids: 1143, set-duration: 1800}                   # Mana Lite (was 900 = 50s)
+- {ids: "140-142,254,648,824", set-duration: 2160}  # Flowers, Ratling/Greenling Eye, Green Pill (was 1080 = 1m)
+- {ids: "255,825", set-duration: 4320}              # Ratling/Greenling Fighter's Eye (was 2160 = 2m)
+- {ids: 1141, set-duration: 6040}                   # Astonian Ale (was 3020)
+- {ids: "256,826", set-duration: 6480}              # Ratling/Greenling Warrior's Eye (was 3240 = 3m)
+- {ids: "257,827", set-duration: 8640}              # Ratling/Greenling Knight's Eye (was 4320 = 4m)
+- {ids: "258,649,828,1113", set-duration: 10800}    # Baron's Eye, Blue Pill, Mushroom (was 5400 = 5m)
+- {ids: "259,829", set-duration: 12960}             # Ratling/Greenling Count's Eye (was 6480 = 6m)
+- {ids: "260,830", set-duration: 15120}             # Ratling/Greenling Duke's Eye (was 7560 = 7m)
+- {ids: "261,831", set-duration: 17280}             # Ratling/Greenling Prince's Eye (was 8640 = 8m)
+- {ids: 1142, set-duration: 18160}                  # Dragon's Breath (was 9080)
+- {ids: "262,832", set-duration: 20160}             # Ratling/Greenling King's Eye (was 10080 = 9m20s)
+- {ids: "267,833", set-duration: 60480}             # Ratling/Greenling Eye Essence (was 30240 = 28m)
+- {ids: 449, set-duration: 64800}                   # Potion of Golem (was 32400 = 30m)
+- {ids: "635,637,639,641", set-duration: 129600}    # Labyrinth Green/Red/Blue/Brown Potions (was 64800 = 60m)
+
+# God weapons (Skua 280-292,525-526; Kwai 527-541; Gorn 542-556; Purple One 572-586).
+- {ids: "280-292,525-556,572-586", set-duration: 32400} # was 16200 = 15m
