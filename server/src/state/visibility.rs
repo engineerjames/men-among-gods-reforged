@@ -1,5 +1,4 @@
-use core::constants::{CharacterFlags, ItemFlags};
-use core::skills;
+use core::constants::ItemFlags;
 use core::types::{Character, SeeMap};
 use std::cmp;
 
@@ -416,19 +415,6 @@ impl GameState {
         update::tile_daylight(&self.map[map_index], self.globals.dlight)
     }
 
-    /// Port of `do_character_calculate_light(cn, light)` from original code.
-    ///
-    /// Adjusts a raw light value according to the character's perception
-    /// skill and infrared ability, clamping to valid bounds. Returns the
-    /// adjusted light value used in visibility calculations.
-    ///
-    /// # Arguments
-    /// * `cn` - Character id
-    /// * `light` - Raw light value
-    pub(crate) fn do_character_calculate_light(&mut self, cn: usize, light: i32) -> i32 {
-        update::calculate_light(&self.characters[cn], light)
-    }
-
     /// Port of `do_char_can_see(cn, co)` from original server logic.
     ///
     /// Determines whether character `cn` can perceive character `co`, using
@@ -460,80 +446,9 @@ impl GameState {
     /// * `cn` - Observer character id
     /// * `in_idx` - Item index to test
     pub(crate) fn do_char_can_see_item(&mut self, cn: usize, in_idx: usize) -> i32 {
-        if !core::types::Item::is_sane_item(in_idx) {
-            return 0;
-        }
-
-        // Check if item is active
-        if self.items[in_idx].used != core::constants::USE_ACTIVE {
-            return 0;
-        }
-
-        // Calculate raw distance (squared)
-        let d1 = i32::from((self.characters[cn].x - self.items[in_idx].x as i16).abs());
-        let d2 = i32::from((self.characters[cn].y - self.items[in_idx].y as i16).abs());
-
-        let rd = d1 * d1 + d2 * d2;
-        let mut d = rd;
-
-        // Early exit for far distances
-        if d > 1000 {
-            return 0;
-        }
-
-        // Modify by perception
-        d += 50 - i32::from(self.characters[cn].skill[skills::SK_PERCEPT][5]) * 2;
-
-        // Modify by light (unless character has infrared)
-        if self.characters[cn].flags & CharacterFlags::Infrared.bits() == 0 {
-            let map_index = self.items[in_idx].x as usize
-                + self.items[in_idx].y as usize * core::constants::SERVER_MAPX as usize;
-            let mut light = std::cmp::max(
-                i32::from(self.map[map_index].light),
-                self.check_dlight(self.items[in_idx].x as usize, self.items[in_idx].y as usize),
-            );
-
-            light = self.do_character_calculate_light(cn, light);
-
-            if light == 0 {
-                return 0;
-            }
-
-            if light > 64 {
-                light = 64;
-            }
-
-            d += (64 - light) * 3;
-        }
-
-        // Check for hidden items
-        if self.items[in_idx].flags & core::constants::ItemFlags::IF_HIDDEN.bits() != 0 {
-            d += self.items[in_idx].data[9] as i32;
-        } else if rd < 3 && d > 200 {
-            d = 200;
-        }
-
-        // Check distance threshold
-        if d > 200 {
-            return 0;
-        }
-
-        // Check line of sight
-        let can_see = self.can_see(
-            Some(cn),
-            i32::from(self.characters[cn].x),
-            i32::from(self.characters[cn].y),
-            i32::from(self.items[in_idx].x),
-            i32::from(self.items[in_idx].y),
-            (core::constants::TILEX / 2) as i32,
-        );
-
-        if can_see == 0 {
-            return 0;
-        }
-
-        // Return 1 for very close items, otherwise return distance
-        if d < 1 { 1 } else { d }
+        self.with_char_see(cn, |world, see, counters| {
+            update::char_can_see_item(world, see, cn, in_idx, counters)
+        })
     }
 
     /// Returns the visibility value for `(tx,ty)` from the current origin.

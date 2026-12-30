@@ -275,7 +275,7 @@ fn plr_login_with_resolution(gs: &mut GameState, nr: usize) {
     gs.do_update_char(cn);
 
     // Recompute derived stats (skills, attributes, light emission, etc.)
-    // synchronously so the very first `plr_getmap_complete` call later this
+    // synchronously so the very first `plr_getmap` call later this
     // same tick sees fully-populated values. Without this, effective
     // perception (`skill[SK_PERCEPT][5]`) stays at its zeroed default until
     // the deferred `CharacterFlags::Update` processing runs in the

@@ -117,6 +117,11 @@ pub struct ServerPlayer {
     /// A value of `-1` forces the first map build for a session to evaluate
     /// every visible tile.
     pub last_dlight: i32,
+    /// Viewer perception (`SK_PERCEPT`) used for the most recent visible-map
+    /// build (`-1` forces a full refresh on the first build).
+    pub last_percept: i32,
+    /// Viewer infravision flag used for the most recent visible-map build.
+    pub last_infrared: bool,
 
     /// Light sources found in the view by the latest `plr_getmap`.
     pub light_sources: Vec<core::lighting::LightSource>,
@@ -205,6 +210,8 @@ impl ServerPlayer {
             vy: 0,
             visi: [0; core::constants::VISI_BUFFER_LEN],
             last_dlight: -1,
+            last_percept: -1,
+            last_infrared: false,
             light_sources: Vec::new(),
             sent_light_sources: Vec::new(),
             input: [0; 128],
