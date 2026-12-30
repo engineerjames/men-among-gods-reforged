@@ -2434,6 +2434,26 @@ impl Server {
                         .and_then(GameStream::offloaded_conn_id)
                         == Some(conn_id)
                 {
+                    // Process any complete 16-byte client commands already
+                    // buffered before EOF/close (e.g. `CL_CMD_EXIT` sent right
+                    // before the client shuts down its socket) so a graceful
+                    // exit runs `LogoutReason::Exit` instead of falling through
+                    // to `LogoutReason::Unknown` and granting a lag scroll.
+                    if !matches!(reason, CloseReason::TooSlow) {
+                        loop {
+                            gs.players[slot].refill_inbuf();
+                            if gs.players[slot].in_len < 16 || gs.players[slot].sock.is_none() {
+                                break;
+                            }
+                            player::plr_cmd(gs, slot);
+                            gs.players[slot].in_len -= 16;
+                            gs.players[slot].inbuf.copy_within(16..256, 0);
+                        }
+                    }
+
+                    let already_exited = gs.players[slot].state == core::constants::ST_EXIT
+                        || gs.players[slot].sock.is_none();
+
                     let logout_reason = match &reason {
                         CloseReason::Eof => {
                             log::info!("Connection closed (recv)");
@@ -2453,7 +2473,9 @@ impl Server {
                     gs.players[slot].ltick = 0;
                     gs.players[slot].rtick = 0;
                     gs.players[slot].zs = None;
-                    player::connection::plr_logout(gs, cn, slot, logout_reason);
+                    if !already_exited {
+                        player::connection::plr_logout(gs, cn, slot, logout_reason);
+                    }
                 }
             }
             IoEvent::BatchSubmitted {
@@ -3582,6 +3604,115 @@ mod tests {
                 .read_to_end(&mut tail)
                 .expect("client should read final flushed bytes then EOF");
             assert_eq!(tail, b"EXIT!");
+        });
+    }
+
+    /// Regression test: when a client sends `CL_CMD_EXIT` and immediately
+    /// closes its socket, the background I/O worker delivers `Data` and
+    /// `Closed(Eof)` in the same batch. The tick thread must drain `CL_CMD_EXIT`
+    /// before handling EOF so the player receives exit punishment and no lag scroll.
+    #[test]
+    fn graceful_exit_followed_immediately_by_eof_punishes_without_lag_scroll() {
+        crate::test_helpers::with_test_gs(|gs| {
+            let mut server = Server::new();
+            let (cn, nr) = crate::test_helpers::add_test_player(gs);
+            let conn_id = 42u64;
+
+            // Place character far from temple so an unexpected disconnect would
+            // otherwise grant a lag scroll, and give it HP so F12 punishment is observable.
+            gs.item_templates[core::constants::IT_LAGSCROLL].used = core::constants::USE_ACTIVE;
+            gs.characters[cn].x = 200;
+            gs.characters[cn].y = 200;
+            gs.characters[cn].temple_x = 512;
+            gs.characters[cn].temple_y = 512;
+            gs.characters[cn].hp[5] = 100;
+            gs.characters[cn].a_hp = 100_000;
+            gs.map[tile(200, 200)].ch = cn as u32;
+
+            gs.players[nr].sock = Some(GameStream::Offloaded(conn_id));
+            server.slot_conn_ids[nr] = conn_id;
+            server.conn_to_slot.insert(conn_id, nr);
+
+            // Simulate the client's Shutdown path: send CmdExit + immediate EOF.
+            let exit_bytes = core::client_commands::ClientCommand::new_exit()
+                .to_bytes()
+                .to_vec();
+            server.apply_io_event(
+                gs,
+                IoEvent::Data {
+                    conn_id,
+                    bytes: exit_bytes,
+                },
+            );
+            server.apply_io_event(
+                gs,
+                IoEvent::Closed {
+                    conn_id,
+                    reason: CloseReason::Eof,
+                },
+            );
+
+            assert!(gs.players[nr].sock.is_none());
+            assert_eq!(gs.characters[cn].player, 0);
+            assert!(
+                gs.characters[cn].a_hp < 100_000,
+                "graceful exit should apply HP punishment (a_hp={})",
+                gs.characters[cn].a_hp
+            );
+            let has_lag_scroll = gs.characters[cn].item.iter().any(|&item_id| {
+                item_id != 0
+                    && gs.items[item_id as usize].temp == core::constants::IT_LAGSCROLL as u16
+            });
+            assert!(!has_lag_scroll, "graceful exit must not grant a lag scroll");
+        });
+    }
+
+    /// Companion test: an abrupt disconnect/crash with no `CL_CMD_EXIT` must
+    /// still run `LogoutReason::Unknown`, granting a lag scroll without F12
+    /// punishment.
+    #[test]
+    fn unexpected_disconnect_without_exit_grants_lag_scroll_without_punishment() {
+        crate::test_helpers::with_test_gs(|gs| {
+            let mut server = Server::new();
+            let (cn, nr) = crate::test_helpers::add_test_player(gs);
+            let conn_id = 43u64;
+
+            gs.item_templates[core::constants::IT_LAGSCROLL].used = core::constants::USE_ACTIVE;
+            gs.characters[cn].x = 200;
+            gs.characters[cn].y = 200;
+            gs.characters[cn].temple_x = 512;
+            gs.characters[cn].temple_y = 512;
+            gs.characters[cn].hp[5] = 100;
+            gs.characters[cn].a_hp = 100_000;
+            gs.map[tile(200, 200)].ch = cn as u32;
+
+            gs.players[nr].sock = Some(GameStream::Offloaded(conn_id));
+            server.slot_conn_ids[nr] = conn_id;
+            server.conn_to_slot.insert(conn_id, nr);
+
+            // Simulate a sudden crash/network drop: EOF without `CmdExit`.
+            server.apply_io_event(
+                gs,
+                IoEvent::Closed {
+                    conn_id,
+                    reason: CloseReason::Eof,
+                },
+            );
+
+            assert!(gs.players[nr].sock.is_none());
+            assert_eq!(gs.characters[cn].player, 0);
+            assert_eq!(
+                gs.characters[cn].a_hp, 100_000,
+                "unexpected disconnect must not apply F12 HP punishment"
+            );
+            let has_lag_scroll = gs.characters[cn].item.iter().any(|&item_id| {
+                item_id != 0
+                    && gs.items[item_id as usize].temp == core::constants::IT_LAGSCROLL as u16
+            });
+            assert!(
+                has_lag_scroll,
+                "unexpected disconnect should grant a lag scroll"
+            );
         });
     }
 }
