@@ -5,8 +5,9 @@
 //! remains the sole owner of `GameState`.
 
 pub use super::admin_watcher::AdminStatusKind;
-use super::connection::ValkeyConn;
+use super::connection::{CharacterSelectionMetadata, ValkeyConn};
 use super::{admin_watcher, ban, connection};
+use core::account_store::api_character_key;
 use core::ban_action_store::{
     STATUS_APPLIED as BAN_STATUS_APPLIED, STATUS_RUNNING as BAN_STATUS_RUNNING,
 };
@@ -16,9 +17,18 @@ use core::world_action_store::{
     STATUS_APPLIED as WORLD_STATUS_APPLIED, STATUS_FAILED as WORLD_STATUS_FAILED,
     STATUS_RUNNING as WORLD_STATUS_RUNNING,
 };
+use std::collections::HashMap;
 use std::fmt;
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
 use std::thread::{self, JoinHandle};
+
+/// Maximum queued Valkey requests buffered ahead of the tick worker.
+///
+/// Bounding the channel prevents unbounded memory growth and runaway shutdown
+/// drain times during a Valkey outage.
+const QUEUE_CAPACITY: usize = 1024;
 
 /// Owned data needed to resolve one API login attempt.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -152,8 +162,8 @@ pub enum TickValkeyRequest {
     SyncCharacterSelectionMetadata {
         /// API-side character identifier.
         character_id: u64,
-        /// Gameplay character whose metadata should be mirrored.
-        character: Box<core::types::Character>,
+        /// Pre-derived selection metadata (class, sex, sprite, rank).
+        metadata: CharacterSelectionMetadata,
     },
     /// Delete the API character record linked to an erased gameplay slot.
     EraseCharacterSlot {
@@ -225,20 +235,26 @@ pub enum TickValkeyEvent {
 /// without taking ownership of the `Server` or waiting for Valkey.
 #[derive(Clone)]
 pub struct TickValkeyClient {
-    tx: Sender<TickValkeyRequest>,
+    tx: SyncSender<TickValkeyRequest>,
 }
 
 impl TickValkeyClient {
-    /// Queue persistence of selection-screen metadata.
+    /// Queue persistence of selection-screen metadata derived from `character`.
     pub fn submit_selection_metadata(
         &self,
         character_id: u64,
-        character: core::types::Character,
+        character: &core::types::Character,
     ) -> Result<(), TickValkeySendError> {
+        let Some(metadata) = connection::derive_character_selection_metadata(character) else {
+            log::warn!(
+                "Skipping selection metadata sync for API character {character_id}: unable to derive class/sex"
+            );
+            return Ok(());
+        };
         self.tx
-            .send(TickValkeyRequest::SyncCharacterSelectionMetadata {
+            .try_send(TickValkeyRequest::SyncCharacterSelectionMetadata {
                 character_id,
-                character: Box::new(character),
+                metadata,
             })
             .map_err(|_| TickValkeySendError)
     }
@@ -246,7 +262,7 @@ impl TickValkeyClient {
     /// Queue a durable ban operation.
     pub fn submit_ban_write(&self, request: BanWriteRequest) -> Result<(), Box<BanWriteRequest>> {
         self.tx
-            .send(TickValkeyRequest::BanWrite(request.clone()))
+            .try_send(TickValkeyRequest::BanWrite(request.clone()))
             .map_err(|_| Box::new(request))
     }
 
@@ -259,10 +275,10 @@ impl TickValkeyClient {
     /// # Returns
     ///
     /// * `Ok(())` when the request was queued.
-    /// * `Err(TickValkeySendError)` when the worker has already stopped.
+    /// * `Err(TickValkeySendError)` when the worker has already stopped or is full.
     pub fn submit_erase_character_slot(&self, server_id: u32) -> Result<(), TickValkeySendError> {
         self.tx
-            .send(TickValkeyRequest::EraseCharacterSlot { server_id })
+            .try_send(TickValkeyRequest::EraseCharacterSlot { server_id })
             .map_err(|_| TickValkeySendError)
     }
 
@@ -275,13 +291,13 @@ impl TickValkeyClient {
     /// # Returns
     ///
     /// * `Ok(())` when the request was queued.
-    /// * `Err(TickValkeySendError)` when the worker has already stopped.
+    /// * `Err(TickValkeySendError)` when the worker has already stopped or is full.
     pub fn submit_delete_api_character(
         &self,
         character_id: u64,
     ) -> Result<(), TickValkeySendError> {
         self.tx
-            .send(TickValkeyRequest::DeleteApiCharacter { character_id })
+            .try_send(TickValkeyRequest::DeleteApiCharacter { character_id })
             .map_err(|_| TickValkeySendError)
     }
 
@@ -292,7 +308,7 @@ impl TickValkeyClient {
         request_id: String,
     ) -> Result<(), TickValkeySendError> {
         self.tx
-            .send(TickValkeyRequest::AdminStatus { kind, request_id })
+            .try_send(TickValkeyRequest::AdminStatus { kind, request_id })
             .map_err(|_| TickValkeySendError)
     }
 
@@ -302,20 +318,21 @@ impl TickValkeyClient {
         request: ActionStatusRequest,
     ) -> Result<(), TickValkeySendError> {
         self.tx
-            .send(TickValkeyRequest::ActionStatus(request))
+            .try_send(TickValkeyRequest::ActionStatus(request))
             .map_err(|_| TickValkeySendError)
     }
 }
 
 /// Handle for the Valkey worker used by the server tick loop.
 pub struct TickValkeyWorker {
-    tx: Sender<TickValkeyRequest>,
+    tx: Option<SyncSender<TickValkeyRequest>>,
     rx: Receiver<TickValkeyEvent>,
+    shutting_down: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
 }
 
 impl TickValkeyWorker {
-    /// Spawn a worker thread with a private request and event channel.
+    /// Spawn a worker thread with a private bounded request channel and event channel.
     ///
     /// # Returns
     ///
@@ -325,16 +342,19 @@ impl TickValkeyWorker {
     ///
     /// Panics if the operating system cannot create the worker thread.
     pub fn spawn() -> Self {
-        let (request_tx, request_rx) = mpsc::channel();
+        let (request_tx, request_rx) = mpsc::sync_channel(QUEUE_CAPACITY);
         let (event_tx, event_rx) = mpsc::channel();
+        let shutting_down = Arc::new(AtomicBool::new(false));
+        let worker_shutdown = Arc::clone(&shutting_down);
         let handle = thread::Builder::new()
             .name("valkey-tick-worker".to_owned())
-            .spawn(move || worker_loop(request_rx, event_tx))
+            .spawn(move || worker_loop(request_rx, event_tx, worker_shutdown))
             .expect("failed to spawn Valkey tick worker");
 
         Self {
-            tx: request_tx,
+            tx: Some(request_tx),
             rx: event_rx,
+            shutting_down,
             handle: Some(handle),
         }
     }
@@ -342,7 +362,11 @@ impl TickValkeyWorker {
     /// Return a cloneable sender for non-blocking Valkey requests.
     pub fn client(&self) -> TickValkeyClient {
         TickValkeyClient {
-            tx: self.tx.clone(),
+            tx: self
+                .tx
+                .as_ref()
+                .expect("TickValkeyWorker::client called after shutdown")
+                .clone(),
         }
     }
 
@@ -355,10 +379,12 @@ impl TickValkeyWorker {
     /// # Returns
     ///
     /// * `Ok(())` when the request was queued.
-    /// * `Err(request)` when the worker has already stopped.
+    /// * `Err(request)` when the worker has already stopped or its queue is full.
     pub fn submit_login(&self, request: LoginRequest) -> Result<(), LoginRequest> {
-        self.tx
-            .send(TickValkeyRequest::Login(request.clone()))
+        let Some(tx) = self.tx.as_ref() else {
+            return Err(request);
+        };
+        tx.try_send(TickValkeyRequest::Login(request.clone()))
             .map_err(|_| request)
     }
 
@@ -372,18 +398,20 @@ impl TickValkeyWorker {
     /// # Returns
     ///
     /// * `Ok(())` when the request was queued.
-    /// * `Err(())` when the worker has already stopped.
+    /// * `Err(TickValkeySendError)` when the worker has already stopped or is full.
     pub fn submit_server_id(
         &self,
         character_id: u64,
         server_id: u32,
     ) -> Result<(), TickValkeySendError> {
-        self.tx
-            .send(TickValkeyRequest::SetCharacterServerId {
-                character_id,
-                server_id,
-            })
-            .map_err(|_| TickValkeySendError)
+        let Some(tx) = self.tx.as_ref() else {
+            return Err(TickValkeySendError);
+        };
+        tx.try_send(TickValkeyRequest::SetCharacterServerId {
+            character_id,
+            server_id,
+        })
+        .map_err(|_| TickValkeySendError)
     }
 
     /// Queue persistence of selection-screen metadata.
@@ -396,11 +424,11 @@ impl TickValkeyWorker {
     /// # Returns
     ///
     /// * `Ok(())` when the request was queued.
-    /// * `Err(())` when the worker has already stopped.
+    /// * `Err(TickValkeySendError)` when the worker has already stopped or is full.
     pub fn submit_selection_metadata(
         &self,
         character_id: u64,
-        character: core::types::Character,
+        character: &core::types::Character,
     ) -> Result<(), TickValkeySendError> {
         self.client()
             .submit_selection_metadata(character_id, character)
@@ -443,14 +471,14 @@ impl TickValkeyWorker {
 
     /// Stop the worker and wait for it to finish.
     ///
-    /// Shutdown is idempotent. Requests already accepted by the worker are
-    /// processed before the shutdown marker because the channel is FIFO.
+    /// Shutdown is idempotent and non-blocking on a full channel: sets the
+    /// shutdown flag so pending read-only login requests are skipped promptly,
+    /// sends a best-effort `Shutdown` sentinel, drops the sender, and joins.
     pub fn shutdown(&mut self) {
-        if self.handle.is_none() {
-            return;
+        self.shutting_down.store(true, Ordering::SeqCst);
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.try_send(TickValkeyRequest::Shutdown);
         }
-
-        let _ = self.tx.send(TickValkeyRequest::Shutdown);
         if let Some(handle) = self.handle.take()
             && let Err(error) = handle.join()
         {
@@ -465,11 +493,21 @@ impl Drop for TickValkeyWorker {
     }
 }
 
-fn worker_loop(rx: Receiver<TickValkeyRequest>, tx: Sender<TickValkeyEvent>) {
+fn worker_loop(
+    rx: Receiver<TickValkeyRequest>,
+    tx: Sender<TickValkeyEvent>,
+    shutting_down: Arc<AtomicBool>,
+) {
     let mut con = ValkeyConn::new();
 
     while let Ok(request) = rx.recv() {
+        let is_shutting_down = shutting_down.load(Ordering::SeqCst);
         match request {
+            TickValkeyRequest::Login(_) if is_shutting_down => {
+                // Skip queued logins during shutdown so the worker exits before
+                // Docker's stop_grace_period expires.
+                continue;
+            }
             TickValkeyRequest::Login(request) => {
                 let result = match con.ensure() {
                     Ok(conn) => {
@@ -523,13 +561,13 @@ fn worker_loop(rx: Receiver<TickValkeyRequest>, tx: Sender<TickValkeyEvent>) {
             }
             TickValkeyRequest::SyncCharacterSelectionMetadata {
                 character_id,
-                character,
+                metadata,
             } => {
                 let result = con.with_connection(|conn| {
-                    connection::sync_character_selection_metadata_with_connection(
+                    connection::set_character_selection_metadata_with_connection(
                         conn,
                         character_id,
-                        &character,
+                        metadata,
                     )
                 });
                 if tx
@@ -676,25 +714,6 @@ fn resolve_login(
         message: "API login ticket not found or expired".to_owned(),
     })?;
 
-    let character = connection::load_character_with_connection(con, ticket.character_id)
-        .map_err(|message| LoginFailure {
-            kind: LoginFailureKind::Valkey,
-            message,
-        })?
-        .ok_or_else(|| LoginFailure {
-            kind: LoginFailureKind::CharacterMissing,
-            message: format!("API character {} not found", ticket.character_id),
-        })?;
-
-    let slot_owner = match character.server_id {
-        Some(server_id) => connection::load_character_slot_owner_with_connection(con, server_id)
-            .map_err(|message| LoginFailure {
-                kind: LoginFailureKind::Valkey,
-                message,
-            })?,
-        None => None,
-    };
-
     let targets = [
         BanTarget::Account {
             account_id: ticket.account_id,
@@ -706,18 +725,61 @@ fn resolve_login(
             address: request.address,
         },
     ];
+    let ban_keys: Vec<String> = targets.iter().map(BanTarget::active_key).collect();
+    let char_key = api_character_key(ticket.character_id);
 
-    if let Some(target) =
-        ban::any_target_banned_with_connection(con, &targets).map_err(|message| LoginFailure {
+    // Pipeline character hash lookup and ban checks into a single round-trip.
+    let (raw_char, raw_bans): (redis::Value, Vec<Option<Vec<u8>>>) = redis::pipe()
+        .cmd("HGETALL")
+        .arg(&char_key)
+        .cmd("MGET")
+        .arg(&ban_keys)
+        .query(con)
+        .map_err(|err| LoginFailure {
+            kind: LoginFailureKind::Valkey,
+            message: format!("Failed to load character and ban records: {err}"),
+        })?;
+
+    let character_map: HashMap<String, String> =
+        redis::from_redis_value(raw_char).map_err(|_| LoginFailure {
+            kind: LoginFailureKind::Valkey,
+            message: "Failed to parse character hash".to_owned(),
+        })?;
+    let character = CharacterSummary::from_hash_map(ticket.character_id, &character_map)
+        .map_err(|message| LoginFailure {
             kind: LoginFailureKind::Valkey,
             message,
         })?
-    {
-        return Err(LoginFailure {
-            kind: LoginFailureKind::Banned,
-            message: format!("login denied by {} ban {}", target.scope(), target.value()),
-        });
+        .ok_or_else(|| LoginFailure {
+            kind: LoginFailureKind::CharacterMissing,
+            message: format!("API character {} not found", ticket.character_id),
+        })?;
+
+    let now = ban::now_secs();
+    for (target, raw) in targets.iter().zip(raw_bans) {
+        let Some(bytes) = raw else {
+            continue;
+        };
+        let record = BanRecord::from_bytes(&bytes).map_err(|error| LoginFailure {
+            kind: LoginFailureKind::Valkey,
+            message: error.to_string(),
+        })?;
+        if record.is_active_at(now) {
+            return Err(LoginFailure {
+                kind: LoginFailureKind::Banned,
+                message: format!("login denied by {} ban {}", target.scope(), target.value()),
+            });
+        }
     }
+
+    let slot_owner = match character.server_id {
+        Some(server_id) => connection::load_character_slot_owner_with_connection(con, server_id)
+            .map_err(|message| LoginFailure {
+                kind: LoginFailureKind::Valkey,
+                message,
+            })?,
+        None => None,
+    };
 
     Ok(LoginResolution {
         ticket,

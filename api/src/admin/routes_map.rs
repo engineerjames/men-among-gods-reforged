@@ -11,6 +11,7 @@ use crate::admin::types::{
 };
 use crate::admin::valkey_helpers::{
     bad_request, enqueue_reload, internal_error, not_found, read_reload_status, read_version,
+    validate_request_id,
 };
 use axum::Json;
 use axum::body::Bytes;
@@ -33,25 +34,25 @@ use redis::pipe;
 /// Reads the world from its `game:map_chunk:{cx}:{cy}` keys, one full-width
 /// band of chunks per pipeline, and reassembles row-major order.
 pub(crate) async fn get_map_bulk(State(state): State<ApiState>) -> Response {
-    let mut con = state.con.clone();
+    let mut con = state.bulk_con.clone();
     let mut tiles = vec![Map::default(); map_store::MAP_CHUNKS_Y * map_store::MAP_CHUNK_BAND_TILES];
 
     for (cy, band) in tiles
         .chunks_exact_mut(map_store::MAP_CHUNK_BAND_TILES)
         .enumerate()
     {
-        let mut pipeline = pipe();
-        for cx in 0..map_store::MAP_CHUNKS_X {
-            pipeline.cmd("GET").arg(map_store::map_chunk_key(cx, cy));
-        }
+        let keys: Vec<String> = (0..map_store::MAP_CHUNKS_X)
+            .map(|cx| map_store::map_chunk_key(cx, cy))
+            .collect();
 
-        let chunks: Vec<Option<Vec<u8>>> = match pipeline.query_async(&mut con).await {
-            Ok(v) => v,
-            Err(e) => {
-                warn!("admin get_map_bulk pipeline failed: {}", e);
-                return internal_error("valkey_error", "Failed to read map chunks");
-            }
-        };
+        let chunks: Vec<Option<Vec<u8>>> =
+            match redis::cmd("MGET").arg(&keys).query_async(&mut con).await {
+                Ok(v) => v,
+                Err(e) => {
+                    warn!("admin get_map_bulk MGET failed: {}", e);
+                    return internal_error("valkey_error", "Failed to read map chunks");
+                }
+            };
 
         for (cx, bytes_opt) in chunks.into_iter().enumerate() {
             let Some(bytes) = bytes_opt else {
@@ -171,20 +172,17 @@ pub(crate) async fn put_map_tile(
     };
 
     let mut con = state.con.clone();
-
-    let queued: u64 = match con.rpush::<_, _, u64>(MAP_PATCH_QUEUE_KEY, canonical).await {
+    let (queued, version): (u64, u64) = match pipe()
+        .atomic()
+        .rpush(MAP_PATCH_QUEUE_KEY, canonical)
+        .incr(MAP_VERSION_KEY, 1_i64)
+        .query_async(&mut con)
+        .await
+    {
         Ok(v) => v,
         Err(e) => {
-            warn!("admin put_map_tile RPUSH failed: {}", e);
+            warn!("admin put_map_tile RPUSH/INCR failed: {}", e);
             return internal_error("valkey_error", "Failed to enqueue map patch");
-        }
-    };
-
-    let version: u64 = match con.incr(MAP_VERSION_KEY, 1_i64).await {
-        Ok(v) => v,
-        Err(e) => {
-            warn!("admin put_map_tile INCR {} failed: {}", MAP_VERSION_KEY, e);
-            return internal_error("valkey_error", "Failed to bump version");
         }
     };
 
@@ -248,8 +246,8 @@ pub(crate) async fn get_map_reload_status(
     State(state): State<ApiState>,
     Query(q): Query<MapReloadStatusQuery>,
 ) -> Response {
-    if q.request_id.is_empty() {
-        return bad_request("missing_request_id", "Provide ?request_id=<id>");
+    if let Err(resp) = validate_request_id(&q.request_id) {
+        return *resp;
     }
 
     let key = map_store::map_patch_status_key(&q.request_id);

@@ -168,10 +168,11 @@ pub fn normalize_badwords(raw_words: &[String]) -> Result<Vec<String>, TextStore
         });
     }
 
+    let mut seen = std::collections::HashSet::with_capacity(raw_words.len());
     let mut words = Vec::with_capacity(raw_words.len());
     for raw in raw_words {
         let word = normalize_badword(raw)?;
-        if !words.iter().any(|existing| existing == &word) {
+        if seen.insert(word.clone()) {
             words.push(word);
         }
     }

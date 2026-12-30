@@ -12,6 +12,7 @@ use crate::admin::types::{
 };
 use crate::admin::valkey_helpers::{
     bad_request, enqueue_reload, internal_error, not_found, read_reload_status, read_version,
+    validate_request_id,
 };
 use axum::Json;
 use axum::body::Bytes;
@@ -44,24 +45,26 @@ const MAX_LIST_LIMIT: usize = 4096;
 /// GET `/admin/world/characters` — returns bincode `Vec<Character>` in slot order.
 pub(crate) async fn get_characters_bulk(State(state): State<ApiState>) -> Response {
     let total = CHARACTER_SLOT_COUNT;
-    let mut con = state.con.clone();
+    let mut con = state.bulk_con.clone();
     let mut chars: Vec<Character> = Vec::with_capacity(total);
 
     for batch_start in (0..total).step_by(PIPELINE_BATCH_SIZE) {
         let batch_end = (batch_start + PIPELINE_BATCH_SIZE).min(total);
-        let mut pipeline = pipe();
-        for idx in batch_start..batch_end {
-            pipeline.cmd("GET").arg(character_store::character_key(idx));
-        }
+        let keys: Vec<String> = (batch_start..batch_end)
+            .map(character_store::character_key)
+            .collect();
 
-        let bytes_batch: Vec<Option<Vec<u8>>> =
-            match pipeline.query_async::<Vec<Option<Vec<u8>>>>(&mut con).await {
-                Ok(v) => v,
-                Err(e) => {
-                    warn!("admin get_characters_bulk pipeline failed: {}", e);
-                    return internal_error("valkey_error", "Failed to read characters");
-                }
-            };
+        let bytes_batch: Vec<Option<Vec<u8>>> = match redis::cmd("MGET")
+            .arg(&keys)
+            .query_async::<Vec<Option<Vec<u8>>>>(&mut con)
+            .await
+        {
+            Ok(v) => v,
+            Err(e) => {
+                warn!("admin get_characters_bulk MGET failed: {}", e);
+                return internal_error("valkey_error", "Failed to read characters");
+            }
+        };
 
         for (rel, bytes_opt) in bytes_batch.into_iter().enumerate() {
             let abs = batch_start + rel;
@@ -126,24 +129,26 @@ pub(crate) async fn list_characters(
     let end = (from + limit).min(total);
     let count = end - from;
 
-    let mut con = state.con.clone();
+    let mut con = state.bulk_con.clone();
     let mut summaries: Vec<WorldEntitySummary> = Vec::with_capacity(count);
 
     for batch_start in (from..end).step_by(PIPELINE_BATCH_SIZE) {
         let batch_end = (batch_start + PIPELINE_BATCH_SIZE).min(end);
-        let mut pipeline = pipe();
-        for idx in batch_start..batch_end {
-            pipeline.cmd("GET").arg(character_store::character_key(idx));
-        }
+        let keys: Vec<String> = (batch_start..batch_end)
+            .map(character_store::character_key)
+            .collect();
 
-        let bytes_batch: Vec<Option<Vec<u8>>> =
-            match pipeline.query_async::<Vec<Option<Vec<u8>>>>(&mut con).await {
-                Ok(v) => v,
-                Err(e) => {
-                    warn!("admin list_characters pipeline failed: {}", e);
-                    return internal_error("valkey_error", "Failed to read characters");
-                }
-            };
+        let bytes_batch: Vec<Option<Vec<u8>>> = match redis::cmd("MGET")
+            .arg(&keys)
+            .query_async::<Vec<Option<Vec<u8>>>>(&mut con)
+            .await
+        {
+            Ok(v) => v,
+            Err(e) => {
+                warn!("admin list_characters MGET failed: {}", e);
+                return internal_error("valkey_error", "Failed to read characters");
+            }
+        };
 
         for (rel, bytes_opt) in bytes_batch.into_iter().enumerate() {
             let abs = batch_start + rel;
@@ -252,26 +257,17 @@ pub(crate) async fn put_character(
     };
 
     let mut con = state.con.clone();
-
-    let queued: u64 = match con
-        .rpush::<_, _, u64>(CHARACTER_PATCH_QUEUE_KEY, canonical)
+    let (queued, version): (u64, u64) = match pipe()
+        .atomic()
+        .rpush(CHARACTER_PATCH_QUEUE_KEY, canonical)
+        .incr(CHARACTER_VERSION_KEY, 1_i64)
+        .query_async(&mut con)
         .await
     {
         Ok(v) => v,
         Err(e) => {
-            warn!("admin put_character RPUSH failed: {}", e);
+            warn!("admin put_character RPUSH/INCR failed: {}", e);
             return internal_error("valkey_error", "Failed to enqueue character patch");
-        }
-    };
-
-    let version: u64 = match con.incr(CHARACTER_VERSION_KEY, 1_i64).await {
-        Ok(v) => v,
-        Err(e) => {
-            warn!(
-                "admin put_character INCR {} failed: {}",
-                CHARACTER_VERSION_KEY, e
-            );
-            return internal_error("valkey_error", "Failed to bump version");
         }
     };
 
@@ -333,8 +329,8 @@ pub(crate) async fn get_characters_reload_status(
     State(state): State<ApiState>,
     Query(q): Query<ReloadStatusQuery>,
 ) -> Response {
-    if q.request_id.is_empty() {
-        return bad_request("missing_request_id", "Provide ?request_id=<id>");
+    if let Err(resp) = validate_request_id(&q.request_id) {
+        return *resp;
     }
 
     let key = character_store::character_patch_status_key(&q.request_id);

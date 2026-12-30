@@ -30,9 +30,13 @@ const MIN_JWT_SECRET_LEN: usize = 32;
 /// `State` extractor.
 #[derive(Clone)]
 pub struct ApiState {
-    /// Multiplexed Valkey connection (via `ConnectionManager` for transparent
-    /// reconnect on transient failures).
+    /// Multiplexed Valkey connection for latency-sensitive requests (auth,
+    /// rate limiting, login tickets, single-key CRUD).
     pub con: redis::aio::ConnectionManager,
+    /// Dedicated multiplexed Valkey connection for heavy bulk/admin/leaderboard
+    /// reads so multi-megabyte transfers never head-of-line block auth or rate
+    /// limiting on [`Self::con`].
+    pub bulk_con: redis::aio::ConnectionManager,
     /// Optional email sender (None when SMTP is not configured).
     pub email_sender: Option<EmailSender>,
     /// HMAC signing secret for HS256 JWTs. Cached once at startup so
@@ -41,6 +45,9 @@ pub struct ApiState {
     /// Process-local cache for the public `/world/top` and `/world/richest`
     /// character scans.
     pub leaderboard_cache: world::LeaderboardCache,
+    /// Process-local cache for character-template names and bad-name patterns
+    /// used during character create/rename validation.
+    pub name_validation_cache: pipelines::NameValidationCache,
 }
 
 fn parse_log_level(value: &str) -> Option<LevelFilter> {
@@ -92,7 +99,25 @@ fn resolve_perf_log_file() -> Option<String> {
 }
 
 fn resolve_valkey_url() -> String {
-    env::var("MAG_VALKEY_URL").unwrap_or_else(|_| "redis://127.0.0.1:5556/".to_owned())
+    if let Ok(url) = env::var("MAG_VALKEY_URL") {
+        return url;
+    }
+    if let Ok(password) = env::var("VALKEY_PASSWORD") {
+        let mut encoded = String::with_capacity(password.len());
+        for byte in password.bytes() {
+            match byte {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                    encoded.push(byte as char);
+                }
+                b => {
+                    use std::fmt::Write;
+                    let _ = write!(&mut encoded, "%{b:02X}");
+                }
+            }
+        }
+        return format!("redis://:{encoded}@127.0.0.1:5556/");
+    }
+    "redis://127.0.0.1:5556/".to_owned()
 }
 
 fn resolve_api_bind_addr() -> String {
@@ -195,13 +220,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let valkey_url = resolve_valkey_url();
     let con = connect_valkey_with_retry(&valkey_url).await?;
+    let bulk_con = connect_valkey_with_retry(&valkey_url).await?;
     info!("Connected to Valkey");
 
     // One-shot idempotent backfill: per-account character SET + global
     // character-name claim keys. Runs before we bind the listener so the
     // hot-path helpers can rely on the indexes existing.
     {
-        let mut con = con.clone();
+        let mut con = bulk_con.clone();
         if let Err(err) = pipelines::migrate_character_indexes_v1(&mut con).await {
             error!("Character-index migration failed: {err}");
             return Err(Box::new(err) as Box<dyn std::error::Error>);
@@ -215,9 +241,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let state = ApiState {
         con,
+        bulk_con,
         email_sender,
         jwt_secret,
         leaderboard_cache: world::new_leaderboard_cache(),
+        name_validation_cache: pipelines::new_name_validation_cache(),
     };
 
     let admin_router = admin::build_admin_router(state.clone());

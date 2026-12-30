@@ -163,6 +163,7 @@ fn sync_kind<T: Debug + PartialEq + Encode>(
         ));
     }
 
+    let mut pending_writes: Vec<(String, Vec<u8>)> = Vec::new();
     let mut changed = 0;
     for (idx, (new, old)) in file.iter().zip(live).enumerate() {
         if new == old {
@@ -181,11 +182,13 @@ fn sync_kind<T: Debug + PartialEq + Encode>(
             println!("    {line}");
         }
         if !dry_run {
-            store::save_indexed_entities_range(con, kind.key_prefix(), &file[idx..=idx], idx)?;
+            let key = format!("{}{idx}", kind.key_prefix());
+            pending_writes.push((key, store::encode(new)?));
         }
     }
 
-    if changed > 0 && !dry_run {
+    if !pending_writes.is_empty() && !dry_run {
+        store::save_key_values(con, &pending_writes, kind.label())?;
         con.incr::<_, _, i64>(kind.version_key(), 1)
             .map_err(|e| format!("bump {} version: {e}", kind.label()))?;
     }

@@ -9,7 +9,7 @@
 
 use core::admin_store::{
     ADMIN_RELOAD_QUEUE_KEY, ADMIN_STATUS_TTL_SECS, AdminReloadKind, AdminReloadRequest,
-    STATUS_APPLIED, STATUS_PENDING, format_action_status_value,
+    STATUS_APPLIED, STATUS_FAILED, STATUS_PENDING, format_action_status_value,
 };
 use core::ban_action_store::{
     self, BAN_ACTION_QUEUE_KEY, BAN_ACTION_STATUS_TTL_SECS, BanActionRequest,
@@ -243,11 +243,22 @@ fn poll_once(conn: &mut redis::Connection, tx: &Sender<AdminEvent>) -> Result<bo
     let mut map_reload_ids: Vec<String> = Vec::new();
     let mut item_reload_ids: Vec<String> = Vec::new();
     let mut char_reload_ids: Vec<String> = Vec::new();
+    let mut deferred_error: Option<String> = None;
 
+    // Drain every already-popped slot from the pipeline even if a follow-up
+    // Valkey read fails partway through, so already-popped patches, world
+    // actions, and ban actions are never silently dropped.
     for (slot, value) in slots.into_iter().zip(values) {
         match slot {
             PollSlot::ReloadQueue => {
-                let raw_batch = decode_lpop_batch(value, ADMIN_RELOAD_QUEUE_KEY)?;
+                let raw_batch = match decode_lpop_batch(value, ADMIN_RELOAD_QUEUE_KEY) {
+                    Ok(batch) => batch,
+                    Err(error) => {
+                        log::warn!("admin watcher: {error}");
+                        deferred_error.get_or_insert(error);
+                        continue;
+                    }
+                };
                 for bytes in raw_batch {
                     let req = match AdminReloadRequest::from_bytes(&bytes) {
                         Ok(req) => req,
@@ -269,39 +280,71 @@ fn poll_once(conn: &mut redis::Connection, tx: &Sender<AdminEvent>) -> Result<bo
                             reload_items,
                             reload_characters,
                         } => {
-                            let items = if reload_items {
-                                Some(super::store::load_item_templates(conn)?)
-                            } else {
-                                None
-                            };
-                            let characters = if reload_characters {
-                                Some(super::store::load_character_templates(conn)?)
-                            } else {
-                                None
-                            };
-                            if tx
-                                .send(AdminEvent::TemplatesLoaded {
-                                    request_id: req.request_id,
-                                    items,
-                                    characters,
-                                })
-                                .is_err()
-                            {
-                                return Ok(false);
+                            let loaded: Result<_, String> = (|| {
+                                let items = if reload_items {
+                                    Some(super::store::load_item_templates(conn)?)
+                                } else {
+                                    None
+                                };
+                                let characters = if reload_characters {
+                                    Some(super::store::load_character_templates(conn)?)
+                                } else {
+                                    None
+                                };
+                                Ok((items, characters))
+                            })();
+                            match loaded {
+                                Ok((items, characters)) => {
+                                    if tx
+                                        .send(AdminEvent::TemplatesLoaded {
+                                            request_id: req.request_id,
+                                            items,
+                                            characters,
+                                        })
+                                        .is_err()
+                                    {
+                                        return Ok(false);
+                                    }
+                                }
+                                Err(error) => {
+                                    log::warn!(
+                                        "admin watcher: template reload {} failed: {error}",
+                                        req.request_id
+                                    );
+                                    let _ = conn.set_ex::<_, _, ()>(
+                                        &status_key,
+                                        format!("{STATUS_FAILED}:{}", now_secs()),
+                                        ADMIN_STATUS_TTL_SECS,
+                                    );
+                                    deferred_error.get_or_insert(error);
+                                }
                             }
                         }
-                        AdminReloadKind::BadWords => {
-                            let bad_words = super::store::load_bad_words(conn)?;
-                            if tx
-                                .send(AdminEvent::BadWordsLoaded {
-                                    request_id: req.request_id,
-                                    bad_words,
-                                })
-                                .is_err()
-                            {
-                                return Ok(false);
+                        AdminReloadKind::BadWords => match super::store::load_bad_words(conn) {
+                            Ok(bad_words) => {
+                                if tx
+                                    .send(AdminEvent::BadWordsLoaded {
+                                        request_id: req.request_id,
+                                        bad_words,
+                                    })
+                                    .is_err()
+                                {
+                                    return Ok(false);
+                                }
                             }
-                        }
+                            Err(error) => {
+                                log::warn!(
+                                    "admin watcher: text reload {} failed: {error}",
+                                    req.request_id
+                                );
+                                let _ = conn.set_ex::<_, _, ()>(
+                                    &status_key,
+                                    format!("{STATUS_FAILED}:{}", now_secs()),
+                                    ADMIN_STATUS_TTL_SECS,
+                                );
+                                deferred_error.get_or_insert(error);
+                            }
+                        },
                         AdminReloadKind::MapPatches => map_reload_ids.push(req.request_id),
                         AdminReloadKind::ItemPatches => item_reload_ids.push(req.request_id),
                         AdminReloadKind::CharacterPatches => char_reload_ids.push(req.request_id),
@@ -309,8 +352,15 @@ fn poll_once(conn: &mut redis::Connection, tx: &Sender<AdminEvent>) -> Result<bo
                 }
             }
             PollSlot::MapPatchQueue => {
-                let initial = decode_lpop_batch(value, MAP_PATCH_QUEUE_KEY)?;
-                let keep_running = forward_patch_batches(
+                let initial = match decode_lpop_batch(value, MAP_PATCH_QUEUE_KEY) {
+                    Ok(batch) => batch,
+                    Err(error) => {
+                        log::warn!("admin watcher: {error}");
+                        deferred_error.get_or_insert(error);
+                        continue;
+                    }
+                };
+                match forward_patch_batches(
                     conn,
                     MAP_PATCH_QUEUE_KEY,
                     initial,
@@ -323,22 +373,34 @@ fn poll_once(conn: &mut redis::Connection, tx: &Sender<AdminEvent>) -> Result<bo
                         }
                     },
                     tx,
-                )?;
-                if !keep_running {
-                    return Ok(false);
-                }
-                for request_id in map_reload_ids.drain(..) {
-                    if tx
-                        .send(AdminEvent::MapPatchReloadCompleted { request_id })
-                        .is_err()
-                    {
-                        return Ok(false);
+                ) {
+                    Ok(false) => return Ok(false),
+                    Ok(true) => {
+                        for request_id in map_reload_ids.drain(..) {
+                            if tx
+                                .send(AdminEvent::MapPatchReloadCompleted { request_id })
+                                .is_err()
+                            {
+                                return Ok(false);
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        log::warn!("admin watcher: map patch drain failed: {error}");
+                        deferred_error.get_or_insert(error);
                     }
                 }
             }
             PollSlot::ItemPatchQueue => {
-                let initial = decode_lpop_batch(value, ITEM_PATCH_QUEUE_KEY)?;
-                let keep_running = forward_patch_batches(
+                let initial = match decode_lpop_batch(value, ITEM_PATCH_QUEUE_KEY) {
+                    Ok(batch) => batch,
+                    Err(error) => {
+                        log::warn!("admin watcher: {error}");
+                        deferred_error.get_or_insert(error);
+                        continue;
+                    }
+                };
+                match forward_patch_batches(
                     conn,
                     ITEM_PATCH_QUEUE_KEY,
                     initial,
@@ -351,22 +413,34 @@ fn poll_once(conn: &mut redis::Connection, tx: &Sender<AdminEvent>) -> Result<bo
                         }
                     },
                     tx,
-                )?;
-                if !keep_running {
-                    return Ok(false);
-                }
-                for request_id in item_reload_ids.drain(..) {
-                    if tx
-                        .send(AdminEvent::ItemPatchReloadCompleted { request_id })
-                        .is_err()
-                    {
-                        return Ok(false);
+                ) {
+                    Ok(false) => return Ok(false),
+                    Ok(true) => {
+                        for request_id in item_reload_ids.drain(..) {
+                            if tx
+                                .send(AdminEvent::ItemPatchReloadCompleted { request_id })
+                                .is_err()
+                            {
+                                return Ok(false);
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        log::warn!("admin watcher: item patch drain failed: {error}");
+                        deferred_error.get_or_insert(error);
                     }
                 }
             }
             PollSlot::CharacterPatchQueue => {
-                let initial = decode_lpop_batch(value, CHARACTER_PATCH_QUEUE_KEY)?;
-                let keep_running = forward_patch_batches(
+                let initial = match decode_lpop_batch(value, CHARACTER_PATCH_QUEUE_KEY) {
+                    Ok(batch) => batch,
+                    Err(error) => {
+                        log::warn!("admin watcher: {error}");
+                        deferred_error.get_or_insert(error);
+                        continue;
+                    }
+                };
+                match forward_patch_batches(
                     conn,
                     CHARACTER_PATCH_QUEUE_KEY,
                     initial,
@@ -381,21 +455,33 @@ fn poll_once(conn: &mut redis::Connection, tx: &Sender<AdminEvent>) -> Result<bo
                         }
                     },
                     tx,
-                )?;
-                if !keep_running {
-                    return Ok(false);
-                }
-                for request_id in char_reload_ids.drain(..) {
-                    if tx
-                        .send(AdminEvent::CharacterPatchReloadCompleted { request_id })
-                        .is_err()
-                    {
-                        return Ok(false);
+                ) {
+                    Ok(false) => return Ok(false),
+                    Ok(true) => {
+                        for request_id in char_reload_ids.drain(..) {
+                            if tx
+                                .send(AdminEvent::CharacterPatchReloadCompleted { request_id })
+                                .is_err()
+                            {
+                                return Ok(false);
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        log::warn!("admin watcher: character patch drain failed: {error}");
+                        deferred_error.get_or_insert(error);
                     }
                 }
             }
             PollSlot::WorldActionQueue => {
-                let raw_batch = decode_lpop_batch(value, WORLD_ACTION_QUEUE_KEY)?;
+                let raw_batch = match decode_lpop_batch(value, WORLD_ACTION_QUEUE_KEY) {
+                    Ok(batch) => batch,
+                    Err(error) => {
+                        log::warn!("admin watcher: {error}");
+                        deferred_error.get_or_insert(error);
+                        continue;
+                    }
+                };
                 for bytes in raw_batch {
                     match WorldActionRequest::from_bytes(&bytes) {
                         Ok(request) => {
@@ -410,7 +496,14 @@ fn poll_once(conn: &mut redis::Connection, tx: &Sender<AdminEvent>) -> Result<bo
                 }
             }
             PollSlot::BanActionQueue => {
-                let raw_batch = decode_lpop_batch(value, BAN_ACTION_QUEUE_KEY)?;
+                let raw_batch = match decode_lpop_batch(value, BAN_ACTION_QUEUE_KEY) {
+                    Ok(batch) => batch,
+                    Err(error) => {
+                        log::warn!("admin watcher: {error}");
+                        deferred_error.get_or_insert(error);
+                        continue;
+                    }
+                };
                 for bytes in raw_batch {
                     match BanActionRequest::from_bytes(&bytes) {
                         Ok(request) => {
@@ -425,6 +518,10 @@ fn poll_once(conn: &mut redis::Connection, tx: &Sender<AdminEvent>) -> Result<bo
                 }
             }
         }
+    }
+
+    if let Some(error) = deferred_error {
+        return Err(error);
     }
 
     Ok(true)

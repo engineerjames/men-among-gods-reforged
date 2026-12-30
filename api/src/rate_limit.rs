@@ -28,20 +28,62 @@ const PUBLIC_RATE_PER_SECOND: u32 = 30;
 /// Width of the per-IP request counter bucket, in seconds.
 const PUBLIC_RATE_WINDOW_SECS: u64 = 1;
 
-/// Atomically increments the per-IP counter and attaches its TTL on creation.
+/// Atomically increments a fixed-window counter and attaches its TTL on creation.
 ///
 /// Doing both in one script guarantees the counter can never outlive its
 /// window, which would otherwise lock the IP out until the key was deleted
 /// by hand.
-static PUBLIC_RATE_SCRIPT: std::sync::LazyLock<redis::Script> = std::sync::LazyLock::new(|| {
+static FIXED_WINDOW_COUNTER_SCRIPT: std::sync::LazyLock<redis::Script> =
+    std::sync::LazyLock::new(|| {
+        redis::Script::new(
+            r"local count = redis.call('INCR', KEYS[1])
+              if count == 1 then
+                  redis.call('EXPIRE', KEYS[1], ARGV[1])
+              end
+              return count",
+        )
+    });
+
+/// Atomically records a failed login attempt, sets the window TTL on first
+/// failure, and engages the lockout key (clearing the failure counter) once
+/// the threshold is reached.
+static LOGIN_FAILURE_SCRIPT: std::sync::LazyLock<redis::Script> = std::sync::LazyLock::new(|| {
     redis::Script::new(
         r"local count = redis.call('INCR', KEYS[1])
           if count == 1 then
               redis.call('EXPIRE', KEYS[1], ARGV[1])
           end
-          return count",
+          if count >= tonumber(ARGV[2]) then
+              redis.call('SET', KEYS[2], 1, 'EX', ARGV[3])
+              redis.call('DEL', KEYS[1])
+              return {count, 1}
+          end
+          return {count, 0}",
     )
 });
+
+/// Atomically increments `key` and attaches `window_secs` TTL when created.
+///
+/// # Arguments
+///
+/// * `con` - Valkey connection.
+/// * `key` - Counter key name.
+/// * `window_secs` - Expiry applied on first increment.
+///
+/// # Returns
+///
+/// * Updated counter value, or the Valkey error.
+pub(crate) async fn increment_fixed_window(
+    con: &mut redis::aio::ConnectionManager,
+    key: &str,
+    window_secs: u64,
+) -> redis::RedisResult<u64> {
+    FIXED_WINDOW_COUNTER_SCRIPT
+        .key(key)
+        .arg(window_secs)
+        .invoke_async(con)
+        .await
+}
 
 /// Maximum number of failed login attempts allowed per IP within the
 /// observation window before the IP is locked out.
@@ -108,15 +150,7 @@ pub(crate) async fn per_ip_rate_limit(
     let mut con = state.con.clone();
     let key = public_rate_key(ip);
 
-    // INCR and EXPIRE must be atomic. Issuing them as two round trips means a
-    // dropped/timed-out EXPIRE leaves the counter with no TTL, which locks the
-    // IP out permanently once it climbs past the threshold.
-    let count: redis::RedisResult<u32> = PUBLIC_RATE_SCRIPT
-        .key(&key)
-        .arg(PUBLIC_RATE_WINDOW_SECS)
-        .invoke_async(&mut con)
-        .await;
-    let count = match count {
+    let count = match increment_fixed_window(&mut con, &key, PUBLIC_RATE_WINDOW_SECS).await {
         Ok(value) => value,
         Err(err) => {
             warn!("rate-limit counter failed for {ip}: {err}");
@@ -124,7 +158,7 @@ pub(crate) async fn per_ip_rate_limit(
         }
     };
 
-    if count > PUBLIC_RATE_PER_SECOND {
+    if count > u64::from(PUBLIC_RATE_PER_SECOND) {
         warn!("per-IP rate limit exceeded for {ip} (count={count})");
         return rate_limited_response(1);
     }
@@ -157,21 +191,19 @@ pub(crate) async fn check_login_lockout(
 ) -> LoginGateOutcome {
     let key = login_lockout_key(ip);
 
-    // EXISTS + TTL pair. On any Valkey error we fail open (treated as allow) so
-    // a degraded counter does not lock everyone out of the world.
-    let exists: redis::RedisResult<bool> = con.exists(&key).await;
-    match exists {
-        Ok(true) => {
-            let ttl: redis::RedisResult<i64> = con.ttl(&key).await;
-            let retry_after_secs = match ttl {
-                Ok(secs) if secs > 0 => secs as u64,
-                _ => LOGIN_LOCKOUT_SECS,
-            };
-            LoginGateOutcome::LockedOut { retry_after_secs }
-        }
-        Ok(false) => LoginGateOutcome::Allow,
+    // Single TTL call: `-2` means key absent, `-1` means present with no TTL,
+    // `> 0` means remaining seconds. On any Valkey error we fail open so a
+    // degraded counter does not lock everyone out of the world.
+    match con.ttl::<_, i64>(&key).await {
+        Ok(secs) if secs > 0 => LoginGateOutcome::LockedOut {
+            retry_after_secs: secs as u64,
+        },
+        Ok(-1) => LoginGateOutcome::LockedOut {
+            retry_after_secs: LOGIN_LOCKOUT_SECS,
+        },
+        Ok(_) => LoginGateOutcome::Allow,
         Err(err) => {
-            warn!("login-lockout EXISTS failed for {ip}: {err}");
+            warn!("login-lockout TTL failed for {ip}: {err}");
             LoginGateOutcome::Allow
         }
     }
@@ -185,37 +217,28 @@ pub(crate) async fn check_login_lockout(
 /// * `ip` - Client IP that just submitted a bad credential.
 pub(crate) async fn record_login_failure(con: &mut redis::aio::ConnectionManager, ip: IpAddr) {
     let counter_key = login_failure_key(ip);
+    let lockout_key = login_lockout_key(ip);
 
-    let count: redis::RedisResult<u32> = con.incr(&counter_key, 1_i64).await;
-    let count = match count {
-        Ok(value) => value,
+    let result: redis::RedisResult<(u32, u8)> = LOGIN_FAILURE_SCRIPT
+        .key(&counter_key)
+        .key(&lockout_key)
+        .arg(LOGIN_FAILURE_WINDOW_SECS)
+        .arg(LOGIN_FAILURE_THRESHOLD)
+        .arg(LOGIN_LOCKOUT_SECS)
+        .invoke_async(con)
+        .await;
+
+    match result {
+        Ok((count, 1)) => {
+            warn!(
+                "login lockout engaged for {ip} after {count} failures (duration={}s)",
+                LOGIN_LOCKOUT_SECS
+            );
+        }
+        Ok(_) => {}
         Err(err) => {
-            error!("login-failure INCR failed for {ip}: {err}");
-            return;
+            error!("login-failure script failed for {ip}: {err}");
         }
-    };
-
-    if count == 1
-        && let Err(err) = con
-            .expire::<_, ()>(&counter_key, LOGIN_FAILURE_WINDOW_SECS as i64)
-            .await
-    {
-        warn!("login-failure EXPIRE failed for {ip}: {err}");
-    }
-
-    if count >= LOGIN_FAILURE_THRESHOLD {
-        let lockout_key = login_lockout_key(ip);
-        if let Err(err) = con
-            .set_ex::<_, _, ()>(&lockout_key, 1_u8, LOGIN_LOCKOUT_SECS)
-            .await
-        {
-            error!("login-lockout SET failed for {ip}: {err}");
-            return;
-        }
-        warn!(
-            "login lockout engaged for {ip} after {count} failures (duration={}s)",
-            LOGIN_LOCKOUT_SECS
-        );
     }
 }
 

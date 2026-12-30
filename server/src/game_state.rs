@@ -586,7 +586,7 @@ impl GameState {
         };
 
         if client
-            .submit_selection_metadata(api_character_id, self.characters[cn])
+            .submit_selection_metadata(api_character_id, &self.characters[cn])
             .is_err()
         {
             log::warn!(

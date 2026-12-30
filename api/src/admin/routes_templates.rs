@@ -11,7 +11,7 @@ use crate::admin::types::{
     TemplateListQuery, TemplateListResponse, TemplateSummary,
 };
 use crate::admin::valkey_helpers::{
-    bad_request, enqueue_reload, internal_error, not_found, read_reload_status,
+    bad_request, enqueue_reload, internal_error, not_found, read_reload_status, validate_request_id,
 };
 use axum::Json;
 use axum::body::Bytes;
@@ -60,7 +60,7 @@ async fn list_templates(state: ApiState, q: TemplateListQuery, kind: TemplateKin
         .min(MAX_LIST_LIMIT)
         .min(total.saturating_sub(from));
 
-    let mut con = state.con.clone();
+    let mut con = state.bulk_con.clone();
     let mut summaries: Vec<TemplateSummary> = Vec::with_capacity(limit);
 
     // Build the key list and MGET in one round-trip.
@@ -252,20 +252,18 @@ async fn put_template_bytes(
     };
 
     let mut con = state.con.clone();
-    if let Err(e) = con.set::<_, _, ()>(&key, canonical_bytes).await {
-        warn!("admin put_template SET {} failed: {}", key, e);
-        return internal_error("valkey_error", "Failed to write template");
-    }
-
-    let version: u64 = match con.incr(kind.version_key(), 1_i64).await {
+    let (version,): (u64,) = match redis::pipe()
+        .atomic()
+        .set(&key, canonical_bytes)
+        .ignore()
+        .incr(kind.version_key(), 1_i64)
+        .query_async(&mut con)
+        .await
+    {
         Ok(v) => v,
         Err(e) => {
-            warn!(
-                "admin put_template INCR {} failed: {}",
-                kind.version_key(),
-                e
-            );
-            return internal_error("valkey_error", "Failed to bump version");
+            warn!("admin put_template SET/INCR {} failed: {}", key, e);
+            return internal_error("valkey_error", "Failed to write template");
         }
     };
 
@@ -357,8 +355,8 @@ pub(crate) async fn get_reload_status(
     State(state): State<ApiState>,
     Query(q): Query<ReloadStatusQuery>,
 ) -> Response {
-    if q.request_id.is_empty() {
-        return bad_request("missing_request_id", "Provide ?request_id=<id>");
+    if let Err(resp) = validate_request_id(&q.request_id) {
+        return *resp;
     }
 
     let key = reload_status_key(&q.request_id);

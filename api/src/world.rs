@@ -667,17 +667,18 @@ async fn load_leaderboard(state: &ApiState) -> Result<LeaderboardSnapshot, Respo
     Ok(snapshot)
 }
 
-/// Pipeline-read every persisted character slot and keep the player ones.
+/// MGET-read every persisted character slot over the dedicated bulk connection
+/// and keep the player ones.
 async fn scan_players(state: &ApiState) -> Result<Vec<PlayerSummary>, redis::RedisError> {
-    let mut con = state.con.clone();
+    let mut con = state.bulk_con.clone();
     let mut players = Vec::new();
     for batch_start in (0..CHARACTER_SLOT_COUNT).step_by(PIPELINE_BATCH_SIZE) {
         let batch_end = (batch_start + PIPELINE_BATCH_SIZE).min(CHARACTER_SLOT_COUNT);
-        let mut pipeline = redis::pipe();
-        for idx in batch_start..batch_end {
-            pipeline.cmd("GET").arg(character_store::character_key(idx));
-        }
-        let batch: Vec<Option<Vec<u8>>> = pipeline.query_async(&mut con).await?;
+        let keys: Vec<String> = (batch_start..batch_end)
+            .map(character_store::character_key)
+            .collect();
+        let batch: Vec<Option<Vec<u8>>> =
+            redis::cmd("MGET").arg(&keys).query_async(&mut con).await?;
         for (rel, bytes) in batch.into_iter().enumerate() {
             let Some(bytes) = bytes else { continue };
             match Character::from_bytes(&bytes) {
