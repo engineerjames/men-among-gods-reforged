@@ -48,6 +48,11 @@ const MAX_PREAUTH_PLAYERS: usize = 64;
 /// the tick budget once several hundred players are online.
 const TICK_COMPRESSION_LEVEL: Compression = Compression::new(1);
 
+/// Minimum players needing zlib compression before `compress_ticks` fans out
+/// onto `tick_workers`; smaller counts finish faster serially than the
+/// thread-pool wake-up cost.
+const COMPRESS_PARALLEL_MIN_PLAYERS: usize = 32;
+
 // Server side player data
 pub struct ServerPlayer {
     pub sock: Option<GameStream>,
@@ -2121,164 +2126,68 @@ impl Server {
 
     /// Compress outgoing per-player tick buffers using zlib when beneficial.
     ///
-    /// Iterates connected players and attempts to compress their `tbuf` data
-    /// into each player's `zs` encoder. Updates buffer pointers and resets
-    /// `tptr` after compressing.
+    /// Iterates connected players and compresses their `tbuf` data into each
+    /// player's `zs` encoder, then frames the result into `obuf` and resets
+    /// `tptr`. When enough players require compression and a tick worker pool
+    /// is available, compression runs in parallel across players.
     ///
     /// # Arguments
     ///
     /// * `gs` - Mutable reference to the unified game state.
     fn compress_ticks(&mut self, gs: &mut GameState) {
-        let header_from_int = |v: i32| {
-            let b = v.to_ne_bytes();
-            [b[0], b[1]]
-        };
+        if gs.players.len() <= 1 {
+            return;
+        }
 
-        let ring_free_space = |iptr: usize, optr: usize, cap: usize| -> usize {
-            let used = if iptr >= optr {
-                iptr - optr
-            } else {
-                cap - optr + iptr
-            };
-            cap.saturating_sub(used + 1)
-        };
+        let ticker = gs.globals.ticker;
+        let use_parallel = self.tick_workers.is_some()
+            && gs.players[1..]
+                .iter()
+                .filter(|p| {
+                    p.sock.is_some() && p.ticker_started != 0 && p.zs.is_some() && p.tptr + 2 > 16
+                })
+                .count()
+                >= COMPRESS_PARALLEL_MIN_PLAYERS;
 
-        for n in 1..gs.players.len() {
-            if gs.players[n].sock.is_none() {
-                continue;
-            }
-            if gs.players[n].ticker_started == 0 {
-                continue;
-            }
+        if let (true, Some(pool)) = (use_parallel, self.tick_workers.as_ref()) {
+            use rayon::prelude::*;
 
-            let p = &mut gs.players[n];
+            let updates: Vec<TickVolumeUpdate> = pool.install(|| {
+                gs.players[1..]
+                    .par_iter_mut()
+                    .enumerate()
+                    .filter_map(|(idx, p)| compress_player_tick(idx + 1, ticker, p))
+                    .collect()
+            });
 
-            if p.usnr >= core::constants::MAXCHARS {
-                p.usnr = 0;
-            }
-
-            let ilen = p.tptr;
-            let olen_uncompressed_i32: i32 = (ilen + 2) as i32;
-
-            let tbuf_data: Vec<u8> = if ilen > 0 {
-                p.tbuf[..ilen].to_vec()
-            } else {
-                Vec::new()
-            };
-            // Formatting several hundred bytes per player per tick is not free.
-            let trace_enabled = log::log_enabled!(log::Level::Trace);
-            let raw_bytes = if trace_enabled {
-                format!("{:02x?}", tbuf_data)
-            } else {
-                String::new()
-            };
-
-            let (olen_i32, header, payload): (i32, [u8; 2], Vec<u8>) = if olen_uncompressed_i32 > 16
-            {
-                if let Some(zs) = p.zs.as_mut() {
-                    let before = zs.get_ref().len();
-                    let _ = zs.write_all(&tbuf_data);
-                    let _ = zs.flush();
-
-                    let after = zs.get_ref().len();
-                    let produced = after.saturating_sub(before);
-                    let csize = produced.min(core::constants::OBUFSIZE);
-
-                    if produced > csize {
-                        log::warn!(
-                            "compress_ticks: compressed output truncated for player {} (produced {}, capped {}, ilen {}, usnr {})",
-                            n,
-                            produced,
-                            csize,
-                            ilen,
-                            p.usnr
-                        );
-                        zs.get_mut().truncate(before + csize);
-                    }
-
-                    if csize + 2 >= 0x8000 {
-                        log::error!(
-                            "compress_ticks: compressed packet length too large for player {} (csize {}, len_with_header {}, ilen {}, usnr {})",
-                            n,
-                            csize,
-                            csize + 2,
-                            ilen,
-                            p.usnr
-                        );
-                    }
-
-                    let olen_i32 = ((csize + 2) as i32) | 0x8000;
-                    let header = header_from_int(olen_i32);
-                    let payload = zs.get_ref()[before..before + csize].to_vec();
-                    (olen_i32, header, payload)
-                } else {
-                    let header = header_from_int(olen_uncompressed_i32);
-                    (olen_uncompressed_i32, header, tbuf_data)
-                }
-            } else {
-                let header = header_from_int(olen_uncompressed_i32);
-                (olen_uncompressed_i32, header, tbuf_data)
-            };
-
-            let needed = 2usize + payload.len();
-            let free = ring_free_space(p.iptr, p.optr, p.obuf.len());
-            if needed > free {
-                log::warn!(
-                    "compress_ticks: obuf overflow risk for player {} (need {}, free {}, iptr {}, optr {}, ilen {}, olen_i32 {}, usnr {})",
-                    n,
-                    needed,
-                    free,
-                    p.iptr,
-                    p.optr,
-                    ilen,
-                    olen_i32,
-                    p.usnr
-                );
-                p.tptr = 0;
-                continue;
-            }
-
-            let mut wire_frame = Vec::with_capacity(needed);
-            wire_frame.extend_from_slice(&header);
-            wire_frame.extend_from_slice(&payload);
-            if trace_enabled {
-                log::trace!(
-                    "tick_compression tick={} player={} character={} raw_len={} raw_bytes={} compressed={} payload_len={} payload_bytes={:02x?} wire_len={} wire_bytes={:02x?}",
-                    gs.globals.ticker,
-                    n,
-                    p.usnr,
-                    ilen,
-                    raw_bytes,
-                    olen_i32 & 0x8000 != 0,
-                    payload.len(),
-                    payload,
-                    wire_frame.len(),
-                    wire_frame,
-                );
-            }
-
-            let mut iptr = p.iptr;
-            let obuf_len = p.obuf.len();
-            for &b in &wire_frame {
-                p.obuf[iptr] = b;
-                iptr += 1;
-                if iptr >= obuf_len {
-                    iptr = 0;
+            for update in updates {
+                if update.usnr < core::constants::MAXCHARS {
+                    gs.characters[update.usnr].comp_volume = gs.characters[update.usnr]
+                        .comp_volume
+                        .wrapping_add(update.comp_bytes);
+                    gs.characters[update.usnr].raw_volume = gs.characters[update.usnr]
+                        .raw_volume
+                        .wrapping_add(update.raw_bytes);
                 }
             }
-
-            p.iptr = iptr;
-
-            let usnr = p.usnr;
-            if usnr < core::constants::MAXCHARS {
-                gs.characters[usnr].comp_volume = gs.characters[usnr]
-                    .comp_volume
-                    .wrapping_add(olen_i32 as u32);
-                gs.characters[usnr].raw_volume =
-                    gs.characters[usnr].raw_volume.wrapping_add(ilen as u32);
+        } else {
+            let GameState {
+                players,
+                characters,
+                ..
+            } = gs;
+            for (idx, p) in players[1..].iter_mut().enumerate() {
+                if let Some(update) = compress_player_tick(idx + 1, ticker, p)
+                    && update.usnr < core::constants::MAXCHARS
+                {
+                    characters[update.usnr].comp_volume = characters[update.usnr]
+                        .comp_volume
+                        .wrapping_add(update.comp_bytes);
+                    characters[update.usnr].raw_volume = characters[update.usnr]
+                        .raw_volume
+                        .wrapping_add(update.raw_bytes);
+                }
             }
-
-            p.tptr = 0;
         }
     }
 
@@ -2553,6 +2462,205 @@ impl Server {
             }
         }
     }
+}
+
+/// Per-player compressed/raw byte counters returned by [`compress_player_tick`]
+/// so parallel workers can report stats without mutating `GameState::characters`.
+#[derive(Clone, Copy)]
+struct TickVolumeUpdate {
+    usnr: usize,
+    comp_bytes: u32,
+    raw_bytes: u32,
+}
+
+/// Computes available writable space in a circular output buffer while leaving
+/// one sentinel slot between `iptr` and `optr`.
+#[inline]
+fn ring_free_space(iptr: usize, optr: usize, cap: usize) -> usize {
+    let used = if iptr >= optr {
+        iptr - optr
+    } else {
+        cap - optr + iptr
+    };
+    cap.saturating_sub(used + 1)
+}
+
+/// Copies `data` into circular buffer `buf` starting at `iptr` in at most two
+/// contiguous `copy_from_slice` operations and returns the updated `iptr`.
+///
+/// Caller must ensure `data.len() < buf.len()`.
+#[inline]
+fn write_ring_slice(buf: &mut [u8], iptr: usize, data: &[u8]) -> usize {
+    if data.is_empty() {
+        return iptr;
+    }
+    let cap = buf.len();
+    let first = (cap - iptr).min(data.len());
+    buf[iptr..iptr + first].copy_from_slice(&data[..first]);
+    let remaining = data.len() - first;
+    if remaining > 0 {
+        buf[..remaining].copy_from_slice(&data[first..]);
+        remaining
+    } else if iptr + first == cap {
+        0
+    } else {
+        iptr + first
+    }
+}
+
+/// Compresses and frames one player's `tbuf` into its `obuf` ring buffer.
+///
+/// Clears the zlib output sink after copying into `obuf` so the encoder's
+/// internal `Vec<u8>` does not grow without bound across ticks while keeping
+/// the stateful deflate dictionary intact.
+///
+/// # Arguments
+///
+/// * `player_nr` - Player slot index (for diagnostics).
+/// * `ticker` - Current world tick (for trace diagnostics).
+/// * `p` - Player slot to compress and flush.
+///
+/// # Returns
+///
+/// * Volume counters to add to the owning character when a frame was queued,
+///   or `None` when the slot was skipped or overflowed.
+fn compress_player_tick(
+    player_nr: usize,
+    ticker: i32,
+    p: &mut ServerPlayer,
+) -> Option<TickVolumeUpdate> {
+    if p.sock.is_none() || p.ticker_started == 0 {
+        return None;
+    }
+
+    if p.usnr >= core::constants::MAXCHARS {
+        p.usnr = 0;
+    }
+
+    let ilen = p.tptr;
+    let olen_uncompressed_i32: i32 = (ilen + 2) as i32;
+    let trace_enabled = log::log_enabled!(log::Level::Trace);
+
+    let ServerPlayer {
+        tbuf,
+        obuf,
+        iptr,
+        optr,
+        tptr,
+        usnr,
+        zs,
+        ..
+    } = p;
+
+    let raw_slice = &tbuf[..ilen];
+    let mut used_zs = false;
+
+    let olen_i32: i32 = if olen_uncompressed_i32 > 16 {
+        if let Some(encoder) = zs.as_mut() {
+            encoder.get_mut().clear();
+            let _ = encoder.write_all(raw_slice);
+            let _ = encoder.flush();
+
+            let produced = encoder.get_ref().len();
+            let csize = produced.min(core::constants::OBUFSIZE);
+
+            if produced > csize {
+                log::warn!(
+                    "compress_ticks: compressed output truncated for player {} (produced {}, capped {}, ilen {}, usnr {})",
+                    player_nr,
+                    produced,
+                    csize,
+                    ilen,
+                    *usnr
+                );
+                encoder.get_mut().truncate(csize);
+            }
+
+            if csize + 2 >= 0x8000 {
+                log::error!(
+                    "compress_ticks: compressed packet length too large for player {} (csize {}, len_with_header {}, ilen {}, usnr {})",
+                    player_nr,
+                    csize,
+                    csize + 2,
+                    ilen,
+                    *usnr
+                );
+            }
+
+            used_zs = true;
+            ((csize + 2) as i32) | 0x8000
+        } else {
+            olen_uncompressed_i32
+        }
+    } else {
+        olen_uncompressed_i32
+    };
+
+    let payload: &[u8] = if used_zs {
+        zs.as_ref()
+            .map_or(&[], |encoder| encoder.get_ref().as_slice())
+    } else {
+        raw_slice
+    };
+
+    let header_bytes = olen_i32.to_ne_bytes();
+    let header = [header_bytes[0], header_bytes[1]];
+
+    let needed = 2usize + payload.len();
+    let free = ring_free_space(*iptr, *optr, obuf.len());
+    let update = if needed > free {
+        log::warn!(
+            "compress_ticks: obuf overflow risk for player {} (need {}, free {}, iptr {}, optr {}, ilen {}, olen_i32 {}, usnr {})",
+            player_nr,
+            needed,
+            free,
+            *iptr,
+            *optr,
+            ilen,
+            olen_i32,
+            *usnr
+        );
+        None
+    } else {
+        if trace_enabled {
+            let mut wire_frame = Vec::with_capacity(needed);
+            wire_frame.extend_from_slice(&header);
+            wire_frame.extend_from_slice(payload);
+            log::trace!(
+                "tick_compression tick={} player={} character={} raw_len={} raw_bytes={:02x?} compressed={} payload_len={} payload_bytes={:02x?} wire_len={} wire_bytes={:02x?}",
+                ticker,
+                player_nr,
+                *usnr,
+                ilen,
+                raw_slice,
+                olen_i32 & 0x8000 != 0,
+                payload.len(),
+                payload,
+                wire_frame.len(),
+                wire_frame,
+            );
+        }
+
+        let next_iptr = write_ring_slice(obuf, *iptr, &header);
+        *iptr = write_ring_slice(obuf, next_iptr, payload);
+
+        Some(TickVolumeUpdate {
+            usnr: *usnr,
+            comp_bytes: olen_i32 as u32,
+            raw_bytes: ilen as u32,
+        })
+    };
+
+    if used_zs && let Some(encoder) = zs.as_mut() {
+        let sink = encoder.get_mut();
+        sink.clear();
+        if sink.capacity() > core::constants::OBUFSIZE {
+            sink.shrink_to(core::constants::OBUFSIZE);
+        }
+    }
+
+    *tptr = 0;
+    update
 }
 
 impl Drop for Server {
@@ -3013,5 +3121,212 @@ mod tests {
 
             server.shutdown_background_saver();
         });
+    }
+
+    /// Reads all queued bytes from a player's circular `obuf` and advances `optr`.
+    fn drain_obuf(player: &mut ServerPlayer) -> Vec<u8> {
+        let cap = player.obuf.len();
+        let mut out = Vec::new();
+        while player.optr != player.iptr {
+            out.push(player.obuf[player.optr]);
+            player.optr += 1;
+            if player.optr >= cap {
+                player.optr = 0;
+            }
+        }
+        out
+    }
+
+    /// Inflates one sync-flushed zlib tick payload with a stateful decoder
+    /// (matching the client's `inflate_chunk` path).
+    fn inflate_tick_payload(decompressor: &mut flate2::Decompress, compressed: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut input_offset = 0usize;
+        let mut scratch = [0u8; 4096];
+        loop {
+            let before_in = decompressor.total_in();
+            let before_out = decompressor.total_out();
+            let status = decompressor
+                .decompress(
+                    &compressed[input_offset..],
+                    &mut scratch,
+                    flate2::FlushDecompress::Sync,
+                )
+                .expect("zlib inflate should succeed");
+            let consumed = (decompressor.total_in() - before_in) as usize;
+            let produced = (decompressor.total_out() - before_out) as usize;
+            input_offset += consumed;
+            out.extend_from_slice(&scratch[..produced]);
+            if (input_offset >= compressed.len() && produced == 0)
+                || status == flate2::Status::StreamEnd
+            {
+                break;
+            }
+        }
+        out
+    }
+
+    /// Attaches a plain loopback socket so `compress_ticks` treats the slot as connected.
+    fn attach_plain_socket(player: &mut ServerPlayer) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind test listener");
+        let addr = listener.local_addr().expect("listener addr");
+        let _client = TcpStream::connect(addr).expect("connect test client");
+        let (server_stream, _) = listener.accept().expect("accept test client");
+        player.sock = Some(GameStream::Plain(server_stream));
+    }
+
+    /// Regression test: clearing the encoder's output `Vec` after every tick
+    /// keeps memory bounded while preserving stateful zlib dictionary continuity
+    /// across hundreds of ticks.
+    #[test]
+    fn compress_ticks_clears_encoder_sink_and_preserves_zlib_stream() {
+        crate::test_helpers::with_test_gs(|gs| {
+            let mut server = Server::new();
+            let nr = 1usize;
+            let cn = 1usize;
+            attach_plain_socket(&mut gs.players[nr]);
+            gs.players[nr].usnr = cn;
+            gs.players[nr].ticker_started = 1;
+            gs.players[nr].zs = Some(ZlibEncoder::new(Vec::new(), TICK_COMPRESSION_LEVEL));
+
+            let mut decoder = flate2::Decompress::new(true);
+
+            for tick in 0..300u32 {
+                let raw: Vec<u8> = (0..128)
+                    .map(|i| ((tick as usize + i * 7) & 0xFF) as u8)
+                    .collect();
+                gs.players[nr].tbuf[..raw.len()].copy_from_slice(&raw);
+                gs.players[nr].tptr = raw.len();
+
+                server.compress_ticks(gs);
+
+                assert_eq!(gs.players[nr].tptr, 0);
+                let encoder = gs.players[nr].zs.as_ref().expect("encoder present");
+                assert!(
+                    encoder.get_ref().is_empty(),
+                    "encoder sink must be cleared after each tick (tick {tick})"
+                );
+                assert!(
+                    encoder.get_ref().capacity() <= core::constants::OBUFSIZE,
+                    "encoder sink capacity must stay bounded"
+                );
+
+                let frame = drain_obuf(&mut gs.players[nr]);
+                assert!(frame.len() >= 2);
+                let len_flags = u16::from_ne_bytes([frame[0], frame[1]]);
+                assert_ne!(
+                    len_flags & 0x8000,
+                    0,
+                    "payload > 14 bytes must be compressed"
+                );
+                let total_len = (len_flags & 0x7FFF) as usize;
+                assert_eq!(frame.len(), total_len);
+
+                let inflated = inflate_tick_payload(&mut decoder, &frame[2..]);
+                assert_eq!(inflated, raw, "decoded tick {tick} must match input");
+            }
+        });
+    }
+
+    #[test]
+    fn compress_ticks_handles_uncompressed_and_ring_wraparound() {
+        crate::test_helpers::with_test_gs(|gs| {
+            let mut server = Server::new();
+            let nr = 1usize;
+            attach_plain_socket(&mut gs.players[nr]);
+            gs.players[nr].usnr = 1;
+            gs.players[nr].ticker_started = 1;
+            gs.players[nr].zs = Some(ZlibEncoder::new(Vec::new(), TICK_COMPRESSION_LEVEL));
+
+            let cap = gs.players[nr].obuf.len();
+
+            // Place iptr/optr 1 byte before the end so the 2-byte header itself splits across wrap.
+            gs.players[nr].iptr = cap - 1;
+            gs.players[nr].optr = cap - 1;
+            let small = [27u8, 5, 1, 2, 3, 4];
+            gs.players[nr].tbuf[..small.len()].copy_from_slice(&small);
+            gs.players[nr].tptr = small.len();
+
+            server.compress_ticks(gs);
+
+            assert_eq!(gs.players[nr].iptr, (cap - 1 + 2 + small.len()) % cap);
+            let frame = drain_obuf(&mut gs.players[nr]);
+            let len_flags = u16::from_ne_bytes([frame[0], frame[1]]);
+            assert_eq!(len_flags & 0x8000, 0, "small payload must be uncompressed");
+            assert_eq!(len_flags as usize, small.len() + 2);
+            assert_eq!(&frame[2..], &small);
+
+            // Now wrap mid-payload with a compressed frame.
+            gs.players[nr].iptr = cap - 5;
+            gs.players[nr].optr = cap - 5;
+            let large = vec![0xABu8; 200];
+            gs.players[nr].tbuf[..large.len()].copy_from_slice(&large);
+            gs.players[nr].tptr = large.len();
+
+            server.compress_ticks(gs);
+
+            let frame = drain_obuf(&mut gs.players[nr]);
+            let len_flags = u16::from_ne_bytes([frame[0], frame[1]]);
+            assert_ne!(len_flags & 0x8000, 0);
+            let total_len = (len_flags & 0x7FFF) as usize;
+            assert_eq!(frame.len(), total_len);
+            let mut decoder = flate2::Decompress::new(true);
+            assert_eq!(inflate_tick_payload(&mut decoder, &frame[2..]), large);
+        });
+    }
+
+    #[test]
+    fn compress_ticks_parallel_matches_serial_output() {
+        const PLAYERS: usize = COMPRESS_PARALLEL_MIN_PLAYERS + 8;
+
+        fn run(parallel: bool) -> Vec<(Vec<u8>, usize, u32, u32)> {
+            crate::test_helpers::with_test_gs(move |gs| {
+                let mut server = Server::new();
+                if parallel {
+                    server.tick_workers = player::update::build_tick_worker_pool(4);
+                }
+
+                let cap = gs.players[1].obuf.len();
+                for nr in 1..=PLAYERS {
+                    attach_plain_socket(&mut gs.players[nr]);
+                    gs.players[nr].usnr = nr;
+                    gs.players[nr].ticker_started = 1;
+                    gs.players[nr].zs = Some(ZlibEncoder::new(Vec::new(), TICK_COMPRESSION_LEVEL));
+
+                    // Mix wrapped rings, uncompressed frames, compressed frames, and one overflow.
+                    if nr == PLAYERS {
+                        gs.players[nr].optr = 0;
+                        gs.players[nr].iptr = cap - 1; // 0 free bytes -> overflow
+                    } else if nr % 5 == 0 {
+                        gs.players[nr].optr = cap - 3;
+                        gs.players[nr].iptr = cap - 3;
+                    }
+
+                    let payload: Vec<u8> = if nr % 7 == 0 {
+                        vec![nr as u8; 8] // uncompressed
+                    } else {
+                        (0..96).map(|i| ((nr * 13 + i * 3) & 0xFF) as u8).collect()
+                    };
+                    gs.players[nr].tbuf[..payload.len()].copy_from_slice(&payload);
+                    gs.players[nr].tptr = payload.len();
+                }
+
+                server.compress_ticks(gs);
+
+                (1..=PLAYERS)
+                    .map(|nr| {
+                        let encoder = gs.players[nr].zs.as_ref().expect("encoder");
+                        assert!(encoder.get_ref().is_empty());
+                        let iptr = gs.players[nr].iptr;
+                        let bytes = drain_obuf(&mut gs.players[nr]);
+                        let comp = gs.characters[nr].comp_volume;
+                        let raw = gs.characters[nr].raw_volume;
+                        (bytes, iptr, comp, raw)
+                    })
+                    .collect()
+            })
+        }
+
+        assert_eq!(run(false), run(true));
     }
 }
