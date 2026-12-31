@@ -568,7 +568,6 @@ impl PlayerState {
             }
             ServerCommandData::SetCharName3 { chunk, race: _ } => {
                 self.write_name_chunk(30, 10, chunk);
-                // TODO: Race here is only needed for the legacy login flow; we should remove it eventually
             }
             ServerCommandData::SetCharMode { mode } => {
                 self.character_info.mode = i32::from(*mode);
