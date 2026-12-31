@@ -1,16 +1,15 @@
 # Welcome to Men Among Gods!
 
-{grey}Reforged edition - thank you for playing!{/}
+{grey}Thank you for playing!{/}
 
 ---
 ## What's New
-- **Item stacking**: stackable items now share one backpack slot. {grey}Ctrl+click{/} splits one off, {grey}Ctrl+Shift+click{/} splits in half.
-- **Journal** {grey}(J){/}: reference pages for areas, quests, commands, and a new {green}Controls{/} page.
-- **Depots** are now {green}free{/} to use, and depot interactions have been fixed.
-- **Mercenaries**: Gunpowder Flash talent now grants {cyan}Parry{/}, and Meditate can be raised higher.
-- **Curse** mana cost lowered from 35 to {green}15{/}.
-- Gargoyles and Lab 8 grolms no longer carry weapon bonuses.
-- Smoother, faster lighting and minimap fixes.
+- **Bank depot tabs**: store more with up to {green}7 tabs{/} (Tab 1 is free; unlock extra tabs with {gold}gold{/}).
+- **HUD & UI**: close the Helper window with {grey}(X){/} and reopen it from the {grey}?{/} toolbar button, plus a local {cyan}clock{/} on the minimap.
+- **Flasks & stacking**: potion flasks now break after {yellow}3 uses{/}, and empty flasks plus more consumables now stack properly.
+- **World & balance**: Pentagram gargoyles are armed again with scaled-down weapons, and the starting area has extra lighting.
+- **Visual & bug fixes**: restored legacy mine wall rendering, fixed spell-effect clipping, item look fixes, and improved server status notices.
+- **Under the hood**: major server performance, memory, and stability upgrades.
 
 ## Community
 Found a bug or have an idea? Let us know - every report helps.
