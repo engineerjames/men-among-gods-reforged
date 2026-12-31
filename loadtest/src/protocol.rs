@@ -99,6 +99,18 @@ fn build_accept_any_tls_config() -> ClientConfig {
         .with_no_client_auth()
 }
 
+/// Builds a shared [`TlsConnector`] that accepts any server certificate.
+///
+/// Building one connector per load-test process avoids rebuilding the rustls
+/// `ClientConfig` and crypto provider state on every bot connection.
+///
+/// # Returns
+///
+/// * A reusable [`TlsConnector`] wrapped in [`Arc`].
+pub fn build_shared_tls_connector() -> Arc<TlsConnector> {
+    Arc::new(TlsConnector::from(Arc::new(build_accept_any_tls_config())))
+}
+
 // ---------------------------------------------------------------------------
 // GameStream: TLS-wrapped TCP connection to the game server
 // ---------------------------------------------------------------------------
@@ -112,7 +124,8 @@ pub struct GameStream {
 }
 
 impl GameStream {
-    /// Establishes a TLS TCP connection to the game server.
+    /// Establishes a TLS TCP connection to the game server using a newly built
+    /// connector. Prefer [`Self::connect_with_connector`] when spawning many bots.
     ///
     /// # Arguments
     ///
@@ -123,7 +136,30 @@ impl GameStream {
     ///
     /// * `Ok(GameStream)` on success.
     /// * `Err` if the TCP connect or TLS handshake fails.
+    #[allow(dead_code)]
     pub async fn connect(host: &str, port: u16) -> anyhow::Result<Self> {
+        let connector = build_shared_tls_connector();
+        Self::connect_with_connector(&connector, host, port).await
+    }
+
+    /// Establishes a TLS TCP connection to the game server using a shared
+    /// [`TlsConnector`].
+    ///
+    /// # Arguments
+    ///
+    /// * `connector` - Shared TLS connector built once per process.
+    /// * `host` - Hostname or IP of the game server.
+    /// * `port` - TCP port of the game server.
+    ///
+    /// # Returns
+    ///
+    /// * `Ok(GameStream)` on success.
+    /// * `Err` if the TCP connect or TLS handshake fails.
+    pub async fn connect_with_connector(
+        connector: &TlsConnector,
+        host: &str,
+        port: u16,
+    ) -> anyhow::Result<Self> {
         let addr = format!("{host}:{port}");
         let tcp = TcpStream::connect(&addr)
             .await
@@ -132,8 +168,6 @@ impl GameStream {
         tcp.set_nodelay(true)
             .with_context(|| format!("set TCP_NODELAY for {addr}"))?;
 
-        let config = Arc::new(build_accept_any_tls_config());
-        let connector = TlsConnector::from(config);
         let server_name = ServerName::try_from(host.to_owned())
             .map_err(|_| anyhow!("invalid server name '{host}'"))?;
 

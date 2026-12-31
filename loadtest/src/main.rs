@@ -19,20 +19,23 @@ mod metrics;
 mod net_impair;
 mod protocol;
 mod sim_client;
+mod valkey_bootstrap;
 mod world_view;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use clap::Parser;
-use tokio::sync::broadcast;
+use tokio::sync::{Semaphore, broadcast};
 use tokio::task::JoinSet;
 use tokio::time::{MissedTickBehavior, interval, sleep};
 
 use api_bootstrap::RateLimiter;
-use config::LoadTestConfig;
+use config::{BootstrapMode, LoadTestConfig};
 use login_gate::LoginGate;
 use metrics::Metrics;
+use sim_client::BootstrapBackend;
+use valkey_bootstrap::{ValkeyBootstrapper, resolve_valkey_url};
 
 // ---------------------------------------------------------------------------
 // CLI
@@ -85,6 +88,14 @@ struct Cli {
     /// Override: enable one-shot login dispersion (god password + `/goto`).
     #[arg(long)]
     enable_dispersion: Option<bool>,
+
+    /// Override: bootstrap backend (`api` or `valkey`).
+    #[arg(long)]
+    bootstrap: Option<String>,
+
+    /// Override: Valkey URL when `--bootstrap valkey` is selected.
+    #[arg(long)]
+    valkey_url: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -109,19 +120,21 @@ async fn main() -> anyhow::Result<()> {
     let mut config = load_config(&cli.config)?;
     apply_overrides(&mut config, &cli);
 
-    // Resolve the god password used for login dispersion. Fails fast (before
-    // any client connects) if dispersion is enabled but the password is unset.
-    let god_password = resolve_god_password(
-        config.movement.enable_dispersion,
-        std::env::var("MAG_GOD_PASSWORD").ok(),
-    )?;
+    // Resolve the god password used for login dispersion. Valkey-seeded bots
+    // already spawn at verified walkable town/dungeon coordinates as mortal
+    // players, so dispersion is automatically skipped in `valkey` mode.
+    let effective_dispersion =
+        config.movement.enable_dispersion && config.run.bootstrap == BootstrapMode::Api;
+    let god_password =
+        resolve_god_password(effective_dispersion, std::env::var("MAG_GOD_PASSWORD").ok())?;
 
     log::info!(
-        "Starting load test: {} client(s), {:.1}s duration, ramp-up {:.1}s, login stagger {:.1}s",
+        "Starting load test: {} client(s), {:.1}s duration, ramp-up {:.1}s, login stagger {:.2}s, bootstrap={:?}",
         config.run.num_clients,
         config.run.duration_secs,
         config.run.ramp_up_secs,
         config.run.login_stagger_secs,
+        config.run.bootstrap,
     );
     log::info!(
         "  Server: {}:{} | API: {} ({} req/s shared)",
@@ -140,37 +153,62 @@ async fn main() -> anyhow::Result<()> {
     );
     log::info!(
         "  Dispersion: {}",
-        if config.movement.enable_dispersion {
+        if effective_dispersion {
             "enabled (god password loaded from MAG_GOD_PASSWORD)"
         } else {
             "disabled"
         },
     );
     log::info!(
-        "  Class: {} | Behaviour: cast={} chat={} interact={}",
+        "  Class: {} | Personas: {} | Behaviour: combat={} autoloot={} cast={} chat={} interact={}",
         config.accounts.class,
+        on_off(config.behavior.use_personas),
+        on_off(config.behavior.combat.enabled),
+        on_off(config.behavior.combat.autoloot_graves),
         on_off(config.behavior.cast.enabled),
         on_off(config.behavior.chat.enabled),
         on_off(config.behavior.interact.enabled),
     );
 
+    let num = config.run.num_clients;
+    let backend = match config.run.bootstrap {
+        BootstrapMode::Api => {
+            let http = Arc::new(api_bootstrap::build_http_client()?);
+            let rate_limiter = Arc::new(RateLimiter::new(
+                config.api.requests_per_second,
+                config.api.max_in_flight,
+            ));
+            BootstrapBackend::Api { http, rate_limiter }
+        }
+        BootstrapMode::Valkey => {
+            let url = resolve_valkey_url(if config.run.valkey_url.is_empty() {
+                None
+            } else {
+                Some(config.run.valkey_url.as_str())
+            });
+            let bootstrapper = ValkeyBootstrapper::connect(&url).await?;
+            let load_start = Instant::now();
+            let seeded = bootstrapper
+                .load_seeded_bots(&config.accounts.prefix, num)
+                .await?;
+            log::info!(
+                "Loaded {} pre-seeded bots from Valkey in {:.2?}",
+                seeded.len(),
+                load_start.elapsed()
+            );
+            BootstrapBackend::Valkey {
+                bootstrapper: Arc::new(bootstrapper),
+                seeded: Arc::new(seeded),
+            }
+        }
+    };
+
     let config = Arc::new(config);
     let god_password = Arc::new(god_password);
     let metrics = Arc::new(Metrics::new());
-    // Built once and shared (cloned) across every bot task. A fresh
-    // reqwest::Client per bot/request would create its own connection
-    // pool/TLS context and can exhaust the process's open-file limit under
-    // heavy concurrency (see api_bootstrap::build_http_client).
-    let http = Arc::new(api_bootstrap::build_http_client()?);
-    // Every simulated client shares one source IP, and the API public limiter
-    // uses a fixed one-second Valkey counter. Keep bootstrap deliberately slow.
-    let rate_limiter = Arc::new(RateLimiter::new(
-        config.api.requests_per_second,
-        config.api.max_in_flight,
-    ));
-    // Serializes actual game-server logins so recently spawned characters
-    // have time to move out of the crowded spawn area before the next one.
+    let tls_connector = protocol::build_shared_tls_connector();
     let login_gate = Arc::new(LoginGate::new(config.run.login_stagger_secs));
+    let login_concurrency = Arc::new(Semaphore::new(config.run.max_concurrent_logins.max(1)));
 
     // Shutdown broadcast: fires once when the run duration elapses.
     let (shutdown_tx, _) = broadcast::channel::<()>(1);
@@ -178,23 +216,24 @@ async fn main() -> anyhow::Result<()> {
     let mut tasks: JoinSet<()> = JoinSet::new();
 
     // Spawn one task per bot client.
-    let num = config.run.num_clients;
     for index in 0..num {
         let config = config.clone();
         let metrics = metrics.clone();
-        let rate_limiter = rate_limiter.clone();
+        let backend = backend.clone();
+        let tls_connector = tls_connector.clone();
         let login_gate = login_gate.clone();
+        let login_concurrency = login_concurrency.clone();
         let god_password = god_password.clone();
-        let http = http.clone();
         let shutdown_rx = shutdown_tx.subscribe();
         tasks.spawn(async move {
             sim_client::run(
                 index,
                 config,
-                rate_limiter,
+                backend,
+                tls_connector,
                 login_gate,
+                login_concurrency,
                 god_password,
-                http,
                 metrics,
                 shutdown_rx,
             )
@@ -312,6 +351,14 @@ fn apply_overrides(config: &mut LoadTestConfig, cli: &Cli) {
     if let Some(d) = cli.enable_dispersion {
         config.movement.enable_dispersion = d;
     }
+    if let Some(ref b) = cli.bootstrap
+        && let Some(mode) = BootstrapMode::parse(b)
+    {
+        config.run.bootstrap = mode;
+    }
+    if let Some(ref u) = cli.valkey_url {
+        config.run.valkey_url.clone_from(u);
+    }
 }
 
 /// Resolves the god password required for login dispersion.
@@ -369,6 +416,8 @@ mod tests {
             api_rps: Some(2),
             api_concurrency: Some(8),
             enable_dispersion: Some(true),
+            bootstrap: Some("valkey".into()),
+            valkey_url: Some("redis://127.0.0.1:5556/".into()),
         };
         apply_overrides(&mut cfg, &cli);
         assert_eq!(cfg.run.num_clients, 99);
@@ -379,6 +428,8 @@ mod tests {
         assert_eq!(cfg.api.requests_per_second, 2);
         assert_eq!(cfg.api.max_in_flight, 8);
         assert!(cfg.movement.enable_dispersion);
+        assert_eq!(cfg.run.bootstrap, BootstrapMode::Valkey);
+        assert_eq!(cfg.run.valkey_url, "redis://127.0.0.1:5556/");
     }
 
     #[test]

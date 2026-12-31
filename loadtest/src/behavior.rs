@@ -7,10 +7,10 @@
 //! profile, so later behaviour-tree work can key off the same data.
 
 use mag_core::skills::{
-    MAX_SKILLS, SK_AURA_WAR_BANNER, SK_BLADE_DANCE, SK_BLESS, SK_DISPEL, SK_ENHANCE, SK_GHOST,
-    SK_HEAL, SK_INNER_STRENGTH, SK_KINDRED_SPIRIT, SK_LIGHT, SK_MSHIELD, SK_PROTECT,
+    MAX_SKILLS, SK_AURA_CURSE, SK_AURA_WAR_BANNER, SK_BLADE_DANCE, SK_BLESS, SK_DISPEL, SK_ENHANCE,
+    SK_GHOST, SK_HEAL, SK_INNER_STRENGTH, SK_KINDRED_SPIRIT, SK_LIGHT, SK_MSHIELD, SK_PROTECT,
     SK_RAINS_OF_RENEWAL, SK_REVENANT_CONDUIT, SK_SEEING_RED, SK_SPECTRAL_PACT, SK_SUNS_BLESSING,
-    SK_THUNDEROUS_FURY, SK_WARCRY, SK_WIMPY, get_skill_name, is_hostile_skill,
+    SK_THUNDEROUS_FURY, SK_WARCRY, SK_WIMPY, get_skill_name, is_aura, is_hostile_skill,
 };
 use mag_core::types::api::Class;
 use rand::Rng;
@@ -18,6 +18,43 @@ use rand::seq::IndexedRandom;
 
 use crate::api_bootstrap::BotCharacter;
 use crate::world_view::WorldView;
+
+/// Simulated player archetype assigned deterministically by bot index.
+///
+/// Matches the spawn-zone distribution in `world-snapshot seed-bots`:
+/// * 55% [`Persona::Hunter`] — PvE dungeon combat, buffs, offensive skills, grave auto-loot.
+/// * 20% [`Persona::TownSocial`] — Aston wandering, inspecting players/items, shops/bank/doors, light chat.
+/// * 15% [`Persona::Explorer`] — continuous waypoint roaming, door/shrine/mine interaction, pickups.
+/// * 10% [`Persona::TownIdle`] — AFK town standers acting as dense-viewport broadcast receivers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Persona {
+    Hunter,
+    TownSocial,
+    Explorer,
+    TownIdle,
+}
+
+impl Persona {
+    /// Deterministic persona assignment for bot `index` (55/20/15/10 split).
+    pub fn for_index(index: usize) -> Self {
+        match index % 20 {
+            0..=10 => Self::Hunter,
+            11..=14 => Self::TownSocial,
+            15..=17 => Self::Explorer,
+            _ => Self::TownIdle,
+        }
+    }
+
+    /// Short display label used in metrics and logs.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Hunter => "Hunter",
+            Self::TownSocial => "TownSocial",
+            Self::Explorer => "Explorer",
+            Self::TownIdle => "TownIdle",
+        }
+    }
+}
 
 /// Skills a bot may cast on itself without any extra target or held item.
 ///
@@ -83,6 +120,17 @@ pub struct BotProfile {
     pub skill_base: [u16; MAX_SKILLS],
     /// Current total braveness (`attrib[0][5]`), sent with `CL_SKILL`.
     pub braveness: u16,
+    /// Current/maximum HP reported by `SV_SETCHAR_AHP` / `SV_SETCHAR_HP`.
+    pub hp_cur: u16,
+    pub hp_max: u16,
+    /// Current/maximum endurance reported by `SV_SETCHAR_AEND` / `SV_SETCHAR_ENDUR`.
+    pub end_cur: u16,
+    pub end_max: u16,
+    /// Current/maximum mana reported by `SV_SETCHAR_AMANA` / `SV_SETCHAR_MANA`.
+    pub mana_cur: u16,
+    pub mana_max: u16,
+    /// Active spell-slot skill IDs reported by `SV_SETCHAR_SPELL` (`0` = empty).
+    pub active_spell_skills: [i16; 20],
 }
 
 impl BotProfile {
@@ -100,6 +148,13 @@ impl BotProfile {
             character,
             skill_base: [0; MAX_SKILLS],
             braveness: 0,
+            hp_cur: 0,
+            hp_max: 0,
+            end_cur: 0,
+            end_max: 0,
+            mana_cur: 0,
+            mana_max: 0,
+            active_spell_skills: [0; 20],
         }
     }
 
@@ -134,6 +189,125 @@ impl BotProfile {
         if index == 0 {
             self.braveness = values[5];
         }
+    }
+
+    /// Records max HP (`values[5]`) from `SV_SETCHAR_HP`.
+    pub fn set_hp_max(&mut self, values: &[u16; 6]) {
+        self.hp_max = values[5];
+    }
+
+    /// Records max endurance (`values[5]`) from `SV_SETCHAR_ENDUR`.
+    pub fn set_end_max(&mut self, values: &[i16; 6]) {
+        self.end_max = values[5].max(0) as u16;
+    }
+
+    /// Records max mana (`values[5]`) from `SV_SETCHAR_MANA`.
+    pub fn set_mana_max(&mut self, values: &[i16; 6]) {
+        self.mana_max = values[5].max(0) as u16;
+    }
+
+    /// Records an active spell slot from `SV_SETCHAR_SPELL`.
+    pub fn set_active_spell(&mut self, index: u32, active: i16, skill_nr: i16) {
+        if let Some(slot) = self.active_spell_skills.get_mut(index as usize) {
+            *slot = if active != 0 { skill_nr } else { 0 };
+        }
+    }
+
+    /// Returns whether `skill` is currently active in one of the bot's spell slots.
+    pub fn is_spell_active(&self, skill: usize) -> bool {
+        let target = skill as i16;
+        self.active_spell_skills.contains(&target)
+    }
+
+    /// Returns whether any pulsed aura is currently active on the bot.
+    pub fn has_active_aura(&self) -> bool {
+        self.active_spell_skills
+            .iter()
+            .any(|&sk| sk > 0 && is_aura(sk as usize))
+    }
+
+    /// Returns whether the bot has at least `min_pct`% mana (or unknown max mana).
+    pub fn has_mana_pct(&self, min_pct: u32) -> bool {
+        if self.mana_max == 0 {
+            return true;
+        }
+        u32::from(self.mana_cur) * 100 >= u32::from(self.mana_max) * min_pct
+    }
+
+    /// Returns whether the bot's HP is below `threshold_pct`%.
+    pub fn is_hp_below_pct(&self, threshold_pct: u32) -> bool {
+        self.hp_max > 0 && u32::from(self.hp_cur) * 100 < u32::from(self.hp_max) * threshold_pct
+    }
+
+    /// Picks a healing skill when wounded (`SK_HEAL` or `SK_RAINS_OF_RENEWAL`).
+    pub fn pick_heal_cast(&self) -> Option<CastChoice> {
+        if !self.is_hp_below_pct(70) {
+            return None;
+        }
+        if self.knows(SK_HEAL) && self.has_mana_pct(15) {
+            return Some(CastChoice {
+                skill: SK_HEAL,
+                target: 0,
+            });
+        }
+        if self.knows(SK_RAINS_OF_RENEWAL) && !self.is_spell_active(SK_RAINS_OF_RENEWAL) {
+            return Some(CastChoice {
+                skill: SK_RAINS_OF_RENEWAL,
+                target: 0,
+            });
+        }
+        None
+    }
+
+    /// Picks an inactive aura or self-buff to maintain without spamming already-active
+    /// spells or accidentally toggling off an active aura.
+    pub fn pick_buff_cast(&self, rng: &mut impl Rng) -> Option<CastChoice> {
+        if !self.has_mana_pct(25) {
+            return None;
+        }
+        // Turn on one class aura if none is active yet (never re-cast an active aura,
+        // which would toggle it off).
+        if !self.has_active_aura() {
+            for aura in [SK_AURA_WAR_BANNER, SK_AURA_CURSE] {
+                if self.knows(aura) {
+                    return Some(CastChoice {
+                        skill: aura,
+                        target: 0,
+                    });
+                }
+            }
+        }
+        let candidates: Vec<CastChoice> = self
+            .self_cast_skills()
+            .into_iter()
+            .filter(|&s| {
+                !is_aura(s)
+                    && s != SK_HEAL
+                    && s != SK_DISPEL
+                    && s != SK_WIMPY
+                    && !self.is_spell_active(s)
+            })
+            .map(|skill| CastChoice { skill, target: 0 })
+            .collect();
+        candidates.choose(rng).copied()
+    }
+
+    /// Picks an offensive hostile skill against `target_ch_nr` (excluding pulsed
+    /// auras, which are toggled via [`Self::pick_buff_cast`]).
+    pub fn pick_offensive_cast(&self, target_ch_nr: u32, rng: &mut impl Rng) -> Option<CastChoice> {
+        if !self.has_mana_pct(20) {
+            return None;
+        }
+        let candidates: Vec<CastChoice> = self
+            .hostile_skills()
+            .into_iter()
+            .filter(|&s| !is_aura(s))
+            .map(|skill| CastChoice {
+                skill,
+                target: target_ch_nr,
+            })
+            .collect();
+        candidates.choose(rng).copied()
     }
 
     /// Whether the server has reported `skill` as known.
@@ -406,5 +580,65 @@ mod tests {
         let d = p.describe_skills();
         assert!(d.contains(get_skill_name(SK_BLESS)));
         assert!(d.contains(get_skill_name(SK_HEAL)));
+    }
+
+    #[test]
+    fn persona_distribution_matches_55_20_15_10() {
+        let mut counts = [0usize; 4];
+        for i in 0..200 {
+            match Persona::for_index(i) {
+                Persona::Hunter => counts[0] += 1,
+                Persona::TownSocial => counts[1] += 1,
+                Persona::Explorer => counts[2] += 1,
+                Persona::TownIdle => counts[3] += 1,
+            }
+        }
+        assert_eq!(counts, [110, 40, 30, 20]);
+    }
+
+    #[test]
+    fn buff_and_heal_respect_mana_hp_and_active_auras() {
+        let mut p = profile();
+        p.set_skill(SK_HEAL as u8, &known(80));
+        p.set_skill(SK_AURA_CURSE as u8, &known(80));
+        p.set_skill(SK_PROTECT as u8, &known(80));
+        p.set_hp_max(&[500, 0, 500, 0, 0, 500]);
+        p.set_mana_max(&[500, 0, 500, 0, 0, 500]);
+        p.hp_cur = 200;
+        p.mana_cur = 400;
+
+        // Low HP + enough mana -> heals first.
+        assert_eq!(
+            p.pick_heal_cast(),
+            Some(CastChoice {
+                skill: SK_HEAL,
+                target: 0
+            })
+        );
+
+        // No active aura yet -> activates aura.
+        let mut rng = StdRng::seed_from_u64(7);
+        assert_eq!(
+            p.pick_buff_cast(&mut rng),
+            Some(CastChoice {
+                skill: SK_AURA_CURSE,
+                target: 0
+            })
+        );
+
+        // Once aura is active, pick_buff_cast does NOT toggle it off and picks Protect instead.
+        p.set_active_spell(0, 1, SK_AURA_CURSE as i16);
+        assert_eq!(
+            p.pick_buff_cast(&mut rng),
+            Some(CastChoice {
+                skill: SK_PROTECT,
+                target: 0
+            })
+        );
+
+        // Low mana suppresses casting instead of spamming insufficient_mana.
+        p.mana_cur = 50;
+        assert!(p.pick_buff_cast(&mut rng).is_none());
+        assert!(p.pick_heal_cast().is_none());
     }
 }

@@ -627,13 +627,13 @@ impl Server {
         }
 
         // First-boot world initialization: when seeded from a character-free
-        // snapshot, rebuild static lighting, synchronously spawn all respawnable
-        // NPCs, and persist the populated world to Valkey before accepting any
-        // client connections. Subsequent restarts see existing characters and
-        // skip this step.
-        if !populate::has_any_characters(gs) {
+        // snapshot (or one with only pre-seeded offline bot players), rebuild
+        // static lighting, synchronously spawn all respawnable NPCs, and
+        // persist the populated world to Valkey before accepting any client
+        // connections. Subsequent restarts see existing NPCs and skip this step.
+        if !populate::has_any_non_player_characters(gs) {
             log::info!(
-                "Loaded world has no characters; rebuilding map lighting and populating initial NPCs..."
+                "Loaded world has no NPCs; rebuilding map lighting and populating initial NPCs..."
             );
             let stats = populate::populate_initial_world(gs);
             log::info!(
