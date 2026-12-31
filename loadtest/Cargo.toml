@@ -14,6 +14,7 @@ argon2.workspace = true
 flate2.workspace = true
 log.workspace = true
 rand.workspace = true
+redis = { workspace = true, features = ["aio", "tokio-comp"] }
 serde.workspace = true
 # reqwest: use async (non-blocking) client with the same features as the workspace dep
 reqwest = { workspace = true }

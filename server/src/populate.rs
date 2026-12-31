@@ -1580,10 +1580,30 @@ pub struct InitialPopulationStats {
 /// # Returns
 ///
 /// * `true` if at least one slot in `1..MAXCHARS` has `used != USE_EMPTY`.
+#[allow(dead_code)]
 pub fn has_any_characters(gs: &GameState) -> bool {
     gs.characters[1..MAXCHARS]
         .iter()
         .any(|ch| ch.used != USE_EMPTY)
+}
+
+/// Returns whether any non-player character (NPC/monster) occupies slots `1..MAXCHARS`.
+///
+/// Used during server startup so pre-seeded offline player characters (e.g.
+/// load-test bots created via `world-snapshot seed-bots`) do not suppress
+/// first-boot static lighting rebuild and initial NPC population.
+///
+/// # Arguments
+///
+/// * `gs` - Game state to inspect.
+///
+/// # Returns
+///
+/// * `true` if at least one slot in `1..MAXCHARS` holds a non-empty, non-player character.
+pub fn has_any_non_player_characters(gs: &GameState) -> bool {
+    gs.characters[1..MAXCHARS]
+        .iter()
+        .any(|ch| ch.used != USE_EMPTY && !ch.is_player())
 }
 
 /// Rebuilds map lighting and synchronously spawns every respawnable NPC template.
@@ -1737,7 +1757,7 @@ pub fn populate_initial_world(gs: &mut GameState) -> InitialPopulationStats {
 mod tests {
     use super::{
         clear_map_item, despawn_pentagram_enemies, has_any_characters,
-        place_map_item_from_template, populate_initial_world,
+        has_any_non_player_characters, place_map_item_from_template, populate_initial_world,
     };
     use crate::test_helpers::with_test_gs;
     use core::constants::{
@@ -1832,6 +1852,21 @@ mod tests {
             gs.characters[42].used = USE_EMPTY;
             gs.characters[MAXCHARS - 1].used = USE_ACTIVE;
             assert!(has_any_characters(gs));
+        });
+    }
+
+    #[test]
+    fn has_any_non_player_characters_ignores_preseeded_players() {
+        with_test_gs(|gs| {
+            assert!(!has_any_non_player_characters(gs));
+
+            gs.characters[1].used = USE_NONACTIVE;
+            gs.characters[1].flags = CharacterFlags::Player.bits();
+            assert!(!has_any_non_player_characters(gs));
+
+            gs.characters[2].used = USE_ACTIVE;
+            gs.characters[2].flags = 0;
+            assert!(has_any_non_player_characters(gs));
         });
     }
 

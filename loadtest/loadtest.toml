@@ -8,49 +8,43 @@ host = "127.0.0.1"
 port = 5555
 
 [api]
-# Base URL of the account API (HTTPS with self-signed cert accepted).
+# Base URL of the account API (used when bootstrap = "api").
 base_url = "https://127.0.0.1:5554"
 # Shared account-API request rate for all simulated clients.
-# The local Docker stack sees all bots as one source IP, so keep this very low.
-requests_per_second = 30
-# Maximum account-API requests outstanding at once. The default of 1 caps real
-# throughput at 1/request_latency, and the API's server-side Argon2 hashing
-# makes each request ~1s, so bootstrapping hundreds of bots takes many minutes.
-# Raise this (e.g. 16) when running against a throwaway local stack.
-max_in_flight = 1
+requests_per_second = 24
+# Maximum account-API requests outstanding at once.
+max_in_flight = 16
 
 [run]
 # Number of bot clients to simulate concurrently.
-# Each connected bot holds one persistent TCP/TLS socket to the game server
-# for its whole session, plus a handful of shared keep-alive connections to
-# the account API. For num_clients above a couple hundred, raise your shell's
-# open-file limit before running (e.g. `ulimit -n 4096` on macOS/Linux,
-# default is often 256 on macOS) or you'll see "Too many open files" (EMFILE)
-# bootstrap errors once the limit is hit.
-num_clients = 400
+num_clients = 1000
 # Seconds over which all clients ramp up (connections staggered evenly).
-ramp_up_secs = 5.0
+ramp_up_secs = 20.0
 # Total wall-clock test duration in seconds.
-duration_secs = 1200.0
+duration_secs = 240.0
 # Seconds between periodic metric summaries printed to stdout.
 report_interval_secs = 10.0
-# Minimum seconds between successive characters logging into the game server.
-login_stagger_secs = 0.1
+# Minimum seconds between successive character logins (0 = concurrent up to
+# `max_concurrent_logins`, safe when bots are pre-seeded across distinct zones).
+login_stagger_secs = 0.0
+# Provisioning / ticket-minting backend: "valkey" (pre-seeded via
+# `world-snapshot seed-bots`) or "api" (full HTTP account/login flow).
+bootstrap = "valkey"
+# Cap on simultaneous in-flight TLS/login handshakes (stays safely under the
+# server's MAX_PENDING_HANDSHAKES / MAX_PREAUTH_PLAYERS = 64 limit).
+max_concurrent_logins = 32
 
 [movement]
-# Maximum ± tile radius for random move targets around the bot's current position.
-radius = 15
-# Milliseconds between CL_MOVE commands.
-interval_ms = 5000
-# Enable one-shot login dispersion: right after a bot's first confirmed world
-# position, it says the god password and then `/goto`s to a random in-bounds
-# map location, before falling back to normal random movement. This spreads
-# newly logged-in characters away from the shared spawn point so the server
-# can keep placing new logins under heavy concurrent load.
-# Requires the MAG_GOD_PASSWORD environment variable to be set (a .env file
-# in the repo root is auto-loaded); the process fails fast at startup if this
-# is true but MAG_GOD_PASSWORD is unset or empty.
-enable_dispersion = true
+# Base tile radius for random movement targets around the bot's position.
+# Persona mode scales this per archetype (Hunters patrol ±12, Explorers ±16+,
+# TownSocials ±10, TownIdlers stay put).
+radius = 12
+# Base milliseconds between CL_MOVE commands (scaled per persona).
+interval_ms = 3500
+# Legacy god-password `/goto` login dispersion. Automatically skipped when
+# `bootstrap = "valkey"` because seeded bots spawn directly at verified
+# walkable town/dungeon coordinates as normal mortal players.
+enable_dispersion = false
 
 [impairment]
 # Fixed added outbound latency in milliseconds (0 = no impairment).
@@ -58,7 +52,6 @@ latency_ms = 0
 # Random jitter applied on top of latency_ms (uniform ±jitter_ms/2).
 jitter_ms = 0
 # Probability [0.0, 1.0] that a move or ping packet is silently dropped.
-# CL_CTICK keepalive packets are always sent; only movement and pings are dropped.
 drop_pct = 0.0
 
 [ping]
@@ -72,71 +65,75 @@ interval_secs = 5.0
 prefix = "loadtest"
 # Email domain for account registration; bot N gets email "{prefix}-{N}@{domain}".
 email_domain = "example.com"
-# Shared password for all bot accounts.
+# Shared password for API-bootstrapped bot accounts.
 password = "loadtest1234"
 # Starting character class: "mercenary" | "templar" | "harakim" | "random"
-# "random" picks one of the three per bot, seeded by the bot index so the
-# same bot always gets the same class. Only applies when a bot's character is
-# first created; existing characters keep their class, which is read back from
-# the API and tracked per bot (it drives spell selection).
 class = "random"
 # Character sex: "male" | "female"
 sex = "male"
 
-# In-world behaviour. Each sub-table is an independent periodic action a bot
-# performs once it has a confirmed world position. All default to disabled.
-[behavior.cast]
-# Periodically cast a spell/skill the server has reported as known for the
-# bot's class (self-targeted buffs like Protect/Bless/Heal/Light/Enhance...).
+# Realistic player persona model:
+#   55% Hunter     — PvE dungeon combat, buffs/auras/offensive skills, grave autoloot
+#   20% TownSocial — Aston strolling, inspecting players/items, doors, depot, light chat
+#   15% Explorer   — continuous roaming, doors/shrines/mines, ground item pickups
+#   10% TownIdle   — AFK town standers acting as dense-viewport broadcast receivers
+[behavior]
+use_personas = true
+
+[behavior.combat]
+# Enable PvE melee combat (`CL_ATTACK`) against visible hostile monsters.
 enabled = true
-# Milliseconds between cast attempts per client (each bot gets a random
-# phase offset so they don't fire in lockstep).
-interval_ms = 8000
-# Also cast hostile spells (Blast/Curse/Stun...) at a random visible character.
-# Off by default: it kills NPCs and hits other bots/players.
-allow_hostile = false
+# Milliseconds between combat target acquisition / attack + offensive cast ticks.
+interval_ms = 2500
+# Maximum Chebyshev tile distance to engage a hostile monster.
+engage_radius = 10
+# Upload default AutolootConfig on login and auto-loot nearby graves (`IS_GRAVE`).
+autoloot_graves = true
+# Maximum Chebyshev tile distance to auto-loot a visible grave.
+loot_radius = 5
+
+[behavior.cast]
+# Maintain self-buffs/auras, heal when wounded, and cast offensive class skills
+# during PvE combat (respecting actual mana and active spell slots).
+enabled = true
+# Milliseconds between heal / buff / aura maintenance checks.
+interval_ms = 10000
+# Cast offensive class skills at engaged hostile monsters during combat.
+allow_hostile = true
 
 [behavior.chat]
-# Periodically say a chat line (regular local "say").
+# Occasional local chat lines (natural rate, not spam).
 enabled = true
-# Milliseconds between chat lines per client.
-interval_ms = 30000
-# Message pool; a random entry is picked each time. Leave empty for the
-# built-in defaults. Avoid anything containing the god password.
+# Average milliseconds between chat lines per chatting bot (2 minutes).
+interval_ms = 120000
 messages = [
   "hello there",
   "anyone selling armor?",
   "where is the arena?",
   "lfg dungeon",
   "brb",
+  "nice gear",
+  "heading to the mines",
+  "thanks!",
 ]
 
 [behavior.interact]
-# Periodically send CL_USE on a random usable item (ISUSABLE tile flag: doors,
-# levers, portals, shrines...) visible within `radius` tiles. The server
-# path-finds to it and runs the item's use handler.
+# Periodic interaction with usable items (doors, levers, portals, shrines, mines),
+# inspections (`CL_LOOK` / `CL_LOOK_ITEM`), ground pickups, and depot tabs.
 enabled = true
-# Milliseconds between interaction attempts per client.
-interval_ms = 10000
-# Maximum Chebyshev tile distance from the bot to a candidate item.
+interval_ms = 8000
 radius = 8
 
-# Periodic slash-commands each bot client sends, each on its own interval.
-# Every entry is one `[[commands]]` table with a `command` string and an
-# `interval_secs` float; add as many as you like. Omit this section (or leave
-# it empty) to disable periodic commands entirely.
-# Commands count as speech: the server allows ~1 say/sec per character
-# (burst of 7) across commands + chat combined, and rejected lines still
-# count against the limit. Keep the combined rate well below 1/sec.
-[[commands]]
-command = "/rank"
-interval_secs = 10.0
-
+# Realistic rare background slash-commands (randomized phase + ±25% jitter).
+# At 2,000 players, /who every 600s is ~3.3/sec instead of 133/sec spam.
 [[commands]]
 command = "/who"
-interval_secs = 15.0
+interval_secs = 600.0
+
+[[commands]]
+command = "/rank"
+interval_secs = 600.0
 
 [[commands]]
 command = "/help"
-interval_secs = 20.0
-
+interval_secs = 900.0

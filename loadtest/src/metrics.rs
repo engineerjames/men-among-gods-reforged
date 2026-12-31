@@ -9,6 +9,8 @@ use std::time::Duration;
 
 use mag_core::types::api::Class;
 
+use crate::behavior::Persona;
+
 /// Thread-safe counters and samples collected during a load-test run.
 pub struct Metrics {
     /// Clients that successfully completed the game handshake.
@@ -53,8 +55,16 @@ pub struct Metrics {
     pub interacts_sent: AtomicU64,
     /// Interact timer fires with no usable item in range.
     pub interacts_skipped: AtomicU64,
+    /// `CL_ATTACK` melee attack commands sent at hostile monsters.
+    pub attacks_sent: AtomicU64,
+    /// `CL_AUTOLOOT` grave auto-loot commands sent.
+    pub autoloots_sent: AtomicU64,
+    /// `CL_LOOK` / `CL_LOOK_ITEM` inspection commands sent.
+    pub looks_sent: AtomicU64,
     /// Number of bootstrapped bots per character class.
     pub class_counts: Mutex<BTreeMap<String, u64>>,
+    /// Number of bots per assigned player persona.
+    pub persona_counts: Mutex<BTreeMap<String, u64>>,
     /// Collected RTT samples in milliseconds, from CL_PING / SV_PONG exchanges.
     pub rtt_samples: Mutex<Vec<u32>>,
 }
@@ -86,7 +96,11 @@ impl Metrics {
             chats_errors: AtomicU64::new(0),
             interacts_sent: AtomicU64::new(0),
             interacts_skipped: AtomicU64::new(0),
+            attacks_sent: AtomicU64::new(0),
+            autoloots_sent: AtomicU64::new(0),
+            looks_sent: AtomicU64::new(0),
             class_counts: Mutex::new(BTreeMap::new()),
+            persona_counts: Mutex::new(BTreeMap::new()),
             rtt_samples: Mutex::new(Vec::new()),
         }
     }
@@ -99,6 +113,13 @@ impl Metrics {
     pub fn record_class(&self, class: Class) {
         if let Ok(mut m) = self.class_counts.lock() {
             *m.entry(format!("{class:?}")).or_insert(0) += 1;
+        }
+    }
+
+    /// Records one bot's assigned persona.
+    pub fn record_persona(&self, persona: Persona) {
+        if let Ok(mut m) = self.persona_counts.lock() {
+            *m.entry(persona.as_str().to_owned()).or_insert(0) += 1;
         }
     }
 
@@ -148,8 +169,12 @@ impl Metrics {
         let casts = self.casts_sent.load(Ordering::Relaxed);
         let chats = self.chats_sent.load(Ordering::Relaxed);
         let interacts = self.interacts_sent.load(Ordering::Relaxed);
-        let behavior_suffix = if casts > 0 || chats > 0 || interacts > 0 {
-            format!(" casts={casts} chats={chats} uses={interacts}")
+        let attacks = self.attacks_sent.load(Ordering::Relaxed);
+        let autoloots = self.autoloots_sent.load(Ordering::Relaxed);
+        let behavior_suffix = if casts + chats + interacts + attacks + autoloots > 0 {
+            format!(
+                " attacks={attacks} casts={casts} loots={autoloots} chats={chats} uses={interacts}"
+            )
         } else {
             String::new()
         };
@@ -207,6 +232,12 @@ impl Metrics {
             let summary: Vec<String> = classes.iter().map(|(k, v)| format!("{k}={v}")).collect();
             println!("  Classes:       {}", summary.join(" "));
         }
+        if let Ok(personas) = self.persona_counts.lock()
+            && !personas.is_empty()
+        {
+            let summary: Vec<String> = personas.iter().map(|(k, v)| format!("{k}={v}")).collect();
+            println!("  Personas:      {}", summary.join(" "));
+        }
         println!("--- Server Ticks ---");
         let avg_conn_secs = if connected > 0 {
             total_conn_ms as f64 / 1000.0 / connected as f64
@@ -244,18 +275,27 @@ impl Metrics {
         let chats_errors = self.chats_errors.load(Ordering::Relaxed);
         let interacts_sent = self.interacts_sent.load(Ordering::Relaxed);
         let interacts_skipped = self.interacts_skipped.load(Ordering::Relaxed);
+        let attacks_sent = self.attacks_sent.load(Ordering::Relaxed);
+        let autoloots_sent = self.autoloots_sent.load(Ordering::Relaxed);
+        let looks_sent = self.looks_sent.load(Ordering::Relaxed);
         if casts_sent
             + casts_skipped
             + chats_sent
             + chats_errors
             + interacts_sent
             + interacts_skipped
+            + attacks_sent
+            + autoloots_sent
+            + looks_sent
             > 0
         {
             println!("--- Behaviour ---");
+            println!("  Attacks:       {attacks_sent} sent");
             println!(
                 "  Casts:         {casts_sent} sent, {casts_skipped} skipped (no eligible skill/target)"
             );
+            println!("  Autoloots:     {autoloots_sent} sent");
+            println!("  Looks:         {looks_sent} sent");
             println!("  Chats:         {chats_sent} sent, {chats_errors} errors");
             println!(
                 "  Uses:          {interacts_sent} sent, {interacts_skipped} skipped (no usable item in range)"

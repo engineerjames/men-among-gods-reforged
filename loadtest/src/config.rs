@@ -81,6 +81,29 @@ impl Default for ApiConfig {
     }
 }
 
+/// How bot accounts/characters are provisioned and login tickets are minted.
+#[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum BootstrapMode {
+    /// Register/login via HTTPS account API (`POST /accounts`, `/login`, `/game/login_ticket`).
+    #[default]
+    Api,
+    /// Load bots pre-seeded via `world-snapshot seed-bots` directly from Valkey
+    /// and write `game_login_ticket:{ticket}` keys directly into Valkey.
+    Valkey,
+}
+
+impl BootstrapMode {
+    /// Parses `"api"` or `"valkey"` (case-insensitive).
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "api" => Some(Self::Api),
+            "valkey" => Some(Self::Valkey),
+            _ => None,
+        }
+    }
+}
+
 /// Run-time parameters controlling the load-test scenario.
 #[derive(Debug, Deserialize, Clone)]
 #[serde(default)]
@@ -96,6 +119,14 @@ pub struct RunConfig {
     /// Minimum seconds between successive characters logging into the game
     /// server (spacing spawn events), on top of `ramp_up_secs`.
     pub login_stagger_secs: f64,
+    /// Bootstrap/ticket-minting backend (`"api"` or `"valkey"`).
+    pub bootstrap: BootstrapMode,
+    /// Optional explicit Valkey URL for `bootstrap = "valkey"` (falls back to
+    /// `MAG_VALKEY_URL` / `VALKEY_PASSWORD`).
+    pub valkey_url: String,
+    /// Maximum simultaneous in-flight TLS/login handshakes (protects against
+    /// exceeding the server's `MAX_PENDING_HANDSHAKES` / `MAX_PREAUTH_PLAYERS`).
+    pub max_concurrent_logins: usize,
 }
 
 impl Default for RunConfig {
@@ -106,6 +137,9 @@ impl Default for RunConfig {
             duration_secs: 60.0,
             report_interval_secs: 10.0,
             login_stagger_secs: 0.0,
+            bootstrap: BootstrapMode::Api,
+            valkey_url: String::new(),
+            max_concurrent_logins: 32,
         }
     }
 }
@@ -189,12 +223,46 @@ impl Default for PingConfig {
 #[derive(Debug, Deserialize, Clone, Default)]
 #[serde(default)]
 pub struct BehaviorConfig {
+    /// Enable realistic persona-driven loops (55% PvE Hunter, 20% TownSocial,
+    /// 15% Explorer, 10% TownIdle) instead of uniform timers on every bot.
+    pub use_personas: bool,
+    /// PvE combat and grave auto-looting (`[behavior.combat]`).
+    pub combat: CombatConfig,
     /// Spell/skill casting (`[behavior.cast]`).
     pub cast: CastConfig,
     /// Free-text chat messages (`[behavior.chat]`).
     pub chat: ChatConfig,
     /// Environment interaction with usable items (`[behavior.interact]`).
     pub interact: InteractConfig,
+}
+
+/// PvE combat and grave auto-looting settings (`[behavior.combat]`).
+#[derive(Debug, Deserialize, Clone)]
+#[serde(default)]
+pub struct CombatConfig {
+    /// Enable melee targeting (`CL_ATTACK`) of visible hostile monsters.
+    pub enabled: bool,
+    /// Milliseconds between combat target-acquisition / attack evaluations.
+    pub interval_ms: u64,
+    /// Maximum Chebyshev tile distance to engage a visible hostile monster.
+    pub engage_radius: i32,
+    /// Automatically upload default `AutolootConfig` on login and send
+    /// `CL_AUTOLOOT` on visible graves (`IS_GRAVE`) within `loot_radius`.
+    pub autoloot_graves: bool,
+    /// Maximum Chebyshev tile distance to auto-loot a visible grave.
+    pub loot_radius: i32,
+}
+
+impl Default for CombatConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            interval_ms: 2_500,
+            engage_radius: 10,
+            autoloot_graves: false,
+            loot_radius: 5,
+        }
+    }
 }
 
 /// Periodic spell/skill casting settings (`[behavior.cast]`).

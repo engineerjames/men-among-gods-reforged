@@ -47,6 +47,10 @@ NETIO_RE = re.compile(
     r"^Network I/O time:\s+(?P<io>[\d.]+)\s+ms\s+\(max:\s+(?P<max>[\d.]+)\s+ms\)$"
 )
 
+NETIO_WORKER_RE = re.compile(
+    r"^Network I/O worker batch time:\s+(?P<io>[\d.]+)\s+ms\s+\(max:\s+(?P<max>[\d.]+)\s+ms\)$"
+)
+
 DURATION_RE = re.compile(r"^(?P<value>[\d.]+)(?P<unit>ns|µs|μs|us|ms|s|m)$")
 
 UNIT_TO_MS = {
@@ -115,6 +119,10 @@ TARGET_TICK_MS = 1000.0 / 36.0
 IDLE_FRAMES = (
     "nanosleep",
     "semaphore_wait_trap",
+    "semaphore_timedwait_trap",
+    "dispatch_semaphore_wait",
+    "_dispatch_sema4_timedwait",
+    "_dispatch_semaphore_wait_slow",
     "__semwait_signal",
     "__psynch_cvwait",
     "_pthread_cond_wait",
@@ -233,13 +241,20 @@ class Series:
         }
 
 
-def collect(run_dir: Path, window: tuple[float, float] | None) -> dict:
+def collect(
+    run_dir: Path,
+    window: tuple[float, float] | None,
+    exclude_window: tuple[float, float] | None = None,
+) -> dict:
     """Parse every perf log in a run directory into per-label series.
 
     # Arguments
 
     * `run_dir` - Directory produced by `perf_loadtest.sh`.
-    * `window` - Optional `(start_epoch, end_epoch)` filter.
+    * `window` - Optional `(start_epoch, end_epoch)` inclusive filter.
+    * `exclude_window` - Optional `(start_epoch, end_epoch)` sub-window to
+      exclude (e.g. macOS `sample` capture, which suspends threads at 1 kHz
+      and inflates tick timings).
 
     # Returns
 
@@ -254,6 +269,9 @@ def collect(run_dir: Path, window: tuple[float, float] | None) -> dict:
     tick_ms: list[float] = []
     load_pct: list[float] = []
     netio_ms: list[float] = []
+    netio_worker_ms: list[float] = []
+    netio_worker_max_ms: list[float] = []
+    sample_window_tick_ms: list[float] = []
     first_ts: float | None = None
     last_ts: float | None = None
     parsed = 0
@@ -270,6 +288,11 @@ def collect(run_dir: Path, window: tuple[float, float] | None) -> dict:
                     skipped += 1
                     continue
                 msg = line.group("msg")
+                if exclude_window and (exclude_window[0] <= ts <= exclude_window[1]):
+                    if tick := TICK_RE.match(msg):
+                        sample_window_tick_ms.append(float(tick.group("tick")))
+                    skipped += 1
+                    continue
 
                 first_ts = ts if first_ts is None else min(first_ts, ts)
                 last_ts = ts if last_ts is None else max(last_ts, ts)
@@ -295,12 +318,22 @@ def collect(run_dir: Path, window: tuple[float, float] | None) -> dict:
                 if netio:
                     netio_ms.append(float(netio.group("io")))
                     parsed += 1
+                    continue
+
+                netio_w = NETIO_WORKER_RE.match(msg)
+                if netio_w:
+                    netio_worker_ms.append(float(netio_w.group("io")))
+                    netio_worker_max_ms.append(float(netio_w.group("max")))
+                    parsed += 1
 
     return {
         "measures": measures,
         "tick_ms": tick_ms,
         "load_pct": load_pct,
         "netio_ms": netio_ms,
+        "netio_worker_ms": netio_worker_ms,
+        "netio_worker_max_ms": netio_worker_max_ms,
+        "sample_window_tick_ms": sample_window_tick_ms,
         "first_ts": first_ts,
         "last_ts": last_ts,
         "parsed": parsed,
@@ -326,8 +359,9 @@ def read_resources(
     run_dir: Path,
     window: tuple[float, float] | None,
     filename: str = "server_resources.csv",
+    exclude_window: tuple[float, float] | None = None,
 ) -> dict | None:
-    """Summarise the CPU/RSS sampler CSV, if present."""
+    """Summarise a CPU/RSS sampler CSV, if present."""
     path = run_dir / filename
     if not path.exists():
         return None
@@ -342,6 +376,8 @@ def read_resources(
         except ValueError:
             continue
         if window and not (window[0] <= ts <= window[1]):
+            continue
+        if exclude_window and (exclude_window[0] <= ts <= exclude_window[1]):
             continue
         cpu.append(cpu_pct)
         rss.append(rss_kb)
@@ -497,6 +533,7 @@ def read_sample_threads(run_dir: Path, top: int = 20) -> list[dict] | None:
         ranked = sorted(self_time.items(), key=lambda kv: kv[1], reverse=True)
         threads[-1]["idle_samples"] = idle
         threads[-1]["busy_samples"] = sum(self_time.values())
+        threads[-1]["all_frames"] = self_time
         threads[-1]["frames"] = ranked[:top]
         entries.clear()
 
@@ -513,6 +550,7 @@ def read_sample_threads(run_dir: Path, top: int = 20) -> list[dict] | None:
                     "total_samples": int(thread.group("count")),
                     "idle_samples": 0,
                     "busy_samples": 0,
+                    "all_frames": {},
                     "frames": [],
                 }
             )
@@ -526,8 +564,33 @@ def read_sample_threads(run_dir: Path, top: int = 20) -> list[dict] | None:
         entries.append((len(match.group("prefix")), int(match.group("count")), frame))
     flush()
 
-    threads.sort(key=lambda t: t["busy_samples"], reverse=True)
-    return [t for t in threads if t["total_samples"] > 0]
+    # Aggregate identical `tick-worker-*` pool threads into one combined entry so
+    # distinct server threads (`main-thread`, `network-io`, `player-logger`, etc.)
+    # are never crowded out of the report.
+    worker_threads = [t for t in threads if t["label"].startswith("tick-worker-")]
+    other_threads = [t for t in threads if not t["label"].startswith("tick-worker-")]
+    if worker_threads:
+        combined_frames: dict[str, int] = {}
+        for wt in worker_threads:
+            for fn, cnt in wt["all_frames"].items():
+                combined_frames[fn] = combined_frames.get(fn, 0) + cnt
+        ranked = sorted(combined_frames.items(), key=lambda kv: kv[1], reverse=True)
+        other_threads.append(
+            {
+                "name": f"tick-workers ({len(worker_threads)} threads)",
+                "label": "",
+                "total_samples": sum(wt["total_samples"] for wt in worker_threads),
+                "idle_samples": sum(wt["idle_samples"] for wt in worker_threads),
+                "busy_samples": sum(wt["busy_samples"] for wt in worker_threads),
+                "frames": ranked[:top],
+            }
+        )
+
+    for t in other_threads:
+        t.pop("all_frames", None)
+
+    other_threads.sort(key=lambda t: t["busy_samples"], reverse=True)
+    return [t for t in other_threads if t["total_samples"] > 0]
 
 
 def read_loadtest_summary(run_dir: Path, tail: int = 40) -> list[str] | None:
@@ -576,6 +639,7 @@ def build_report(run_dir: Path, meta: dict, data: dict) -> str:
             "duration_secs",
             "ramp_up_secs",
             "login_stagger_secs",
+            "bootstrap_mode",
             "cargo_profile",
             "loadtest_exit_code",
         ):
@@ -584,7 +648,12 @@ def build_report(run_dir: Path, meta: dict, data: dict) -> str:
     window_secs = 0.0
     if data["first_ts"] is not None and data["last_ts"] is not None:
         window_secs = data["last_ts"] - data["first_ts"]
-        add(f"- analysis window: {window_secs:.0f}s of steady-state traffic")
+        sample_note = (
+            " (tail `sample` window excluded)"
+            if data.get("sample_window_tick_ms")
+            else ""
+        )
+        add(f"- analysis window: {window_secs:.0f}s of clean steady-state traffic{sample_note}")
     add(f"- perf log lines analysed: {data['parsed']:,} (outside window: {data['skipped']:,})")
     add("")
 
@@ -604,14 +673,25 @@ def build_report(run_dir: Path, meta: dict, data: dict) -> str:
             loads = sorted(data["load_pct"])
             add(f"- reported load p50/p95/max: {percentile(loads, 50):.1f}% / "
                 f"{percentile(loads, 95):.1f}% / {loads[-1]:.1f}%")
+        sample_ticks = data.get("sample_window_tick_ms") or []
+        if sample_ticks:
+            add(f"- (excluded `sample` window mean tick time: "
+                f"{sum(sample_ticks) / len(sample_ticks):.2f} ms over {len(sample_ticks)} samples)")
         add("")
 
     netio = sorted(data["netio_ms"])
-    if netio:
+    netio_w = sorted(data.get("netio_worker_ms") or [])
+    netio_w_max = data.get("netio_worker_max_ms") or []
+    if netio or netio_w:
         add("## Network I/O")
         add("")
-        add(f"- mean: {sum(netio) / len(netio):.2f} ms, p95: {percentile(netio, 95):.2f} ms, "
-            f"max: {netio[-1]:.2f} ms")
+        if netio:
+            add(f"- tick-thread handoff — mean: {sum(netio) / len(netio):.2f} ms, "
+                f"p95: {percentile(netio, 95):.2f} ms, max: {netio[-1]:.2f} ms")
+        if netio_w:
+            peak = max(netio_w_max) if netio_w_max else netio_w[-1]
+            add(f"- background I/O worker batch — mean: {sum(netio_w) / len(netio_w):.2f} ms, "
+                f"p95: {percentile(netio_w, 95):.2f} ms, max: {peak:.2f} ms")
         add("")
 
     # --- Inclusive cost ---------------------------------------------------
@@ -689,12 +769,20 @@ def build_report(run_dir: Path, meta: dict, data: dict) -> str:
 
     # --- Process resources ------------------------------------------------
     resources = data.get("resources")
-    if resources:
-        add("## Server process resources (steady state)")
+    lt_resources = data.get("loadtest_resources")
+    if resources or lt_resources:
+        add("## Process resources (steady state)")
         add("")
-        add(f"- CPU mean: {resources['cpu_mean_pct']:.1f}% of one core "
-            f"(p95 {resources['cpu_p95_pct']:.1f}%, max {resources['cpu_max_pct']:.1f}%)")
-        add(f"- RSS mean: {resources['rss_mean_mb']:.0f} MB (max {resources['rss_max_mb']:.0f} MB)")
+        if resources:
+            add(f"- server CPU mean: {resources['cpu_mean_pct']:.1f}% of one core "
+                f"(p95 {resources['cpu_p95_pct']:.1f}%, max {resources['cpu_max_pct']:.1f}%)")
+            add(f"- server RSS mean: {resources['rss_mean_mb']:.0f} MB "
+                f"(max {resources['rss_max_mb']:.0f} MB)")
+        if lt_resources:
+            add(f"- loadtest CPU mean: {lt_resources['cpu_mean_pct']:.1f}% of one core "
+                f"(p95 {lt_resources['cpu_p95_pct']:.1f}%, max {lt_resources['cpu_max_pct']:.1f}%)")
+            add(f"- loadtest RSS mean: {lt_resources['rss_mean_mb']:.0f} MB "
+                f"(max {lt_resources['rss_max_mb']:.0f} MB)")
         add("")
 
     # --- Sampled call tree ------------------------------------------------
@@ -702,7 +790,7 @@ def build_report(run_dir: Path, meta: dict, data: dict) -> str:
     if threads:
         add("## Sampled self time (macOS `sample`)")
         add("")
-        for thread in threads[:4]:
+        for thread in threads[:6]:
             if thread["busy_samples"] == 0:
                 continue
             add(f"### {thread['name']} {thread['label']}".rstrip())
@@ -758,10 +846,17 @@ def main() -> int:
     meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
 
     window = None
+    exclude_window = None
     if not args.full_window and "steady_start_utc" in meta:
         window = (float(meta["steady_start_utc"]), float(meta["steady_end_utc"]))
+        if meta.get("sample_start_utc") is not None and meta.get("sample_end_utc") is not None:
+            # Pad ±1s around `sample` attachment/detachment.
+            exclude_window = (
+                float(meta["sample_start_utc"]) - 1.0,
+                float(meta["sample_end_utc"]) + 1.0,
+            )
 
-    data = collect(run_dir, window)
+    data = collect(run_dir, window, exclude_window=exclude_window)
     if not data["measures"] and not data["tick_ms"]:
         raise SystemExit(
             "No perf samples found in the selected window. "
@@ -769,19 +864,44 @@ def main() -> int:
             "with --features measure-time."
         )
 
-    data["resources"] = read_resources(run_dir, window)
+    data["resources"] = read_resources(run_dir, window, exclude_window=exclude_window)
+    data["loadtest_resources"] = read_resources(
+        run_dir, window, filename="loadtest_resources.csv", exclude_window=exclude_window
+    )
     data["sample_threads"] = read_sample_threads(run_dir)
     data["loadtest_summary"] = read_loadtest_summary(run_dir)
 
     report = build_report(run_dir, meta, data)
     (run_dir / "perf_report.md").write_text(report)
 
+    tick_sorted = sorted(data["tick_ms"])
+    netio_sorted = sorted(data["netio_ms"])
+    netio_w_sorted = sorted(data.get("netio_worker_ms") or [])
+    tick_summary = None
+    if tick_sorted:
+        over = sum(1 for v in tick_sorted if v > TARGET_TICK_MS)
+        tick_summary = {
+            "count": len(tick_sorted),
+            "mean_ms": sum(tick_sorted) / len(tick_sorted),
+            "p50_ms": percentile(tick_sorted, 50),
+            "p95_ms": percentile(tick_sorted, 95),
+            "p99_ms": percentile(tick_sorted, 99),
+            "max_ms": tick_sorted[-1],
+            "over_budget_pct": 100.0 * over / len(tick_sorted),
+        }
+
     json_summary = {
         "run_dir": str(run_dir),
         "meta": meta,
+        "tick_health": tick_summary,
+        "netio_mean_ms": (sum(netio_sorted) / len(netio_sorted)) if netio_sorted else None,
+        "netio_worker_mean_ms": (
+            (sum(netio_w_sorted) / len(netio_w_sorted)) if netio_w_sorted else None
+        ),
         "measures": {label: series.stats() for label, series in data["measures"].items()},
         "tick_ms_count": len(data["tick_ms"]),
         "resources": data["resources"],
+        "loadtest_resources": data["loadtest_resources"],
     }
     (run_dir / "perf_summary.json").write_text(json.dumps(json_summary, indent=2))
 
