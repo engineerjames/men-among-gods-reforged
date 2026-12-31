@@ -706,17 +706,9 @@ impl GameState {
     pub(crate) fn handle_labkeeper_death(&mut self, co: usize, cn: usize) {
         player::map::plr_map_remove(self, co);
 
-        // Destroy all items
-        // TODO: Seems like we're getting rid of the items twice?
+        // Destroy all items (clears item, worn, spell, and citem slots)
         God::destroy_items(self, co);
-        self.characters[co].citem = 0;
         self.characters[co].gold = 0;
-        for z in 0..40 {
-            self.characters[co].item[z] = 0;
-        }
-        for z in 0..20 {
-            self.characters[co].worn[z] = 0;
-        }
         self.characters[co].used = core::constants::USE_EMPTY;
 
         self.use_labtransfer2(cn, co);

@@ -8,6 +8,7 @@ use mag_core::constants::{
 };
 
 use crate::{
+    constants::{TARGET_HEIGHT_INT, TARGET_WIDTH_INT},
     filepaths, font_cache,
     game_map::GameMap,
     gfx_cache::GraphicsCache,
@@ -198,6 +199,11 @@ fn magic_effect_params(flags: u32) -> Option<(u32, u32)> {
     (alpha_mask != 0).then_some((alpha_mask, alphastr))
 }
 
+/// Logical screen X/Y clip ranges for [`GameScene::draw_magic_effect`].
+fn magic_effect_viewport_bounds() -> (std::ops::Range<i32>, std::ops::Range<i32>) {
+    (0..TARGET_WIDTH_INT as i32, 0..TARGET_HEIGHT_INT as i32)
+}
+
 /// Whole-tile displacement closest to a sub-pixel screen offset (inverse of the diamond projection).
 fn tile_delta_for_offset(xoff: i32, yoff: i32) -> (i32, i32) {
     let unit = FLOOR_TILE_WIDTH * SUBPIXEL_UNIT;
@@ -218,7 +224,7 @@ struct TilePos {
     ch_yoff: i32,
 }
 
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum HoverHighlight {
     Character {
         x: usize,
@@ -556,15 +562,17 @@ impl GameScene {
         // This avoids needing a streaming texture while closely matching the original effect.
         canvas.set_blend_mode(sdl2::render::BlendMode::ADD);
 
+        let (x_bounds, y_bounds) = magic_effect_viewport_bounds();
+
         for y in 0..64i32 {
             let py = ry + y;
-            if !(0..600).contains(&py) {
+            if !y_bounds.contains(&py) {
                 continue;
             }
 
             for x in 0..64i32 {
                 let px = rx + x;
-                if !(0..800).contains(&px) {
+                if !x_bounds.contains(&px) {
                     continue;
                 }
 
@@ -627,15 +635,8 @@ impl GameScene {
         }
         let (mx, my) = Self::screen_to_map_tile(self.mouse_x, self.mouse_y, cam_xoff, cam_yoff)?;
 
-        if !(3..=TILEX - 7).contains(&mx) || !(7..=TILEY - 3).contains(&my) {
-            return None;
-        }
-
         if self.effective_ctrl_held() || self.effective_alt_held() {
             let (sx, sy) = Self::nearest_tile_with_flag(ps, mx, my, ISCHAR)?;
-            if !(3..=TILEX - 7).contains(&sx) || !(7..=TILEY - 3).contains(&sy) {
-                return None;
-            }
 
             let tile = ps.map().tile_at_xy(sx, sy)?;
             if (tile.flags & INVIS) != 0 || tile.obj2 <= 0 {
@@ -650,9 +651,6 @@ impl GameScene {
         } else if self.effective_shift_held() && ps.character_info().citem == 0 {
             // Snap to nearest item tile only when the hand is empty.
             let (sx, sy) = Self::nearest_tile_with_flag(ps, mx, my, ISITEM)?;
-            if !(3..=TILEX - 7).contains(&sx) || !(7..=TILEY - 3).contains(&sy) {
-                return None;
-            }
 
             let tile = ps.map().tile_at_xy(sx, sy)?;
             if (tile.flags & INVIS) != 0 {
@@ -1686,14 +1684,16 @@ impl GameScene {
 #[cfg(test)]
 mod tests {
     use super::{
-        DANGER_GLYPH_GAP, GameScene, danger_glyph_width, death_sprite, injured_sprite,
-        magic_effect_params, mine_wall_sprite, nameplate_layout, nameplate_text,
-        tile_delta_for_offset, tomb_sprite,
+        DANGER_GLYPH_GAP, FLOOR_TILE_HEIGHT, GameScene, HoverHighlight, danger_glyph_width,
+        death_sprite, injured_sprite, magic_effect_params, magic_effect_viewport_bounds,
+        mine_wall_sprite, nameplate_layout, nameplate_text, tile_delta_for_offset, tomb_sprite,
     };
+    use crate::constants::{TARGET_HEIGHT_INT, TARGET_WIDTH_INT};
     use crate::font_cache::{self, BITMAP_GLYPH_ADVANCE};
+    use crate::player_state::PlayerState;
     use crate::types::map::SUBPIXEL_UNIT;
     use mag_core::constants::{
-        EMAGIC, GMAGIC, INJURED, INJURED1, INJURED2, INVIS, ISITEM, TILEX, TILEY,
+        EMAGIC, GMAGIC, INJURED, INJURED1, INJURED2, INVIS, ISCHAR, ISITEM, TILEX, TILEY,
     };
 
     const DANGER_GLYPH_SIZE: i32 = 16;
@@ -1931,6 +1931,78 @@ mod tests {
         assert_eq!(
             layout.text_x - layout.left,
             DANGER_GLYPH_SIZE + DANGER_GLYPH_GAP
+        );
+    }
+
+    #[test]
+    fn magic_effect_viewport_bounds_match_target_resolution() {
+        let (x_bounds, y_bounds) = magic_effect_viewport_bounds();
+        assert_eq!(x_bounds, 0..TARGET_WIDTH_INT as i32);
+        assert_eq!(y_bounds, 0..TARGET_HEIGHT_INT as i32);
+        // Rightmost strip past legacy 800px width must not be clipped.
+        assert!(x_bounds.contains(&850));
+        assert!(!y_bounds.contains(&540));
+    }
+
+    #[test]
+    fn resolve_hover_highlight_allows_tiles_outside_legacy_crop() {
+        let mut scene = GameScene::new();
+        let mut ps = PlayerState::default();
+
+        // Tiles outside the old 3..=TILEX-7 / 7..=TILEY-3 crop:
+        let outer_x = TILEX - 4;
+        let outer_y = 4;
+
+        let idx_x = crate::game_map::GameMap::tile_index(outer_x, TILEY / 2).unwrap();
+        let tile_x = ps.map_mut().tile_at_index_mut(idx_x).unwrap();
+        tile_x.ba_sprite = 1008;
+        tile_x.flags = ISCHAR;
+        tile_x.obj2 = 2000;
+
+        let idx_y = crate::game_map::GameMap::tile_index(TILEX / 2, outer_y).unwrap();
+        let tile_y = ps.map_mut().tile_at_index_mut(idx_y).unwrap();
+        tile_y.ba_sprite = 1008;
+        tile_y.flags = ISITEM;
+
+        let (cx, cy) = GameScene::tile_ground_diamond_origin(outer_x, TILEY / 2, 0, 0);
+        scene.mouse_x = cx.round() as i32;
+        scene.mouse_y = (cy + (FLOOR_TILE_HEIGHT / 2) as f32).round() as i32;
+
+        // Floor highlight on outer_x.
+        assert_eq!(
+            scene.resolve_hover_highlight(&ps),
+            Some(HoverHighlight::Floor {
+                x: outer_x,
+                y: TILEY / 2,
+                sprite_id: 1008,
+                alpha: 96,
+            })
+        );
+
+        // Character highlight on outer_x with Ctrl held.
+        scene.ctrl_held = true;
+        assert_eq!(
+            scene.resolve_hover_highlight(&ps),
+            Some(HoverHighlight::Character {
+                x: outer_x,
+                y: TILEY / 2,
+                alpha: 140,
+            })
+        );
+        scene.ctrl_held = false;
+
+        // Item highlight on outer_y with Shift held.
+        let (ix, iy) = GameScene::tile_ground_diamond_origin(TILEX / 2, outer_y, 0, 0);
+        scene.mouse_x = ix.round() as i32;
+        scene.mouse_y = (iy + (FLOOR_TILE_HEIGHT / 2) as f32).round() as i32;
+        scene.shift_held = true;
+        assert_eq!(
+            scene.resolve_hover_highlight(&ps),
+            Some(HoverHighlight::Item {
+                x: TILEX / 2,
+                y: outer_y,
+                alpha: 120,
+            })
         );
     }
 }
