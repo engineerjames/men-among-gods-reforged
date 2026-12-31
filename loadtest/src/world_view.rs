@@ -260,11 +260,7 @@ impl WorldView {
             .into_iter()
             .filter(|c| c.is_hostile_npc)
             .collect();
-        monsters.sort_by_key(|c| {
-            (c.x - i32::from(sx))
-                .abs()
-                .max((c.y - i32::from(sy)).abs())
-        });
+        monsters.sort_by_key(|c| (c.x - i32::from(sx)).abs().max((c.y - i32::from(sy)).abs()));
         monsters
     }
 

@@ -1220,7 +1220,8 @@ fn main() {
 /// `game_login_ticket:{ticket}` keys directly rather than running `/login`,
 /// so storing a well-formed static PHC envelope avoids burning thousands of
 /// Argon2 hashes during test setup.
-const SEEDED_BOT_PASSWORD_PHC: &str = "$argon2id$v=19$m=19456,t=2,p=1$c2VlZGVkYm90c2FsdA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+const SEEDED_BOT_PASSWORD_PHC: &str =
+    "$argon2id$v=19$m=19456,t=2,p=1$c2VlZGVkYm90c2FsdA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
 /// Starting classes eligible when `--class random` is chosen.
 const BOT_STARTING_CLASSES: [Class; 3] = [Class::Mercenary, Class::Templar, Class::Harakim];
@@ -1302,7 +1303,11 @@ fn bot_char_name_candidate(prefix: &str, index: usize, attempt: u32) -> String {
     };
     let mut chars = raw.chars();
     match chars.next() {
-        Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str().to_ascii_lowercase()),
+        Some(first) => format!(
+            "{}{}",
+            first.to_ascii_uppercase(),
+            chars.as_str().to_ascii_lowercase()
+        ),
         None => "Bota".to_owned(),
     }
 }
@@ -1317,7 +1322,7 @@ fn is_walkable_spawn_tile(map: &[core::types::Map], x: i32, y: i32, extra_forbid
     }
     let idx = x as usize + y as usize * SERVER_MAPX as usize;
     let tile = &map[idx];
-    if tile.sprite == 0 || tile.sprite == SPR_EMPTY as u16 {
+    if tile.sprite == 0 || tile.sprite == SPR_EMPTY {
         return false;
     }
     let forbid = u64::from(MF_MOVEBLOCK | MF_UWATER | MF_DEATHTRAP | MF_ARENA) | extra_forbid;
@@ -1326,7 +1331,12 @@ fn is_walkable_spawn_tile(map: &[core::types::Map], x: i32, y: i32, extra_forbid
 
 /// Returns whether `(x, y)` has enough open walkable neighbors inside a 5×5 box
 /// for `God::drop_char_fuzzy_large` to place multiple characters cleanly.
-fn has_open_spawn_neighborhood(map: &[core::types::Map], x: i32, y: i32, extra_forbid: u64) -> bool {
+fn has_open_spawn_neighborhood(
+    map: &[core::types::Map],
+    x: i32,
+    y: i32,
+    extra_forbid: u64,
+) -> bool {
     if !is_walkable_spawn_tile(map, x, y, extra_forbid) {
         return false;
     }
@@ -1477,12 +1487,19 @@ fn build_spawn_pools(
 }
 
 /// Applies an end-game skill row (base, max, difficulty) if within bounds.
-fn grant_endgame_skill(ch: &mut core::types::Character, skill: usize, base: u16, profile: TalentSkillProfile) {
+fn grant_endgame_skill(
+    ch: &mut core::types::Character,
+    skill: usize,
+    base: u16,
+    profile: TalentSkillProfile,
+) {
     if skill >= MAX_SKILLS {
         return;
     }
     let target_max = ch.skill[skill][SkillIndex::MaxValue as usize].max(profile.max_value);
-    let target_base = base.min(target_max).max(ch.skill[skill][SkillIndex::BaseValue as usize]);
+    let target_base = base
+        .min(target_max)
+        .max(ch.skill[skill][SkillIndex::BaseValue as usize]);
     ch.skill[skill][SkillIndex::BaseValue as usize] = target_base;
     ch.skill[skill][SkillIndex::MaxValue as usize] = target_max;
     if ch.skill[skill][SkillIndex::RaiseDifficulty as usize] == 0 {
@@ -1588,7 +1605,9 @@ fn build_endgame_bot_character(
     }
 
     // Ensure core sustain/utility skills and end-game class talent abilities are present.
-    for core_sk in [SK_LIGHT, SK_PROTECT, SK_BLESS, SK_ENHANCE, SK_HEAL, SK_REGEN, SK_REST] {
+    for core_sk in [
+        SK_LIGHT, SK_PROTECT, SK_BLESS, SK_ENHANCE, SK_HEAL, SK_REGEN, SK_REST,
+    ] {
         grant_endgame_skill(&mut ch, core_sk, 90, TalentSkillProfile::DEFAULT_NON_MERC);
     }
     match class {
@@ -1602,7 +1621,12 @@ fn build_endgame_bot_character(
                 95,
                 TalentSkillProfile::GUNPOWDER_FLASH,
             );
-            grant_endgame_skill(&mut ch, SK_DELIVER_DEATH, 95, TalentSkillProfile::DELIVER_DEATH);
+            grant_endgame_skill(
+                &mut ch,
+                SK_DELIVER_DEATH,
+                95,
+                TalentSkillProfile::DELIVER_DEATH,
+            );
             grant_endgame_skill(&mut ch, SK_CONTAGION, 95, TalentSkillProfile::CONTAGION);
             grant_endgame_skill(&mut ch, SK_AURA_CURSE, 90, TalentSkillProfile::DEFAULT_MERC);
         }
@@ -1615,7 +1639,12 @@ fn build_endgame_bot_character(
                 TalentSkillProfile::RAINS_OF_RENEWAL,
             );
             grant_endgame_skill(&mut ch, SK_GASH, 95, TalentSkillProfile::GASH);
-            grant_endgame_skill(&mut ch, SK_SUNS_BLESSING, 95, TalentSkillProfile::SUNS_BLESSING);
+            grant_endgame_skill(
+                &mut ch,
+                SK_SUNS_BLESSING,
+                95,
+                TalentSkillProfile::SUNS_BLESSING,
+            );
             grant_endgame_skill(&mut ch, SK_SEEING_RED, 95, TalentSkillProfile::SEEING_RED);
             grant_endgame_skill(
                 &mut ch,
@@ -1623,23 +1652,53 @@ fn build_endgame_bot_character(
                 95,
                 TalentSkillProfile::THUNDEROUS_FURY,
             );
-            grant_endgame_skill(&mut ch, SK_INNER_STRENGTH, 95, TalentSkillProfile::INNER_STRENGTH);
-            grant_endgame_skill(&mut ch, SK_AURA_WAR_BANNER, 95, TalentSkillProfile::DEFAULT_NON_MERC);
+            grant_endgame_skill(
+                &mut ch,
+                SK_INNER_STRENGTH,
+                95,
+                TalentSkillProfile::INNER_STRENGTH,
+            );
+            grant_endgame_skill(
+                &mut ch,
+                SK_AURA_WAR_BANNER,
+                95,
+                TalentSkillProfile::DEFAULT_NON_MERC,
+            );
         }
         Class::Harakim => {
             grant_endgame_skill(&mut ch, SK_MEDIT, 100, TalentSkillProfile::DEFAULT_NON_MERC);
             grant_endgame_skill(&mut ch, SK_LAVA_BLAST, 95, TalentSkillProfile::LAVA_BLAST);
             grant_endgame_skill(&mut ch, SK_ICE_STUN, 95, TalentSkillProfile::ICE_STUN);
-            grant_endgame_skill(&mut ch, SK_ANGUISH_LAVA, 95, TalentSkillProfile::ELEMENTAL_ANGUISH);
-            grant_endgame_skill(&mut ch, SK_ANGUISH_ICE, 95, TalentSkillProfile::ELEMENTAL_ANGUISH);
+            grant_endgame_skill(
+                &mut ch,
+                SK_ANGUISH_LAVA,
+                95,
+                TalentSkillProfile::ELEMENTAL_ANGUISH,
+            );
+            grant_endgame_skill(
+                &mut ch,
+                SK_ANGUISH_ICE,
+                95,
+                TalentSkillProfile::ELEMENTAL_ANGUISH,
+            );
             grant_endgame_skill(
                 &mut ch,
                 SK_REVENANT_CONDUIT,
                 95,
                 TalentSkillProfile::REVENANT_CONDUIT,
             );
-            grant_endgame_skill(&mut ch, SK_SPECTRAL_PACT, 95, TalentSkillProfile::SPECTRAL_PACT);
-            grant_endgame_skill(&mut ch, SK_AURA_CURSE, 95, TalentSkillProfile::DEFAULT_NON_MERC);
+            grant_endgame_skill(
+                &mut ch,
+                SK_SPECTRAL_PACT,
+                95,
+                TalentSkillProfile::SPECTRAL_PACT,
+            );
+            grant_endgame_skill(
+                &mut ch,
+                SK_AURA_CURSE,
+                95,
+                TalentSkillProfile::DEFAULT_NON_MERC,
+            );
         }
         _ => {}
     }
@@ -1694,11 +1753,19 @@ fn instantiate_bot_items(
 
     for i in 0..ch.item.len() {
         let tid = ch.item[i];
-        ch.item[i] = if tid != 0 { alloc_from_template(tid) } else { 0 };
+        ch.item[i] = if tid != 0 {
+            alloc_from_template(tid)
+        } else {
+            0
+        };
     }
     for i in 0..ch.worn.len() {
         let tid = ch.worn[i];
-        ch.worn[i] = if tid != 0 { alloc_from_template(tid) } else { 0 };
+        ch.worn[i] = if tid != 0 {
+            alloc_from_template(tid)
+        } else {
+            0
+        };
     }
 
     created
@@ -1808,8 +1875,18 @@ fn cmd_seed_bots(count: usize, prefix: &str, email_domain: &str, class_spec: &st
     let mut rng = StdRng::seed_from_u64(0x5EED_B075);
 
     let mut game_kvs: Vec<(String, Vec<u8>)> = Vec::with_capacity(to_create * 6);
-    let mut api_records: Vec<(u64, u64, u32, String, String, String, String, Class, u16, u8)> =
-        Vec::with_capacity(to_create);
+    let mut api_records: Vec<(
+        u64,
+        u64,
+        u32,
+        String,
+        String,
+        String,
+        String,
+        Class,
+        u16,
+        u8,
+    )> = Vec::with_capacity(to_create);
 
     let mut persona_counts = [0usize; 4];
 

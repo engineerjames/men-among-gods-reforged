@@ -172,7 +172,9 @@ impl Metrics {
         let attacks = self.attacks_sent.load(Ordering::Relaxed);
         let autoloots = self.autoloots_sent.load(Ordering::Relaxed);
         let behavior_suffix = if casts + chats + interacts + attacks + autoloots > 0 {
-            format!(" attacks={attacks} casts={casts} loots={autoloots} chats={chats} uses={interacts}")
+            format!(
+                " attacks={attacks} casts={casts} loots={autoloots} chats={chats} uses={interacts}"
+            )
         } else {
             String::new()
         };

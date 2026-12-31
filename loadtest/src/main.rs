@@ -125,10 +125,8 @@ async fn main() -> anyhow::Result<()> {
     // players, so dispersion is automatically skipped in `valkey` mode.
     let effective_dispersion =
         config.movement.enable_dispersion && config.run.bootstrap == BootstrapMode::Api;
-    let god_password = resolve_god_password(
-        effective_dispersion,
-        std::env::var("MAG_GOD_PASSWORD").ok(),
-    )?;
+    let god_password =
+        resolve_god_password(effective_dispersion, std::env::var("MAG_GOD_PASSWORD").ok())?;
 
     log::info!(
         "Starting load test: {} client(s), {:.1}s duration, ramp-up {:.1}s, login stagger {:.2}s, bootstrap={:?}",
