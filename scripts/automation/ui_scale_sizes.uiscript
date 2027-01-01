@@ -1,0 +1,134 @@
+# ui_scale_sizes.uiscript — UI test for the decoupled HUD rendering resolution
+# ("UI Scale" in Settings → Display).
+#
+# Registers a fresh account, creates a character and enters the world at the
+# default 100% UI scale, then:
+#   1. opens the inventory and hovers a backpack cell at 100%;
+#   2. opens Settings (Escape) → Display and clicks the left end of the UI Scale
+#      slider, switching to the smallest crisp scale (50% on a 2x/HiDPI display:
+#      the HUD is laid out in a 1920x1080 UI viewport);
+#   3. at 50%, opens the inventory, picks up the starting cloth armour (shift+
+#      click on backpack cell @game.inventory_slot_0) and shift+clicks the
+#      trash can. The server's
+#      "You destroyed the ..." reply proves that @target clicks and mouse hit
+#      testing land on the right widgets in the scaled UI space;
+#   4. switches back to 100% via the right end of the slider.
+# Screenshots are taken at every step; compare HUD sharpness, layout and the
+# settings/inventory panel placement between the 100% and 50% frames.
+#
+# Needs a display whose drawable size is at least 1920x1080 for the default
+# 960x540 window (e.g. a Retina/HiDPI screen); otherwise only 100% is allowed
+# and the slider is disabled.
+#
+# Run (asserts the scale switches and the destroyed item; screens land in
+# perf-runs/ui-scale-*/client-*/screens):
+#   ./scripts/automation/ui_scale_sizes.sh [--skip-build] [--skip-stack --skip-server]
+# or without the assertions:
+#   ./scripts/perf_client.sh --script scripts/automation/ui_scale_sizes.uiscript --no-sample
+#
+# While Settings is open the game scene exposes @game.settings_display; with
+# the Display sub-panel open it also exposes @game.settings_ui_scale_min and
+# @game.settings_ui_scale_max (the two ends of the UI Scale slider track).
+#
+# Variables (provided by perf_client.sh): MAG_AUTO_USERNAME, MAG_AUTO_PASSWORD,
+# MAG_AUTO_EMAIL, MAG_AUTO_CHARACTER, MAG_AUTO_RUN_DIR.
+
+# The local stack serves different self-signed certs for the API and game
+# server on 127.0.0.1; trust changes without the TOFU dialog.
+auto_accept_certs
+
+wait_scene login 30
+wait 1
+
+# --- Register + log in --------------------------------------------------------
+click @login.new_account
+wait_scene new_account
+click @new_account.email
+type ${MAG_AUTO_EMAIL}
+click @new_account.username
+type ${MAG_AUTO_USERNAME}
+click @new_account.password
+type ${MAG_AUTO_PASSWORD}
+click @new_account.confirm_password
+type ${MAG_AUTO_PASSWORD}
+click @new_account.create
+wait_scene login 90
+click @login.username
+type ${MAG_AUTO_USERNAME}
+click @login.password
+type ${MAG_AUTO_PASSWORD}
+click @login.login
+wait_scene char_select 90
+wait 2
+
+# --- Create a character and enter the world -----------------------------------
+click @char_select.create
+wait_scene char_create
+click @char_create.name
+type ${MAG_AUTO_CHARACTER}
+click @char_create.create
+wait_scene char_select 90
+wait 3
+click @char_select.play
+wait_scene game 90
+wait 5
+
+# --- 100% ---------------------------------------------------------------------
+screenshot ${MAG_AUTO_RUN_DIR}/screens/01-scale-100-hud.png
+key i
+wait 0.5
+move @game.inventory_slot_0
+wait 0.5
+screenshot ${MAG_AUTO_RUN_DIR}/screens/02-scale-100-inventory-hover.png
+key i
+wait 0.3
+
+# --- Switch to the smallest UI scale ------------------------------------------
+key Escape
+wait 0.5
+click @game.settings_display
+wait 0.5
+screenshot ${MAG_AUTO_RUN_DIR}/screens/03-scale-100-settings.png
+log AUTOMATION_STEP ui_scale_min
+click @game.settings_ui_scale_min
+wait 1
+screenshot ${MAG_AUTO_RUN_DIR}/screens/04-scale-50-settings.png
+key Escape
+wait 0.5
+screenshot ${MAG_AUTO_RUN_DIR}/screens/05-scale-50-hud.png
+
+# --- Hit testing at 50%: destroy the starting armour (backpack cell 0) --------
+key i
+wait 0.5
+move @game.inventory_slot_0
+wait 0.5
+screenshot ${MAG_AUTO_RUN_DIR}/screens/06-scale-50-inventory-hover.png
+keydown "Left Shift"
+click @game.inventory_slot_0
+keyup "Left Shift"
+wait 1
+move @game.inventory_trash
+keydown "Left Shift"
+wait 0.3
+screenshot ${MAG_AUTO_RUN_DIR}/screens/07-scale-50-trash-armed.png
+click @game.inventory_trash
+wait 1
+keyup "Left Shift"
+screenshot ${MAG_AUTO_RUN_DIR}/screens/08-scale-50-destroyed.png
+key i
+wait 0.3
+
+# --- Back to 100% -------------------------------------------------------------
+key Escape
+wait 0.5
+click @game.settings_display
+wait 0.5
+log AUTOMATION_STEP ui_scale_max
+click @game.settings_ui_scale_max
+wait 1
+screenshot ${MAG_AUTO_RUN_DIR}/screens/09-scale-100-settings.png
+key Escape
+wait 0.5
+screenshot ${MAG_AUTO_RUN_DIR}/screens/10-scale-100-hud.png
+log AUTOMATION_STEP done
+quit

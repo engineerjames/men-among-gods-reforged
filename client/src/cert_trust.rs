@@ -15,7 +15,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
@@ -23,6 +23,7 @@ use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, Error, SignatureScheme};
 use sha2::{Digest, Sha256};
 
+use crate::automation::AutomationCapability;
 use crate::preferences;
 
 /// Captures details for a TLS fingerprint mismatch detected by TOFU.
@@ -135,6 +136,45 @@ static TRUST_GENERATION: AtomicU64 = AtomicU64::new(0);
 /// * The current trust generation.
 pub fn trust_generation() -> u64 {
     TRUST_GENERATION.load(Ordering::Relaxed)
+}
+
+/// When set, a changed certificate for a loopback host is trusted (and
+/// persisted) instead of rejected. Only enabled by UI automation scripts
+/// (`auto_accept_certs`).
+static AUTO_TRUST_CHANGED_CERTS: AtomicBool = AtomicBool::new(false);
+
+/// Enables automatic trust of changed loopback server certificates for the
+/// rest of the process.
+///
+/// Intended for unattended UI automation runs only, where the local test
+/// stack serves different self-signed certificates for the API and the game
+/// server on the same host. Requiring an [`AutomationCapability`] (which only
+/// the automation module can construct) keeps other code from calling this,
+/// and the verifier only honours it for loopback hosts, so remote servers
+/// always get the normal TOFU mismatch dialog. Every auto-trusted change is
+/// logged as a warning.
+///
+/// # Arguments
+///
+/// * `_capability` - Proof that the caller is the UI automation driver.
+pub(crate) fn enable_auto_trust_changed_certs(_capability: &AutomationCapability) {
+    AUTO_TRUST_CHANGED_CERTS.store(true, Ordering::Relaxed);
+}
+
+/// Returns whether `host` (a known-hosts key) refers to this machine.
+///
+/// # Arguments
+///
+/// * `host` - IP address or DNS name the certificate was presented for.
+///
+/// # Returns
+///
+/// * `true` for `localhost` and any loopback IPv4/IPv6 address.
+fn is_loopback_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 /// Persists a trusted fingerprint for `host` in `mag_known_hosts.json`.
@@ -341,6 +381,26 @@ impl ServerCertVerifier for TofuVerifier {
             if *saved == fp {
                 self.clear_mismatch();
                 log::debug!("TOFU: fingerprint match for {key}");
+                return Ok(ServerCertVerified::assertion());
+            }
+
+            let auto_trust = AUTO_TRUST_CHANGED_CERTS.load(Ordering::Relaxed);
+            let loopback = is_loopback_host(&key);
+            if auto_trust && !loopback {
+                log::warn!("TOFU: auto-trust ignored for non-loopback host {key}");
+            }
+            if auto_trust && loopback {
+                log::warn!(
+                    "TOFU: fingerprint changed for {key} (stored={saved}, received={fp}); \
+                     auto-trusting it for UI automation"
+                );
+                let mut updated = store.clone();
+                updated.hosts.insert(key, fp);
+                if let Err(e) = updated.save() {
+                    log::error!("TOFU: failed to persist known-hosts: {e}");
+                }
+                *store = updated;
+                self.clear_mismatch();
                 return Ok(ServerCertVerified::assertion());
             }
 
@@ -666,6 +726,113 @@ mod tests {
             );
             assert!(changed.is_err());
         });
+    }
+
+    /// Enables auto-trust for the lifetime of the guard (tests only).
+    struct AutoTrustGuard;
+
+    impl AutoTrustGuard {
+        fn enable() -> Self {
+            enable_auto_trust_changed_certs(&AutomationCapability::for_tests());
+            Self
+        }
+    }
+
+    impl Drop for AutoTrustGuard {
+        fn drop(&mut self) {
+            AUTO_TRUST_CHANGED_CERTS.store(false, Ordering::Relaxed);
+        }
+    }
+
+    /// A loopback address unique to this test run, so the process-wide
+    /// known-hosts store never collides with real `127.0.0.1` entries.
+    fn unique_loopback_host() -> String {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or(Duration::from_secs(0))
+            .as_nanos();
+        format!(
+            "127.{}.{}.{}",
+            std::process::id() % 250 + 1,
+            (nanos >> 8) % 250 + 1,
+            nanos % 250 + 1
+        )
+    }
+
+    #[test]
+    fn auto_trust_accepts_and_persists_changed_loopback_cert() {
+        with_temp_cwd("tofu-auto-trust", |_| {
+            let verifier = TofuVerifier::new();
+            let cert_a = CertificateDer::from(vec![7, 8, 9]);
+            let cert_b = CertificateDer::from(vec![9, 8, 7]);
+            let host = unique_loopback_host();
+            let server_name = ServerName::try_from(host.clone()).unwrap();
+            let now = UnixTime::since_unix_epoch(Duration::from_secs(0));
+
+            verifier
+                .verify_server_cert(&cert_a, &[], &server_name, &[], now)
+                .unwrap();
+
+            {
+                let _auto_trust = AutoTrustGuard::enable();
+                assert!(
+                    verifier
+                        .verify_server_cert(&cert_b, &[], &server_name, &[], now)
+                        .is_ok()
+                );
+            }
+
+            // The new fingerprint was persisted: it now passes normal TOFU
+            // checks and the original certificate is the one rejected.
+            assert!(
+                verifier
+                    .verify_server_cert(&cert_b, &[], &server_name, &[], now)
+                    .is_ok()
+            );
+            assert!(
+                verifier
+                    .verify_server_cert(&cert_a, &[], &server_name, &[], now)
+                    .is_err()
+            );
+            let saved = KnownHostsStore::load();
+            assert_eq!(
+                saved.hosts.get(&host),
+                Some(&TofuVerifier::fingerprint(&cert_b))
+            );
+        });
+    }
+
+    #[test]
+    fn auto_trust_still_rejects_changed_remote_cert() {
+        with_temp_cwd("tofu-auto-trust-remote", |_| {
+            let _auto_trust = AutoTrustGuard::enable();
+            let verifier = TofuVerifier::new();
+            let cert_a = CertificateDer::from(vec![4, 5, 6]);
+            let cert_b = CertificateDer::from(vec![6, 5, 4]);
+            let host = unique_test_host("tofu-auto-trust-remote");
+            let server_name = ServerName::try_from(host).unwrap();
+            let now = UnixTime::since_unix_epoch(Duration::from_secs(0));
+
+            verifier
+                .verify_server_cert(&cert_a, &[], &server_name, &[], now)
+                .unwrap();
+            assert!(
+                verifier
+                    .verify_server_cert(&cert_b, &[], &server_name, &[], now)
+                    .is_err()
+            );
+        });
+    }
+
+    #[test]
+    fn is_loopback_host_only_matches_this_machine() {
+        assert!(is_loopback_host("127.0.0.1"));
+        assert!(is_loopback_host("127.44.3.9"));
+        assert!(is_loopback_host("::1"));
+        assert!(is_loopback_host("LocalHost"));
+        assert!(!is_loopback_host("10.0.0.5"));
+        assert!(!is_loopback_host("play.example.com"));
+        assert!(!is_loopback_host("localhost.example.com"));
     }
 
     #[test]

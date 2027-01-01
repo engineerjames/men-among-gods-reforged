@@ -10,6 +10,10 @@
 # Screenshots land in <run dir>/screens/; the driver asserts on the logs.
 
 # --- Register, log in, create a character, enter the world -------------------
+# The local stack serves different self-signed certs for the API and game
+# server on 127.0.0.1; trust changes without the TOFU dialog.
+auto_accept_certs
+
 wait_scene login 30
 click @login.new_account
 wait_scene new_account

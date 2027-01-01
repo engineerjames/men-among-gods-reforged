@@ -371,6 +371,8 @@ pub enum WidgetAction {
     SetWeather(bool),
     /// Set the weather intensity multiplier (0.0 = off, 1.0 = full).
     SetWeatherIntensity(f32),
+    /// Set the in-game UI scale factor (`0.5..=1.0`).
+    SetUiScale(f32),
     /// Toggle overhead player name display.
     SetShowNames(bool),
     /// Toggle overhead health percentage display.

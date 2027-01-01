@@ -448,9 +448,10 @@ impl GameScene {
                     self.shift_held = self.lb_held;
                     self.ctrl_held = self.rb_held;
 
+                    let (ux, uy) = self.mouse_ui();
                     let ui_event = UiEvent::MouseClick {
-                        x: self.mouse_x,
-                        y: self.mouse_y,
+                        x: ux,
+                        y: uy,
                         button: UiMouseButton::Left,
                         modifiers: self.effective_key_modifiers(),
                     };
@@ -485,9 +486,10 @@ impl GameScene {
                     self.shift_held = self.lb_held;
                     self.ctrl_held = self.rb_held;
 
+                    let (ux, uy) = self.mouse_ui();
                     let ui_event = UiEvent::MouseClick {
-                        x: self.mouse_x,
-                        y: self.mouse_y,
+                        x: ux,
+                        y: uy,
                         button: UiMouseButton::Right,
                         modifiers: self.effective_key_modifiers(),
                     };

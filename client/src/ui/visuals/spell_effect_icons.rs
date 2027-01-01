@@ -434,6 +434,20 @@ impl SpellEffectIcons {
         }
     }
 
+    /// Updates anchor positions when the UI scale changes.
+    pub fn set_layout(
+        &mut self,
+        positive_start_x: i32,
+        negative_right_x: i32,
+        chevron_x: i32,
+        y: i32,
+    ) {
+        self.positive_start_x = positive_start_x;
+        self.negative_right_x = negative_right_x;
+        self.chevron_x = chevron_x;
+        self.y = y;
+    }
+
     /// Synchronises active icons from the current character spell state.
     ///
     /// Iterates all 20 spell slots and builds two lists (positive/negative).

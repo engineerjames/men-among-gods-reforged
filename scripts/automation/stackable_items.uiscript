@@ -21,6 +21,10 @@
 # Variables: MAG_GOD_PASSWORD (from .env, never screenshotted) plus the MAG_AUTO_*
 # account variables provided by perf_client.sh.
 
+# The local stack serves different self-signed certs for the API and game
+# server on 127.0.0.1; trust changes without the TOFU dialog.
+auto_accept_certs
+
 wait_scene login 30
 wait 1
 

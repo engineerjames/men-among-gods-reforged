@@ -2,7 +2,8 @@
 # and the shift+click trash can.
 #
 # Registers a fresh account, creates a character, enters the world, opens the
-# inventory (I), presses Sort, picks up an item, hovers the trash can (normal
+# inventory (I), presses Sort, shift+clicks backpack cell 0 to pick up one of
+# the starting items, hovers the trash can (normal
 # can, no helper text), holds Shift (flaming can + "DESTROY" helper text) and
 # shift+clicks to destroy the held item. Inspect the screenshots; the driver
 # script asserts the server's "You destroyed the ..." reply.
@@ -18,6 +19,10 @@
 #
 # Variables (provided by perf_client.sh): MAG_AUTO_USERNAME, MAG_AUTO_PASSWORD,
 # MAG_AUTO_EMAIL, MAG_AUTO_CHARACTER, MAG_AUTO_RUN_DIR.
+
+# The local stack serves different self-signed certs for the API and game
+# server on 127.0.0.1; trust changes without the TOFU dialog.
+auto_accept_certs
 
 wait_scene login 30
 wait 1
@@ -66,22 +71,25 @@ click @game.inventory_sort
 wait 1
 screenshot ${MAG_AUTO_RUN_DIR}/screens/03-sorted.png
 
-# --- Pick up an item (the worn Body armour, equipment cell 2) -----------------
+# --- Pick up an item ------------------------------------------------------------
+# A fresh character wears nothing: the starting Cloth Armor and weapon sit in
+# backpack cells 0-1 (sorted or not), so backpack cell 0 always holds an item.
 keydown "Left Shift"
-click @game.inventory_worn_2
+click @game.inventory_slot_0
 keyup "Left Shift"
 wait 1
+screenshot ${MAG_AUTO_RUN_DIR}/screens/04-item-held.png
 
 # --- Trash can ----------------------------------------------------------------
 move @game.inventory_trash
 wait 0.3
-screenshot ${MAG_AUTO_RUN_DIR}/screens/04-trash-hover.png
+screenshot ${MAG_AUTO_RUN_DIR}/screens/05-trash-hover.png
 keydown "Left Shift"
 wait 0.3
-screenshot ${MAG_AUTO_RUN_DIR}/screens/05-trash-armed.png
+screenshot ${MAG_AUTO_RUN_DIR}/screens/06-trash-armed.png
 click @game.inventory_trash
 wait 1
 keyup "Left Shift"
-screenshot ${MAG_AUTO_RUN_DIR}/screens/06-destroyed.png
+screenshot ${MAG_AUTO_RUN_DIR}/screens/07-destroyed.png
 log AUTOMATION_STEP done
 quit

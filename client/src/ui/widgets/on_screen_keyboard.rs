@@ -129,8 +129,8 @@ impl OnScreenKeyboard {
     ///
     /// A new `OnScreenKeyboard`.
     pub fn new() -> Self {
-        let x = (crate::constants::TARGET_WIDTH_INT as i32 - KB_W as i32) / 2;
-        let y = crate::constants::TARGET_HEIGHT_INT as i32 - KB_H as i32 - 8;
+        let x = (crate::ui_viewport::ui_width() as i32 - KB_W as i32) / 2;
+        let y = crate::ui_viewport::ui_height() as i32 - KB_H as i32 - 8;
         Self {
             bounds: Bounds::new(x, y, KB_W, KB_H),
             visible: false,

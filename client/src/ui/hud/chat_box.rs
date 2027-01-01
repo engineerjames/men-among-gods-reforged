@@ -354,8 +354,8 @@ impl ChatBox {
     ///
     /// * `bounds` - Requested complete window bounds.
     pub fn set_window_bounds(&mut self, bounds: Bounds) {
-        let viewport_w = crate::constants::TARGET_WIDTH_INT;
-        let viewport_h = crate::constants::TARGET_HEIGHT_INT;
+        let viewport_w = crate::ui_viewport::ui_width();
+        let viewport_h = crate::ui_viewport::ui_height();
         let width = bounds.width.clamp(CHAT_MIN_W, viewport_w);
         let height = bounds.height.clamp(CHAT_MIN_H, viewport_h);
         let (x, y) = clamp_to_viewport(bounds.x, bounds.y, width, height);
@@ -674,8 +674,8 @@ impl Widget for ChatBox {
         if self.resizing {
             match event {
                 UiEvent::MouseMove { x, y } => {
-                    let viewport_w = crate::constants::TARGET_WIDTH_INT as i32;
-                    let viewport_h = crate::constants::TARGET_HEIGHT_INT as i32;
+                    let viewport_w = crate::ui_viewport::ui_width() as i32;
+                    let viewport_h = crate::ui_viewport::ui_height() as i32;
                     self.bounds.width = (*x - self.bounds.x)
                         .clamp(CHAT_MIN_W as i32, viewport_w - self.bounds.x)
                         as u32;

@@ -247,13 +247,12 @@ impl MinimapWidget {
             button_radius * 2,
             button_radius * 2,
         );
-        let panel_x = (button_cx - button_radius as i32 - BUTTON_MAP_GAP - panel_w as i32).clamp(
-            0,
-            crate::constants::TARGET_WIDTH_INT as i32 - panel_w as i32,
+        let (window_x, window_y) = Self::default_expanded_position(
+            button_cx,
+            button_cy,
+            button_radius,
+            crate::ui_viewport::ui_width(),
         );
-        let panel_y = button_cy - button_radius as i32;
-        let window_x = panel_x;
-        let window_y = panel_y - ZOOM_ROW_H - TITLE_BAR_H;
 
         let mut widget = Self {
             zoom_in_button: Self::make_zoom_button("+"),
@@ -278,6 +277,43 @@ impl MinimapWidget {
         };
         widget.recompute_layout();
         widget
+    }
+
+    /// Returns the default top-left corner of the expanded minimap window:
+    /// just left of the collapsed button, with the map panel top aligned to
+    /// the button's top edge.
+    ///
+    /// # Arguments
+    ///
+    /// * `button_cx` - X center of the toggle button.
+    /// * `button_cy` - Y center of the toggle button.
+    /// * `button_radius` - Radius of the toggle button.
+    /// * `ui_w` - Width of the UI viewport the window is clamped into.
+    ///
+    /// # Returns
+    ///
+    /// * `(x, y)` of the expanded window's title bar.
+    pub fn default_expanded_position(
+        button_cx: i32,
+        button_cy: i32,
+        button_radius: u32,
+        ui_w: u32,
+    ) -> (i32, i32) {
+        let panel_w = MINIMAP_WIDGET_VIEW_SIZE + 2 * (PANEL_PADDING + PANEL_BORDER);
+        let panel_x = (button_cx - button_radius as i32 - BUTTON_MAP_GAP - panel_w as i32)
+            .clamp(0, (ui_w as i32 - panel_w as i32).max(0));
+        let panel_y = button_cy - button_radius as i32;
+        (panel_x, panel_y - ZOOM_ROW_H - TITLE_BAR_H)
+    }
+
+    /// Returns the size of the expanded minimap window (title bar, zoom row
+    /// and map panel).
+    ///
+    /// # Returns
+    ///
+    /// * `(width, height)` in UI pixels.
+    pub fn expanded_size(&self) -> (u32, u32) {
+        (self.panel_w, self.expanded_window_height())
     }
 
     /// Toggle the map viewport open or closed.
@@ -320,6 +356,18 @@ impl MinimapWidget {
     /// The expanded window position in logical viewport pixels.
     pub fn expanded_position(&self) -> (i32, i32) {
         (self.window_x, self.window_y)
+    }
+
+    /// Updates the collapsed minimap button anchor (e.g. after a UI scale
+    /// change) and re-clamps the expanded window to the live UI viewport.
+    pub fn set_button_center(&mut self, button_cx: i32, button_cy: i32, button_radius: u32) {
+        self.bounds_collapsed = Bounds::new(
+            button_cx - button_radius as i32,
+            button_cy - button_radius as i32,
+            button_radius * 2,
+            button_radius * 2,
+        );
+        self.set_expanded_position(self.window_x, self.window_y);
     }
 
     /// Moves the expanded minimap window and clamps its complete footprint.

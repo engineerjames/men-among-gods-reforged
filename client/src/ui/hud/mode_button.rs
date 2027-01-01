@@ -68,6 +68,14 @@ impl ModeButton {
         }
     }
 
+    /// Moves the mode button so its circle is centered at `(center_x, center_y)`.
+    pub fn set_center(&mut self, center_x: i32, center_y: i32, radius: u32) {
+        let r = radius as i32;
+        for btn in &mut self.buttons {
+            btn.set_position(center_x - r, center_y - r);
+        }
+    }
+
     /// Returns the index of the currently active mode, clamped to a valid range.
     fn active_index(&self) -> usize {
         self.mode.clamp(0, MODE_COUNT as i32 - 1) as usize

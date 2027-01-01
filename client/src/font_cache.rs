@@ -617,6 +617,11 @@ struct GlyphKey {
     ch: char,
 }
 
+/// Upper bound on cached glyph textures before the glyph cache is flushed.
+pub const MAX_CACHED_GLYPHS: usize = 4096;
+/// Upper bound on loaded `(font, pixel size)` faces before they are flushed.
+pub const MAX_LOADED_FONT_SIZES: usize = 64;
+
 /// TrueType rendering engine and cache.
 ///
 /// Owns lazily-loaded fonts and rasterized glyph textures. Construct one
@@ -780,22 +785,19 @@ impl<'ttf, 'tc> TextEngine<'ttf, 'tc> {
         &self.sorted_stems
     }
 
-    /// Updates the DPI scale used when (re-)loading fonts.
+    /// Updates the DPI scale used when loading fonts and rasterizing glyphs.
     ///
-    /// Existing loaded fonts and glyph textures are dropped so subsequent
-    /// draws re-rasterize at the new scale.
+    /// Loaded fonts and glyph textures are keyed by their rasterized pixel
+    /// size, so entries for other scales stay valid and are kept: the game
+    /// scene switches between the world and HUD scales every frame, and
+    /// dropping the caches on each switch would re-rasterize every glyph.
+    /// Growth is bounded by [`MAX_CACHED_GLYPHS`] / [`MAX_LOADED_FONT_SIZES`].
     ///
     /// # Arguments
     ///
     /// * `dpi_scale` - New DPI scale; clamped to a minimum of `0.1`.
     pub fn set_dpi_scale(&mut self, dpi_scale: f32) {
-        let new_scale = dpi_scale.max(0.1);
-        if (new_scale - self.dpi_scale).abs() < f32::EPSILON {
-            return;
-        }
-        self.dpi_scale = new_scale;
-        self.loaded_fonts.clear();
-        self.glyph_cache.clear();
+        self.dpi_scale = dpi_scale.max(0.1);
     }
 
     /// Returns the current DPI scale factor.
@@ -830,13 +832,8 @@ impl<'ttf, 'tc> TextEngine<'ttf, 'tc> {
     pub fn sync_dpi_scale_from_canvas(&mut self, canvas: &Canvas<Window>) -> Result<f32, String> {
         let (out_w, out_h) = canvas.output_size()?;
         let (logical_w, logical_h) = canvas.logical_size();
-        let scale = if logical_w > 0 && logical_h > 0 {
-            (out_w as f32 / logical_w as f32).max(out_h as f32 / logical_h as f32)
-        } else {
-            // Logical size disabled: caller draws in raw physical pixels,
-            // so no extra rasterization scaling is required.
-            1.0
-        };
+        let scale =
+            compute_canvas_dpi_scale(out_w, out_h, logical_w, logical_h, canvas.integer_scale());
         self.set_dpi_scale(scale);
         Ok(self.dpi_scale)
     }
@@ -867,6 +864,9 @@ impl<'ttf, 'tc> TextEngine<'ttf, 'tc> {
             // pixel-snapping of full hinting (which distorts glyph
             // proportions at large sizes).
             font.set_hinting(Hinting::None);
+            if self.loaded_fonts.len() >= MAX_LOADED_FONT_SIZES {
+                self.loaded_fonts.clear();
+            }
             self.loaded_fonts.insert((id, size_px), font);
         }
         Ok(&self.loaded_fonts[&(id, size_px)])
@@ -908,6 +908,9 @@ impl<'ttf, 'tc> TextEngine<'ttf, 'tc> {
             .creator
             .create_texture_from_surface(&surface)
             .map_err(|e| format!("font_cache: create_texture_from_surface: {}", e))?;
+        if self.glyph_cache.len() >= MAX_CACHED_GLYPHS {
+            self.glyph_cache.clear();
+        }
         self.glyph_cache.insert(
             key,
             GlyphTexture {
@@ -1251,6 +1254,43 @@ fn wrap_lines_handle(
     out
 }
 
+/// Computes the TTF rasterization DPI scale for an SDL canvas using logical
+/// size scaling.
+///
+/// Mirrors SDL's aspect-preserving logical-size scaling (`.min`) and optional
+/// integer-scale flooring so glyphs are rasterized at the same scale SDL
+/// draws them.
+///
+/// # Arguments
+///
+/// * `out_w` - Canvas output width in physical pixels.
+/// * `out_h` - Canvas output height in physical pixels.
+/// * `logical_w` - Canvas logical width (`0` when logical size is disabled).
+/// * `logical_h` - Canvas logical height (`0` when logical size is disabled).
+/// * `integer_scale` - Whether SDL integer scaling is enabled on the canvas.
+///
+/// # Returns
+///
+/// * DPI scale factor clamped to `>= 0.1`.
+fn compute_canvas_dpi_scale(
+    out_w: u32,
+    out_h: u32,
+    logical_w: u32,
+    logical_h: u32,
+    integer_scale: bool,
+) -> f32 {
+    if logical_w == 0 || logical_h == 0 {
+        return 1.0;
+    }
+    let scale = (out_w as f32 / logical_w as f32).min(out_h as f32 / logical_h as f32);
+    let scale = if integer_scale {
+        scale.floor().max(1.0)
+    } else {
+        scale
+    };
+    scale.max(0.1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1337,6 +1377,24 @@ mod tests {
             FontHandle::ttf(id, 14),
             FontHandle::Truetype { id, size_pt: 14 }
         );
+    }
+
+    #[test]
+    fn compute_canvas_dpi_scale_uses_min_axis_for_letterboxed_aspect() {
+        // 2560x1080 ultrawide with 960x540 logical size: X ratio is 2.667,
+        // Y ratio is 2.0. SDL scales by the smaller axis (2.0).
+        let scale = compute_canvas_dpi_scale(2560, 1080, 960, 540, false);
+        assert!((scale - 2.0).abs() < 1e-4, "expected 2.0, got {scale}");
+    }
+
+    #[test]
+    fn compute_canvas_dpi_scale_floors_when_integer_scale_enabled() {
+        // 2560x1440 with 960x540 logical size: ratio is 2.667, floored to 2.0.
+        let scale = compute_canvas_dpi_scale(2560, 1440, 960, 540, true);
+        assert!((scale - 2.0).abs() < 1e-4, "expected 2.0, got {scale}");
+
+        // Disabled logical size falls back to 1.0.
+        assert_eq!(compute_canvas_dpi_scale(1920, 1080, 0, 0, false), 1.0);
     }
 
     /// Word-wrap with bitmap-font measurement: the algorithm should keep

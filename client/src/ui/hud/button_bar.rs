@@ -88,6 +88,16 @@ impl HudButtonBar {
         }
     }
 
+    /// Repositions all buttons in the vertical column to a new anchor.
+    pub fn reposition(&mut self, cx: i32, bottom_cy: i32, spacing: u32, button_radius: u32) {
+        let positions = Self::compute_positions(cx, bottom_cy, spacing);
+        let r = button_radius as i32;
+        for (btn, (px, py)) in self.buttons.iter_mut().zip(positions.iter()) {
+            btn.set_position(px - r, py - r);
+        }
+        self.bounds = Self::enclosing_bounds(&positions, button_radius);
+    }
+
     /// Computes the (cx, cy) center positions for each button in the column.
     ///
     /// Buttons are laid out vertically with the bottom-most button at

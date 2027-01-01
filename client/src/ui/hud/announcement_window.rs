@@ -96,8 +96,8 @@ impl AnnouncementWindow {
         let body_h = (lines.len() as i32 + countdown_rows) * LINE_H;
         let height = (TITLE_BAR_H + PAD + body_h + PAD + BTN_H as i32 + PAD) as u32;
         let (x, y) = clamp_to_viewport(
-            (crate::constants::TARGET_WIDTH_INT as i32 - WINDOW_W as i32) / 2,
-            (crate::constants::TARGET_HEIGHT_INT as i32 - height as i32) / 2,
+            (crate::ui_viewport::ui_width() as i32 - WINDOW_W as i32) / 2,
+            (crate::ui_viewport::ui_height() as i32 - height as i32) / 2,
             WINDOW_W,
             height,
         );

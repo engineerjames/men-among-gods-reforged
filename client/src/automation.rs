@@ -12,7 +12,11 @@
 //! One command per line, `#` starts a comment, arguments are whitespace
 //! separated and may be double-quoted. `${NAME}` is replaced with the value
 //! of the environment variable `NAME` (unset variables are a load error).
-//! Coordinates are in the logical 960x540 space.
+//! Point coordinates (`click 480 270`) are in the logical 960x540 world
+//! space. Named targets are reported by the scene in its own UI space (the
+//! game HUD is `960/s × 540/s` at UI scale `s`) and converted back to
+//! sub-pixel world coordinates, so `@target` clicks hit the same widget at
+//! every UI scale.
 //!
 //! | Command | Effect |
 //! |---------|--------|
@@ -29,6 +33,7 @@
 //! | `screenshot <path>` | Save the next presented frame as PNG. |
 //! | `log <text...>` | Write a line to the client log. |
 //! | `quit` | Exit the client. |
+//! | `auto_accept_certs` | Trust changed loopback (`127.0.0.1`/`localhost`) server certificates without the "certificate changed" dialog (applied when the script loads, wherever it appears). |
 //! | `repeat <count>` … `end` | Run the enclosed lines `count` times (nestable; unrolled at load time). |
 //!
 //! Targets are `@name` or `@<scene>.name`; each scene lists its own names via
@@ -66,6 +71,26 @@ pub const SCRIPT_ENV_VAR: &str = "MAG_AUTOMATION_SCRIPT";
 
 /// Default `wait_scene` timeout.
 const DEFAULT_SCENE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Proof that the caller is the UI automation driver.
+///
+/// The field is private to this module, so only automation code can build
+/// one. Automation-only escape hatches (e.g.
+/// [`crate::cert_trust::enable_auto_trust_changed_certs`]) take it as a
+/// parameter so nothing else in the client can call them.
+pub(crate) struct AutomationCapability(());
+
+impl AutomationCapability {
+    /// Creates a capability for unit tests in other modules.
+    ///
+    /// # Returns
+    ///
+    /// * A new [`AutomationCapability`].
+    #[cfg(test)]
+    pub(crate) fn for_tests() -> Self {
+        Self(())
+    }
+}
 
 /// Where a mouse command should land.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -118,6 +143,8 @@ pub enum Command {
     Log(String),
     /// Exit the client.
     Quit,
+    /// Trust changed server certificates for the whole run (applied at load).
+    AutoAcceptCerts,
 }
 
 /// A command together with its 1-based source line for error reporting.
@@ -149,8 +176,10 @@ pub struct AutomationDriver {
     scene_deadline: Option<Instant>,
     /// Screenshot requested by the last executed command.
     pending_screenshot: Option<PathBuf>,
-    mouse_x: i32,
-    mouse_y: i32,
+    /// Last synthesised pointer position in sub-pixel world coordinates.
+    mouse_x: f32,
+    /// See [`Self::mouse_x`].
+    mouse_y: f32,
     finished: bool,
 }
 
@@ -188,6 +217,15 @@ impl AutomationDriver {
             path.display(),
             instructions.len()
         );
+        // Applied at load so it also covers TLS connections made before the
+        // first command runs (e.g. the login screen's server status poll).
+        if instructions
+            .iter()
+            .any(|i| i.command == Command::AutoAcceptCerts)
+        {
+            log::warn!("Automation: auto-accepting changed server certificates");
+            crate::cert_trust::enable_auto_trust_changed_certs(&AutomationCapability(()));
+        }
         Ok(Self::from_instructions(path.to_path_buf(), instructions))
     }
 
@@ -209,8 +247,8 @@ impl AutomationDriver {
             wait_until: None,
             scene_deadline: None,
             pending_screenshot: None,
-            mouse_x: 0,
-            mouse_y: 0,
+            mouse_x: 0.0,
+            mouse_y: 0.0,
             finished: false,
         }
     }
@@ -326,23 +364,26 @@ impl AutomationDriver {
                 Ok(false)
             }
             Command::Click { target, button } => {
-                let (x, y) = self.resolve(target, scenes)?;
-                self.dispatch(scenes, app_state, mouse_motion(x, y));
-                self.dispatch(scenes, app_state, mouse_button(true, *button, x, y));
-                self.dispatch(scenes, app_state, mouse_button(false, *button, x, y));
+                let pos = self.resolve(target, scenes)?;
+                let (x, y) = round_point(pos);
+                self.dispatch_pointer(scenes, app_state, mouse_motion(x, y), pos);
+                self.dispatch_pointer(scenes, app_state, mouse_button(true, *button, x, y), pos);
+                self.dispatch_pointer(scenes, app_state, mouse_button(false, *button, x, y), pos);
                 Ok(true)
             }
             Command::Move(target) => {
-                let (x, y) = self.resolve(target, scenes)?;
-                self.dispatch(scenes, app_state, mouse_motion(x, y));
+                let pos = self.resolve(target, scenes)?;
+                let (x, y) = round_point(pos);
+                self.dispatch_pointer(scenes, app_state, mouse_motion(x, y), pos);
                 Ok(true)
             }
             Command::Wheel { delta, target } => {
-                let (x, y) = match target {
+                let pos = match target {
                     Some(target) => self.resolve(target, scenes)?,
                     None => (self.mouse_x, self.mouse_y),
                 };
-                self.dispatch(scenes, app_state, mouse_motion(x, y));
+                let (x, y) = round_point(pos);
+                self.dispatch_pointer(scenes, app_state, mouse_motion(x, y), pos);
                 self.dispatch(scenes, app_state, mouse_wheel(*delta, x, y));
                 Ok(true)
             }
@@ -379,13 +420,18 @@ impl AutomationDriver {
                 scenes.request_scene_change(SceneType::Exit, app_state);
                 Ok(true)
             }
+            Command::AutoAcceptCerts => Ok(true),
         }
     }
 
-    /// Resolves a target to logical coordinates against the active scene.
-    fn resolve(&self, target: &Target, scenes: &SceneManager) -> Result<(i32, i32), String> {
+    /// Resolves a target to sub-pixel logical world coordinates against the
+    /// active scene.
+    ///
+    /// Named targets are converted from the scene's UI space using
+    /// [`SceneManager::automation_ui_scale`].
+    fn resolve(&self, target: &Target, scenes: &SceneManager) -> Result<(f32, f32), String> {
         match target {
-            Target::Point { x, y } => Ok((*x, *y)),
+            Target::Point { x, y } => Ok((*x as f32, *y as f32)),
             Target::Named { scene, name } => {
                 let active = scenes.get_scene();
                 if let Some(scene) = scene
@@ -406,18 +452,33 @@ impl AutomationDriver {
                         names.join(", ")
                     )
                 })?;
-                Ok(bounds_center(&bounds))
+                Ok(ui_to_world(
+                    bounds_center(&bounds),
+                    scenes.automation_ui_scale(),
+                ))
             }
         }
     }
 
-    /// Sends one synthesised event to the scene manager and tracks the mouse.
+    /// Sends one synthesised event to the scene manager.
     fn dispatch(&mut self, scenes: &mut SceneManager, app_state: &mut AppState<'_>, event: Event) {
-        if let Event::MouseMotion { x, y, .. } = &event {
-            self.mouse_x = *x;
-            self.mouse_y = *y;
-        }
         scenes.handle_event(app_state, &event);
+    }
+
+    /// Sends a positioned mouse event, publishing its sub-pixel position in
+    /// [`AppState::pointer_logical`] like the main loop does for real input.
+    fn dispatch_pointer(
+        &mut self,
+        scenes: &mut SceneManager,
+        app_state: &mut AppState<'_>,
+        event: Event,
+        pos: (f32, f32),
+    ) {
+        self.mouse_x = pos.0;
+        self.mouse_y = pos.1;
+        app_state.pointer_logical = Some(pos);
+        scenes.handle_event(app_state, &event);
+        app_state.pointer_logical = None;
     }
 }
 
@@ -452,6 +513,27 @@ pub fn bounds_center(bounds: &Bounds) -> (i32, i32) {
         bounds.x + bounds.width as i32 / 2,
         bounds.y + bounds.height as i32 / 2,
     )
+}
+
+/// Converts a point in a scene's UI space to sub-pixel world coordinates.
+///
+/// # Arguments
+///
+/// * `point` - UI-space point.
+/// * `ui_scale` - World pixels per UI pixel (see
+///   [`SceneManager::automation_ui_scale`]).
+///
+/// # Returns
+///
+/// * `(x, y)` in logical world pixels.
+pub fn ui_to_world(point: (i32, i32), ui_scale: f32) -> (f32, f32) {
+    crate::ui_viewport::UiViewport::from_scale(ui_scale).ui_to_world(point.0, point.1)
+}
+
+/// Rounds a sub-pixel world point to the integer coordinates carried by SDL
+/// events (matching the main loop's HiDPI rounding).
+fn round_point(pos: (f32, f32)) -> (i32, i32) {
+    (pos.0.round() as i32, pos.1.round() as i32)
 }
 
 // ---------------------------------------------------------------------------
@@ -834,6 +916,7 @@ fn parse_command(tokens: &[String]) -> Result<Command, String> {
         }
         "log" => Ok(Command::Log(args.join(" "))),
         "quit" => Ok(Command::Quit),
+        "auto_accept_certs" => Ok(Command::AutoAcceptCerts),
         other => Err(format!("unknown command `{other}`")),
     }
 }
@@ -934,6 +1017,7 @@ profile 15
 action custom a b
 screenshot /tmp/shot.png
 log done
+auto_accept_certs
 quit
 ";
         let parsed = parse_script(src, no_env).unwrap();
@@ -988,6 +1072,7 @@ quit
                 },
                 Command::Screenshot(PathBuf::from("/tmp/shot.png")),
                 Command::Log("done".to_owned()),
+                Command::AutoAcceptCerts,
                 Command::Quit,
             ]
         );
@@ -1086,6 +1171,13 @@ log done
         );
         assert_eq!(find_target(&targets, "zzz"), None);
         assert_eq!(bounds_center(&Bounds::new(10, 20, 30, 40)), (25, 40));
+    }
+
+    #[test]
+    fn ui_targets_scale_back_to_world_space() {
+        assert_eq!(ui_to_world((25, 40), 1.0), (25.0, 40.0));
+        assert_eq!(ui_to_world((25, 41), 0.5), (12.5, 20.5));
+        assert_eq!(round_point((12.5, 20.4)), (13, 20));
     }
 
     #[test]

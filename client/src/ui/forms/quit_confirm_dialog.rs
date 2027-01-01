@@ -15,7 +15,7 @@ use crate::ui::RenderContext;
 use crate::ui::style::{Background, Border};
 use crate::ui::widget::{Bounds, EventResponse, UiEvent, Widget};
 use crate::ui::widgets::button::RectButton;
-use crate::ui::widgets::title_bar::{TITLE_BAR_H, TitleBar};
+use crate::ui::widgets::title_bar::{TITLE_BAR_H, TitleBar, clamp_to_viewport};
 
 // ---------------------------------------------------------------------------
 // Layout constants
@@ -189,7 +189,8 @@ impl QuitConfirmDialog {
     pub fn center_on(&mut self, parent_bounds: &Bounds) {
         let x = parent_bounds.x + (parent_bounds.width as i32 - self.bounds.width as i32) / 2;
         let y = parent_bounds.y + (parent_bounds.height as i32 - self.bounds.height as i32) / 2;
-        self.set_position(x, y);
+        let (cx, cy) = clamp_to_viewport(x, y, self.bounds.width, self.bounds.height);
+        self.set_position(cx, cy);
     }
 
     /// Hides the dialog and clears any pending actions.

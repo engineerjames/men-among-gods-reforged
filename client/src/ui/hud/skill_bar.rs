@@ -16,12 +16,12 @@ use sdl2::render::BlendMode;
 
 use mag_core::skills;
 
-use crate::constants::{TARGET_HEIGHT_INT, TARGET_WIDTH_INT};
 use crate::filepaths;
 use crate::font_cache;
 use crate::ui::RenderContext;
 use crate::ui::visuals::spell_icons::{SpellIconMeta, spell_icon_meta, spell_icon_path};
 use crate::ui::widget::{Bounds, EventResponse, MouseButton, UiEvent, Widget, WidgetAction};
+use crate::ui_viewport::{ui_height, ui_width};
 
 // ---------------------------------------------------------------------------
 // Layout constants
@@ -132,8 +132,8 @@ impl SkillBar {
     ///
     /// A new `SkillBar` ready for rendering.
     pub fn new() -> Self {
-        let x_pos = (TARGET_WIDTH_INT - BAR_W) / 2;
-        let y_pos = TARGET_HEIGHT_INT - BAR_H;
+        let x_pos = (ui_width() - BAR_W) / 2;
+        let y_pos = ui_height() - BAR_H;
 
         Self {
             bounds: Bounds::new(x_pos as i32, y_pos as i32, BAR_W, BAR_H),

@@ -186,8 +186,8 @@ impl SkillPickerPopup {
     /// Only skills that the player has actually learned (level > 0) are
     /// shown.  Unlearned skills are hidden to avoid confusing the player.
     ///
-    /// The popup is positioned so that it stays within the screen bounds
-    /// (`TARGET_WIDTH_INT` × `TARGET_HEIGHT_INT`).
+    /// The popup is positioned so that it stays within the active UI viewport
+    /// (`crate::ui_viewport::active()`).
     ///
     /// # Arguments
     ///
@@ -218,8 +218,8 @@ impl SkillPickerPopup {
         let visible_rows = (self.entries.len() as u32).min(MAX_VISIBLE_ROWS);
         let popup_h = visible_rows * ROW_H + PAD_Y as u32 * 2;
 
-        let sw = crate::constants::TARGET_WIDTH_INT as i32;
-        let sh = crate::constants::TARGET_HEIGHT_INT as i32;
+        let sw = crate::ui_viewport::ui_width() as i32;
+        let sh = crate::ui_viewport::ui_height() as i32;
         let x = anchor_x.clamp(0, (sw - POPUP_W as i32).max(0));
         let y = anchor_y.clamp(0, (sh - popup_h as i32).max(0));
 
@@ -681,8 +681,8 @@ mod tests {
     fn bounds_clamped_to_screen() {
         let mut popup = SkillPickerPopup::new();
         popup.show(0, 9999, 9999, &all_skills_learned());
-        let sw = crate::constants::TARGET_WIDTH_INT as i32;
-        let sh = crate::constants::TARGET_HEIGHT_INT as i32;
+        let sw = crate::ui_viewport::ui_width() as i32;
+        let sh = crate::ui_viewport::ui_height() as i32;
         assert!(popup.bounds.x + popup.bounds.width as i32 <= sw);
         assert!(popup.bounds.y + popup.bounds.height as i32 <= sh);
     }

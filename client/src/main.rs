@@ -11,7 +11,7 @@ use sdl2::event::WindowEvent;
 use sdl2::gfx::framerate::FPSManager;
 use sdl2::image::InitFlag;
 use sdl2::mixer::{AUDIO_S16LSB, DEFAULT_CHANNELS};
-use sdl2::pixels::PixelFormatEnum;
+use sdl2::pixels::{Color, PixelFormatEnum};
 use sdl2::surface::Surface;
 use sdl2::video::FullscreenType;
 
@@ -28,6 +28,7 @@ use client::steam::integration::{Presence, Steam, SteamApi, presence_for};
 use client::system_info::{self, DiagCapture};
 use client::ui::visuals::panning_background::PanningBackground;
 use client::ui::widget::Bounds;
+use client::ui_viewport::DisplayMetrics;
 use client::{constants, dpi_scaling, filepaths, hosts, preferences, scenes};
 use mag_core::constants::{TILEX, TILEY};
 use mag_core::measure;
@@ -297,6 +298,16 @@ fn main() -> Result<(), String> {
         #[cfg(feature = "measure-time")]
         log::info!(target: "perf", "[measure-time] client.frame took {:?}", dt);
 
+        // Publish this frame's presentation metrics before polling events so
+        // the game scene resolves a crisp UI scale for input and rendering.
+        let mut presentation = compute_presentation(
+            canvas.window(),
+            app_state.settings.pixel_perfect_scaling,
+            max_render_scale,
+        );
+        app_state.display_metrics = presentation.metrics;
+        let mut presentation_dirty = false;
+
         // Poll events
         measure!(
             "client.handle_events",
@@ -314,13 +325,16 @@ fn main() -> Result<(), String> {
                         win_event: WindowEvent::Resized(_, _) | WindowEvent::SizeChanged(_, _),
                         ..
                     }
-                ) && should_fit_pixel_perfect_window(
-                    app_state.settings.display_mode,
-                    app_state.settings.pixel_perfect_scaling,
-                    window_occupies_display(canvas.window()),
                 ) {
-                    pixel_perfect_resize_deadline =
-                        Some(Instant::now() + Duration::from_millis(200));
+                    presentation_dirty = true;
+                    if should_fit_pixel_perfect_window(
+                        app_state.settings.display_mode,
+                        app_state.settings.pixel_perfect_scaling,
+                        window_occupies_display(canvas.window()),
+                    ) {
+                        pixel_perfect_resize_deadline =
+                            Some(Instant::now() + Duration::from_millis(200));
+                    }
                 }
 
                 // --- Controller input mode detection --------------------------
@@ -380,15 +394,18 @@ fn main() -> Result<(), String> {
                 }
                 // --------------------------------------------------------------
 
-                let event = dpi_scaling::adjust_mouse_event_for_hidpi(
-                    event,
-                    canvas.window(),
-                    constants::TARGET_WIDTH,
-                    constants::TARGET_HEIGHT,
-                    app_state.settings.pixel_perfect_scaling,
-                );
+                let (event, pointer_logical) =
+                    dpi_scaling::adjust_mouse_event_for_hidpi_with_pointer(
+                        event,
+                        canvas.window(),
+                        constants::TARGET_WIDTH,
+                        constants::TARGET_HEIGHT,
+                        app_state.settings.pixel_perfect_scaling,
+                    );
+                app_state.pointer_logical = pointer_logical;
 
                 scene_manager.handle_event(&mut app_state, &event);
+                app_state.pointer_logical = None;
 
                 if scene_manager.get_scene() == SceneType::Exit {
                     break 'running;
@@ -412,19 +429,10 @@ fn main() -> Result<(), String> {
         if pixel_perfect_resize_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             if !window_occupies_display(canvas.window()) {
                 fit_pixel_perfect_window(&mut canvas);
+                presentation_dirty = true;
             }
             pixel_perfect_resize_deadline = None;
         }
-
-        // --- Toggle system cursor visibility on controller mode changes ---
-        if app_state.controller_active != prev_controller_active {
-            sdl_context
-                .mouse()
-                .show_cursor(!app_state.controller_active);
-            prev_controller_active = app_state.controller_active;
-        }
-
-        measure!("client.update", scene_manager.update(&mut app_state, dt));
 
         // --- Apply any pending display commands from the UI ---------------
         if let Some(cmd) = app_state.display_command.take() {
@@ -446,6 +454,7 @@ fn main() -> Result<(), String> {
                     ) {
                         fit_pixel_perfect_window(&mut canvas);
                     }
+                    presentation_dirty = true;
                     save_global_display_settings(&app_state);
                 }
                 DisplayCommand::SetPixelPerfectScaling(enabled) => {
@@ -457,6 +466,7 @@ fn main() -> Result<(), String> {
                     ) {
                         fit_pixel_perfect_window(&mut canvas);
                     }
+                    presentation_dirty = true;
                     save_global_display_settings(&app_state);
                 }
                 DisplayCommand::SetVSync(enabled) => {
@@ -469,49 +479,73 @@ fn main() -> Result<(), String> {
         }
         // ------------------------------------------------------------------
 
-        let mut screenshot_request = automation
-            .as_mut()
-            .and_then(AutomationDriver::take_pending_screenshot);
-
-        let pixel_perfect = app_state.settings.pixel_perfect_scaling;
-        let (view_x, view_y, view_w, view_h) = dpi_scaling::logical_viewport(
-            canvas.window(),
-            constants::TARGET_WIDTH,
-            constants::TARGET_HEIGHT,
-            pixel_perfect,
-        );
-        let wanted_scale =
-            frame_target::render_scale(view_w, constants::TARGET_WIDTH, max_render_scale);
+        // Refresh presentation metrics and supersampled frame target before
+        // `update` so scenes see the exact metrics this frame will render with.
+        if presentation_dirty {
+            presentation = compute_presentation(
+                canvas.window(),
+                app_state.settings.pixel_perfect_scaling,
+                max_render_scale,
+            );
+            app_state.display_metrics = presentation.metrics;
+        }
+        let wanted_scale = presentation.metrics.px_per_world;
         if max_render_scale > 0 && frame.as_ref().map(FrameTarget::scale) != Some(wanted_scale) {
             match FrameTarget::new(&texture_creator, logical_size, wanted_scale) {
                 Ok(target) => {
                     log::info!(
-                        "Rendering at {wanted_scale}x supersample ({view_w}x{view_h} viewport)"
+                        "Rendering at {wanted_scale}x supersample ({}x{} viewport)",
+                        presentation.view_w,
+                        presentation.view_h
                     );
                     frame = Some(target);
                 }
                 Err(err) => {
                     log::warn!(
-                        "Failed to create {wanted_scale}x frame target, using logical-size scaling: {err}"
+                        "Failed to create {wanted_scale}x frame target, using direct viewport scaling: {err}"
                     );
                     frame = None;
                     max_render_scale = 0;
+                    presentation = compute_presentation(
+                        canvas.window(),
+                        app_state.settings.pixel_perfect_scaling,
+                        max_render_scale,
+                    );
+                    app_state.display_metrics = presentation.metrics;
                 }
             }
         }
 
+        // --- Toggle system cursor visibility on controller mode changes ---
+        if app_state.controller_active != prev_controller_active {
+            sdl_context
+                .mouse()
+                .show_cursor(!app_state.controller_active);
+            prev_controller_active = app_state.controller_active;
+        }
+
+        measure!("client.update", scene_manager.update(&mut app_state, dt));
+
+        let mut screenshot_request = automation
+            .as_mut()
+            .and_then(AutomationDriver::take_pending_screenshot);
+
         measure!("client.render_world", {
+            let viewport = sdl2::rect::Rect::new(
+                presentation.view_x.round() as i32,
+                presentation.view_y.round() as i32,
+                presentation.view_w.round().max(1.0) as u32,
+                presentation.view_h.round().max(1.0) as u32,
+            );
             if let Some(target) = frame.as_mut() {
                 let scale = target.scale();
                 app_state.render_scale = scale;
                 app_state.text_engine.set_dpi_scale(scale as f32);
-                let viewport = sdl2::rect::Rect::new(
-                    view_x.round() as i32,
-                    view_y.round() as i32,
-                    view_w.round().max(1.0) as u32,
-                    view_h.round().max(1.0) as u32,
+                let exact = frame_target::blit_is_exact(
+                    scale,
+                    presentation.view_w,
+                    constants::TARGET_WIDTH,
                 );
-                let exact = frame_target::blit_is_exact(scale, view_w, constants::TARGET_WIDTH);
                 if let Err(err) = target.render_frame(&mut canvas, viewport, exact, |c| {
                     scene_manager.render_world(&mut app_state, c);
                     Ok(())
@@ -519,14 +553,21 @@ fn main() -> Result<(), String> {
                     log::error!("Frame render failed: {err}");
                 }
             } else {
-                // Fallback without render targets: SDL scales each draw call.
-                app_state.render_scale = 1;
-                let _ = canvas.set_logical_size(logical_size.0, logical_size.1);
-                let _ = canvas.set_integer_scale(pixel_perfect);
-                let _ = app_state.text_engine.sync_dpi_scale_from_canvas(&canvas);
+                // Fallback without render targets: draw directly into the
+                // presentation viewport with explicit canvas scale (no SDL
+                // logical size) so HUD UI-scale switching works identically to
+                // the FrameTarget path.
+                let scale_x = presentation.view_w / constants::TARGET_WIDTH;
+                let scale_y = presentation.view_h / constants::TARGET_HEIGHT;
+                app_state.render_scale = app_state.display_metrics.px_per_world;
+                app_state.text_engine.set_dpi_scale(scale_x.min(scale_y));
+                canvas.set_draw_color(Color::RGB(0, 0, 0));
+                canvas.clear();
+                let _ = canvas.set_viewport(viewport);
+                let _ = canvas.set_scale(scale_x, scale_y);
                 scene_manager.render_world(&mut app_state, &mut canvas);
-                let _ = canvas.set_integer_scale(false);
-                let _ = canvas.set_logical_size(0, 0);
+                let _ = canvas.set_scale(1.0, 1.0);
+                let _ = canvas.set_viewport(None);
             }
         });
 
@@ -577,6 +618,49 @@ fn main() -> Result<(), String> {
     }
 
     Ok(())
+}
+
+/// Presentation viewport and derived display metrics for a single frame.
+struct PresentationFrame {
+    view_x: f32,
+    view_y: f32,
+    view_w: f32,
+    view_h: f32,
+    metrics: DisplayMetrics,
+}
+
+/// Computes the presentation viewport rectangle and [`DisplayMetrics`] for the
+/// current window state in one pass.
+///
+/// # Arguments
+///
+/// * `window` - Active SDL window.
+/// * `pixel_perfect_scaling` - Whether integer scaling is active.
+/// * `max_render_scale` - Maximum frame-target supersample factor, or `0` for
+///   direct viewport scaling.
+///
+/// # Returns
+///
+/// * A [`PresentationFrame`] containing the viewport rect and display metrics.
+fn compute_presentation(
+    window: &sdl2::video::Window,
+    pixel_perfect_scaling: bool,
+    max_render_scale: u32,
+) -> PresentationFrame {
+    let (view_x, view_y, view_w, view_h) = dpi_scaling::logical_viewport(
+        window,
+        constants::TARGET_WIDTH,
+        constants::TARGET_HEIGHT,
+        pixel_perfect_scaling,
+    );
+    let metrics = DisplayMetrics::for_viewport(view_w, view_h, max_render_scale);
+    PresentationFrame {
+        view_x,
+        view_y,
+        view_w,
+        view_h,
+        metrics,
+    }
 }
 
 /// Returns whether windowed pixel-perfect fitting is appropriate for the

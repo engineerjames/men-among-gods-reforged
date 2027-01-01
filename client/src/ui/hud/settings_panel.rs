@@ -29,6 +29,7 @@ use crate::ui::widgets::label::Label;
 use crate::ui::widgets::slider::Slider;
 use crate::ui::widgets::text_input::TextInput;
 use crate::ui::widgets::title_bar::{TITLE_BAR_H, TitleBar, clamp_to_viewport};
+use crate::ui_viewport::DisplayMetrics;
 
 use super::autoloot_settings_panel::{AL_PANEL_H, AutolootSettingsSubPanel};
 
@@ -76,6 +77,8 @@ pub const PREGAME_SETTINGS_PANEL_H: u32 = (PG_Y_CLOSE + BTN_H as i32 + 8) as u32
 const DS_ROW_H: i32 = 14;
 /// Controller adjustment step for the weather-intensity slider.
 const WEATHER_INTENSITY_STEP: f32 = 0.05;
+/// Controller adjustment step for the UI-scale slider.
+const UI_SCALE_STEP: f32 = 0.05;
 const DS_Y_SHADOWS: i32 = TITLE_BAR_H + 8;
 const DS_Y_SPELL_FX: i32 = DS_Y_SHADOWS + DS_ROW_H;
 const DS_Y_SMOOTH_LIGHTING: i32 = DS_Y_SPELL_FX + DS_ROW_H;
@@ -91,7 +94,8 @@ const DS_Y_PIXEL_PERFECT: i32 = DS_Y_DISPLAY_MODE + 20;
 const DS_Y_VSYNC: i32 = DS_Y_PIXEL_PERFECT + DS_ROW_H;
 const DS_Y_WEATHER: i32 = DS_Y_VSYNC + DS_ROW_H;
 const DS_Y_WEATHER_INTENSITY: i32 = DS_Y_WEATHER + DS_ROW_H;
-const DS_PANEL_H: u32 = (DS_Y_WEATHER_INTENSITY + DS_ROW_H + 10 + BTN_H as i32 + 8) as u32;
+const DS_Y_UI_SCALE: i32 = DS_Y_WEATHER_INTENSITY + DS_ROW_H;
+const DS_PANEL_H: u32 = (DS_Y_UI_SCALE + DS_ROW_H + 10 + BTN_H as i32 + 8) as u32;
 
 // ---------------------------------------------------------------------------
 // Layout constants — Diagnostics sub-panel
@@ -230,15 +234,16 @@ pub(super) fn consume_mouse_events_in_bounds(bounds: &Bounds, event: &UiEvent) -
     }
 }
 
-/// Returns the top-left origin for a sub-panel centered on `parent_bounds`.
-fn centered_sub_panel_origin(
+/// Returns the top-left origin for a sub-panel centered on `parent_bounds` and
+/// clamped inside the active UI viewport.
+fn clamped_sub_panel_origin(
     parent_bounds: &Bounds,
     panel_width: u32,
     panel_height: u32,
 ) -> (i32, i32) {
     let x = parent_bounds.x + (parent_bounds.width as i32 - panel_width as i32) / 2;
     let y = parent_bounds.y + (parent_bounds.height as i32 - panel_height as i32) / 2;
-    (x, y)
+    clamp_to_viewport(x, y, panel_width, panel_height)
 }
 
 /// Returns the display label for a keyboard binding button.
@@ -309,15 +314,19 @@ struct DisplaySettingsSubPanel {
     chk_vsync: Checkbox,
     chk_weather: Checkbox,
     sld_weather_intensity: Slider,
+    sld_ui_scale: Slider,
     btn_close: RectButton,
     pending_actions: Vec<WidgetAction>,
     /// Whether the weather-intensity slider is currently being adjusted
     /// via controller navigation.
     weather_adjusting: bool,
+    /// Whether the UI-scale slider is currently being adjusted via
+    /// controller navigation.
+    ui_scale_adjusting: bool,
     /// Controller focus index. 0=Shadows, 1=SpellEffects, 2=SmoothLighting,
     /// 3=ShowNames, 4=ShowHealth, 5=Danger, 6=HelperText, 7=HideWalls,
     /// 8=ChatAutoHide, 9=DisplayMode, 10=PixelPerfect,
-    /// 11=VSync, 12=Weather, 13=WeatherIntensity, 14=Close.
+    /// 11=VSync, 12=Weather, 13=WeatherIntensity, 14=UiScale, 15=Close.
     controller_focused: Option<usize>,
 }
 
@@ -415,17 +424,27 @@ impl DisplaySettingsSubPanel {
                 1.0,
                 0,
             ),
+            sld_ui_scale: Slider::new(
+                Bounds::new(x, origin_y + DS_Y_UI_SCALE, w, DS_ROW_H as u32),
+                "UI Scale",
+                crate::constants::UI_SCALE_MIN,
+                crate::constants::UI_SCALE_MAX,
+                crate::constants::UI_SCALE_DEFAULT,
+                0,
+            )
+            .with_direct_percent(),
             btn_close: RectButton::new(Bounds::new(x, close_y, w, BTN_H), btn_bg())
                 .with_label("Close", 0)
                 .with_border(btn_border()),
             pending_actions: Vec::new(),
             controller_focused: None,
             weather_adjusting: false,
+            ui_scale_adjusting: false,
         }
     }
 
     /// Number of focusable elements in the display sub-panel.
-    const FOCUSABLE_COUNT: usize = 15;
+    const FOCUSABLE_COUNT: usize = 16;
 
     /// Applies controller focus highlighting.
     fn apply_controller_focus(&mut self) {
@@ -446,7 +465,30 @@ impl DisplaySettingsSubPanel {
         self.sld_weather_intensity.set_hovered(f == Some(13));
         self.sld_weather_intensity
             .set_active(f == Some(13) && self.weather_adjusting);
-        self.btn_close.set_hovered(f == Some(14));
+        self.sld_ui_scale.set_hovered(f == Some(14));
+        self.sld_ui_scale
+            .set_active(f == Some(14) && self.ui_scale_adjusting);
+        self.btn_close.set_hovered(f == Some(15));
+    }
+
+    /// Restricts the UI Scale slider to the crisp scales the display supports,
+    /// disables it when only one scale is available, and updates its value
+    /// unless the user is currently dragging the thumb.
+    ///
+    /// # Arguments
+    ///
+    /// * `steps` - Allowed UI scales for the current display (ascending).
+    /// * `ui_scale` - The user's UI-scale preference.
+    fn sync_ui_scale(&mut self, steps: &[f32], ui_scale: f32) {
+        self.sld_ui_scale.set_snap_points(steps);
+        let adjustable = steps.len() > 1;
+        self.sld_ui_scale.set_enabled(adjustable);
+        if !adjustable {
+            self.ui_scale_adjusting = false;
+        }
+        if !self.sld_ui_scale.is_dragging() {
+            self.sld_ui_scale.set_value(ui_scale);
+        }
     }
 
     /// Loads widget values from the data snapshot.
@@ -472,6 +514,7 @@ impl DisplaySettingsSubPanel {
         self.chk_weather.set_checked(data.weather_enabled);
         self.sld_weather_intensity.set_value(data.weather_intensity);
         self.sld_weather_intensity.set_enabled(data.weather_enabled);
+        self.sync_ui_scale(&data.ui_scale_steps, data.ui_scale);
 
         let mode_idx = DisplayMode::ALL
             .iter()
@@ -550,6 +593,12 @@ impl DisplaySettingsSubPanel {
                 self.sld_weather_intensity.value(),
             ));
         }
+        // Defer applying UI scale until the mouse drag completes so the
+        // settings panel does not rescale underneath the cursor mid-drag.
+        if !self.sld_ui_scale.is_dragging() && self.sld_ui_scale.was_changed() {
+            self.pending_actions
+                .push(WidgetAction::SetUiScale(self.sld_ui_scale.value()));
+        }
     }
 
     /// Shifts all widgets by a pixel delta.
@@ -572,6 +621,7 @@ impl DisplaySettingsSubPanel {
         shift(&mut self.chk_vsync, dx, dy);
         shift(&mut self.chk_weather, dx, dy);
         shift(&mut self.sld_weather_intensity, dx, dy);
+        shift(&mut self.sld_ui_scale, dx, dy);
         shift(&mut self.btn_close, dx, dy);
     }
 
@@ -602,6 +652,9 @@ impl DisplaySettingsSubPanel {
                 if self.weather_adjusting {
                     self.sld_weather_intensity.adjust_by(WEATHER_INTENSITY_STEP);
                     self.collect_child_actions();
+                } else if self.ui_scale_adjusting {
+                    self.sld_ui_scale.adjust_by(UI_SCALE_STEP);
+                    self.collect_child_actions();
                 } else {
                     self.controller_focused = Some(match self.controller_focused {
                         None => 0,
@@ -615,6 +668,9 @@ impl DisplaySettingsSubPanel {
                 if self.weather_adjusting {
                     self.sld_weather_intensity
                         .adjust_by(-WEATHER_INTENSITY_STEP);
+                    self.collect_child_actions();
+                } else if self.ui_scale_adjusting {
+                    self.sld_ui_scale.adjust_by(-UI_SCALE_STEP);
                     self.collect_child_actions();
                 } else {
                     self.controller_focused = Some(match self.controller_focused {
@@ -708,6 +764,11 @@ impl DisplaySettingsSubPanel {
                         }
                     }
                     Some(14) => {
+                        if self.sld_ui_scale.is_enabled() {
+                            self.ui_scale_adjusting = true;
+                        }
+                    }
+                    Some(15) => {
                         self.visible = false;
                         self.controller_focused = None;
                     }
@@ -717,8 +778,9 @@ impl DisplaySettingsSubPanel {
                 return EventResponse::Consumed;
             }
             UiEvent::NavBack => {
-                if self.weather_adjusting {
+                if self.weather_adjusting || self.ui_scale_adjusting {
                     self.weather_adjusting = false;
+                    self.ui_scale_adjusting = false;
                     self.apply_controller_focus();
                 } else {
                     self.visible = false;
@@ -729,6 +791,7 @@ impl DisplaySettingsSubPanel {
             UiEvent::MouseMove { .. } if self.controller_focused.is_some() => {
                 self.controller_focused = None;
                 self.weather_adjusting = false;
+                self.ui_scale_adjusting = false;
                 self.apply_controller_focus();
             }
             _ => {}
@@ -767,6 +830,7 @@ impl DisplaySettingsSubPanel {
             self.chk_vsync.handle_event(event),
             self.chk_weather.handle_event(event),
             self.sld_weather_intensity.handle_event(event),
+            self.sld_ui_scale.handle_event(event),
         ];
 
         self.collect_child_actions();
@@ -808,6 +872,7 @@ impl DisplaySettingsSubPanel {
         self.chk_vsync.render(ctx)?;
         self.chk_weather.render(ctx)?;
         self.sld_weather_intensity.render(ctx)?;
+        self.sld_ui_scale.render(ctx)?;
         self.btn_close.render(ctx)?;
         // Dropdown last so expanded list overlays.
         self.drp_display_mode.render(ctx)?;
@@ -2309,6 +2374,11 @@ pub struct SettingsPanelData {
     pub weather_enabled: bool,
     /// Weather intensity multiplier (0.0 = off, 1.0 = full server intensity).
     pub weather_intensity: f32,
+    /// In-game HUD scale factor (`0.5..=1.0`).
+    pub ui_scale: f32,
+    /// Crisp UI scales the current display supports (ascending). The UI Scale
+    /// slider snaps to these and is disabled when there is only one.
+    pub ui_scale_steps: Vec<f32>,
     /// Whether overhead player names are shown.
     pub show_names: bool,
     /// Whether overhead health percentages are shown.
@@ -2354,6 +2424,21 @@ pub struct SettingsPanelData {
 }
 
 impl SettingsPanelData {
+    /// Fills the display-dependent fields (available UI scales) from the
+    /// current frame's display metrics.
+    ///
+    /// # Arguments
+    ///
+    /// * `metrics` - Display metrics published by the main loop.
+    ///
+    /// # Returns
+    ///
+    /// * The updated snapshot.
+    pub fn with_display_metrics(mut self, metrics: DisplayMetrics) -> Self {
+        self.ui_scale_steps = metrics.allowed_ui_scales();
+        self
+    }
+
     /// Builds a snapshot from persisted settings, with no live diagnostics
     /// (ping/profiler) data.
     ///
@@ -2371,6 +2456,8 @@ impl SettingsPanelData {
             lighting_mode: settings.lighting_mode,
             weather_enabled: settings.weather_enabled,
             weather_intensity: settings.weather_intensity,
+            ui_scale: settings.ui_scale,
+            ui_scale_steps: vec![crate::constants::UI_SCALE_MAX],
             show_names: settings.show_names,
             show_health_pct: settings.show_proz,
             show_danger_glyphs: settings.show_danger_glyphs,
@@ -2473,17 +2560,14 @@ impl SettingsPanel {
         let w = CONTROL_W.min(bounds.width.saturating_sub(H_INSET as u32 * 2));
         let half_w = (w.saturating_sub(10)) / 2;
 
-        let (display_x, display_y) = centered_sub_panel_origin(&bounds, bounds.width, DS_PANEL_H);
+        let (display_x, display_y) = clamped_sub_panel_origin(&bounds, bounds.width, DS_PANEL_H);
         let (diagnostics_x, diagnostics_y) =
-            centered_sub_panel_origin(&bounds, bounds.width, DG_PANEL_H);
-        let (controls_x, controls_y) = centered_sub_panel_origin(&bounds, bounds.width, CT_PANEL_H);
+            clamped_sub_panel_origin(&bounds, bounds.width, DG_PANEL_H);
+        let (controls_x, controls_y) = clamped_sub_panel_origin(&bounds, bounds.width, CT_PANEL_H);
         let (controller_x, controller_y) =
-            centered_sub_panel_origin(&bounds, bounds.width, CB_PANEL_H);
-        let (mouse_x, mouse_y) = centered_sub_panel_origin(&bounds, bounds.width, MS_PANEL_H);
-        let (autoloot_x, autoloot_y) = {
-            let (cx, cy) = centered_sub_panel_origin(&bounds, bounds.width, AL_PANEL_H);
-            clamp_to_viewport(cx, cy, bounds.width, AL_PANEL_H)
-        };
+            clamped_sub_panel_origin(&bounds, bounds.width, CB_PANEL_H);
+        let (mouse_x, mouse_y) = clamped_sub_panel_origin(&bounds, bounds.width, MS_PANEL_H);
+        let (autoloot_x, autoloot_y) = clamped_sub_panel_origin(&bounds, bounds.width, AL_PANEL_H);
 
         Self {
             bounds,
@@ -2712,6 +2796,54 @@ impl SettingsPanel {
             .sync_state(data.autoloot_enabled, &data.autoloot);
     }
 
+    /// Updates the UI Scale slider's allowed values (e.g. after the window
+    /// moved to a display with a different density) and snaps it to the
+    /// effective scale.
+    ///
+    /// # Arguments
+    ///
+    /// * `steps` - Allowed UI scales for the current display (ascending).
+    /// * `ui_scale` - The user's UI-scale preference.
+    pub fn sync_ui_scale(&mut self, steps: &[f32], ui_scale: f32) {
+        self.sub_display.sync_ui_scale(steps, ui_scale);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ui_scale_slider_state(&self) -> (bool, f32) {
+        (
+            self.sub_display.sld_ui_scale.is_enabled(),
+            self.sub_display.sld_ui_scale.value(),
+        )
+    }
+
+    /// Lists named, clickable regions for the UI automation driver.
+    ///
+    /// # Returns
+    ///
+    /// * `settings_display` (the Display category button) while the panel is
+    ///   visible, plus `settings_ui_scale_min` / `settings_ui_scale_max` (the
+    ///   two ends of the UI Scale slider track) while the Display sub-panel
+    ///   is open. Empty when hidden.
+    pub fn automation_targets(&self) -> Vec<(&'static str, Bounds)> {
+        if !self.visible {
+            return Vec::new();
+        }
+        let mut targets = vec![("settings_display", *self.btn_display.bounds())];
+        if self.active_sub_panel == Some(SettingsSubPanel::Display) {
+            let track = self.sub_display.sld_ui_scale.track_bounds();
+            let end_x = track.x + track.width as i32 - 1;
+            targets.push((
+                "settings_ui_scale_min",
+                Bounds::new(track.x, track.y, 1, track.height),
+            ));
+            targets.push((
+                "settings_ui_scale_max",
+                Bounds::new(end_x, track.y, 1, track.height),
+            ));
+        }
+        targets
+    }
+
     /// Updates the ping readout label.
     ///
     /// Called each frame when visible so the value stays current.
@@ -2938,13 +3070,25 @@ impl Widget for SettingsPanel {
         shift(&mut self.btn_quit, dx, dy);
         shift(&mut self.btn_return, dx, dy);
 
-        // Sub-panels move with the main panel.
-        self.sub_display.shift_all(dx, dy);
-        self.sub_diagnostics.shift_all(dx, dy);
-        self.sub_controls.shift_all(dx, dy);
-        self.sub_controller.shift_all(dx, dy);
-        self.sub_mouse.shift_all(dx, dy);
-        self.sub_autoloot.shift_all(dx, dy);
+        // Re-center and clamp sub-panels and quit dialog against the active UI viewport.
+        macro_rules! recenter {
+            ($sub:expr) => {{
+                let (nx, ny) =
+                    clamped_sub_panel_origin(&self.bounds, $sub.bounds.width, $sub.bounds.height);
+                let dx = nx - $sub.bounds.x;
+                let dy = ny - $sub.bounds.y;
+                if dx != 0 || dy != 0 {
+                    $sub.shift_all(dx, dy);
+                }
+            }};
+        }
+        recenter!(self.sub_display);
+        recenter!(self.sub_diagnostics);
+        recenter!(self.sub_controls);
+        recenter!(self.sub_controller);
+        recenter!(self.sub_mouse);
+        recenter!(self.sub_autoloot);
+        self.quit_dialog.center_on(&self.bounds);
     }
 
     fn handle_event(&mut self, event: &UiEvent) -> EventResponse {
@@ -3309,6 +3453,8 @@ mod tests {
             lighting_mode: LightingMode::Classic,
             weather_enabled: true,
             weather_intensity: 0.75,
+            ui_scale: 1.0,
+            ui_scale_steps: vec![0.5, 1.0],
             show_names: true,
             show_health_pct: true,
             show_danger_glyphs: true,
@@ -3460,6 +3606,39 @@ mod tests {
         assert_eq!(resp, EventResponse::Consumed);
         assert_eq!(panel.active_sub_panel, Some(SettingsSubPanel::Display));
         assert!(panel.sub_display.visible);
+    }
+
+    #[test]
+    fn ui_scale_automation_targets_select_extreme_steps() {
+        let mut panel = make_panel();
+        assert!(panel.automation_targets().is_empty());
+        panel.toggle();
+        panel.sync_state(&make_data());
+        let find = |panel: &SettingsPanel, name: &str| {
+            crate::automation::find_target(&panel.automation_targets(), name)
+                .map(|b| crate::automation::bounds_center(&b))
+        };
+        assert!(find(&panel, "settings_ui_scale_min").is_none());
+
+        let (x, y) = find(&panel, "settings_display").unwrap();
+        panel.handle_event(&left_click(x, y));
+        panel.take_actions();
+
+        for (name, expected) in [
+            ("settings_ui_scale_min", 0.5),
+            ("settings_ui_scale_max", 1.0),
+        ] {
+            let (x, y) = find(&panel, name).unwrap();
+            panel.handle_event(&left_mouse_down(x, y));
+            panel.handle_event(&left_click(x, y));
+            let actions = panel.take_actions();
+            assert!(
+                actions
+                    .iter()
+                    .any(|a| matches!(a, WidgetAction::SetUiScale(v) if *v == expected)),
+                "{name}: {actions:?}"
+            );
+        }
     }
 
     #[test]
@@ -4018,5 +4197,39 @@ mod tests {
 
         assert_eq!(dialog_center_x, panel_center_x);
         assert_eq!(dialog_center_y, panel_center_y);
+    }
+
+    #[test]
+    fn set_position_recenters_and_clamps_sub_panels_and_quit_dialog() {
+        let mut panel = make_panel();
+        panel.toggle();
+        panel.show_quit_confirm();
+
+        // Move the settings panel to the top-left corner; taller sub-panels
+        // (Display, Autoloot) and the quit dialog must stay clamped inside the
+        // native 960x540 viewport rather than drifting off-screen.
+        panel.set_position(0, 0);
+
+        let (vw, vh) = crate::ui_viewport::active().size();
+        for sub_bounds in [
+            panel.sub_display.bounds,
+            panel.sub_diagnostics.bounds,
+            panel.sub_controls.bounds,
+            panel.sub_controller.bounds,
+            panel.sub_mouse.bounds,
+            panel.sub_autoloot.bounds,
+            *panel.quit_dialog.bounds(),
+        ] {
+            assert!(sub_bounds.x >= 0, "x={} < 0", sub_bounds.x);
+            assert!(sub_bounds.y >= 0, "y={} < 0", sub_bounds.y);
+            assert!(
+                sub_bounds.x + sub_bounds.width as i32 <= vw as i32,
+                "right edge exceeds viewport"
+            );
+            assert!(
+                sub_bounds.y + sub_bounds.height as i32 <= vh as i32,
+                "bottom edge exceeds viewport"
+            );
+        }
     }
 }
