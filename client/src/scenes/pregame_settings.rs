@@ -123,8 +123,10 @@ impl PregameSettings {
 
         if !self.panel.is_visible() {
             if back_pressed || button_clicked {
-                self.panel
-                    .sync_state(&SettingsPanelData::from_settings(&app_state.settings));
+                self.panel.sync_state(
+                    &SettingsPanelData::from_settings(&app_state.settings)
+                        .with_display_metrics(app_state.display_metrics),
+                );
                 self.panel.toggle();
                 return true;
             }

@@ -87,11 +87,22 @@ pub trait Scene {
         None
     }
 
+    /// Returns the scale of the coordinate space used by
+    /// [`Self::automation_targets`] relative to logical world pixels: a
+    /// target point `(x, y)` is at world position `(x * scale, y * scale)`.
+    ///
+    /// # Returns
+    ///
+    /// * `1.0` for scenes that use the logical `960 × 540` space.
+    fn automation_ui_scale(&self) -> f32 {
+        1.0
+    }
+
     /// Lists named, clickable regions for the UI automation driver.
     ///
     /// Names are scene-local (e.g. `username`, `login`) and are resolved by
-    /// [`crate::automation`] as `@name` or `@<scene>.name`. Bounds are in
-    /// logical 960x540 coordinates.
+    /// [`crate::automation`] as `@name` or `@<scene>.name`. Bounds are in the
+    /// scene's UI space (see [`Self::automation_ui_scale`]).
     ///
     /// # Returns
     ///
@@ -635,6 +646,17 @@ impl SceneManager {
             .get(&self.active_scene)
             .map(|scene| scene.automation_targets())
             .unwrap_or_default()
+    }
+
+    /// UI-space scale of the active scene's automation targets.
+    ///
+    /// # Returns
+    ///
+    /// * [`Scene::automation_ui_scale`] of the active scene, or `1.0`.
+    pub fn automation_ui_scale(&self) -> f32 {
+        self.scenes
+            .get(&self.active_scene)
+            .map_or(1.0, |scene| scene.automation_ui_scale())
     }
 
     /// Forwards an automation action to the active scene.

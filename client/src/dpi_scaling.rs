@@ -104,19 +104,56 @@ pub fn logical_viewport(
     }
 }
 
-/// Converts a physical screen coordinate pair to logical (1920×1080) coordinates,
+/// Converts a physical screen coordinate pair to sub-pixel logical
+/// coordinates, accounting for HiDPI and letterboxing.
+///
+/// # Arguments
+/// * `x` - Window X coordinate (OS points).
+/// * `y` - Window Y coordinate (OS points).
+/// * `window` - The SDL2 window for viewport calculation.
+/// * `logical_width` - The width of the logical coordinate space.
+/// * `logical_height` - The height of the logical coordinate space.
+/// * `pixel_perfect_scaling` - Whether integer scaling is active.
+///
+/// # Returns
+/// * `(logical_x, logical_y)` without rounding.
+fn to_logical_coords_f32(
+    x: i32,
+    y: i32,
+    window: &Window,
+    logical_width: f32,
+    logical_height: f32,
+    pixel_perfect_scaling: bool,
+) -> (f32, f32) {
+    let (scale_x, scale_y) = hidpi_scale(window);
+    let x_draw = x as f32 * scale_x;
+    let y_draw = y as f32 * scale_y;
+
+    let (view_x, view_y, view_w, view_h) =
+        logical_viewport(window, logical_width, logical_height, pixel_perfect_scaling);
+    if view_w <= 0.0 || view_h <= 0.0 {
+        return (x as f32, y as f32);
+    }
+
+    (
+        (x_draw - view_x) * logical_width / view_w,
+        (y_draw - view_y) * logical_height / view_h,
+    )
+}
+
+/// Converts a physical screen coordinate pair to rounded logical coordinates,
 /// accounting for letterboxing.
 ///
 /// # Arguments
 /// * `x` - Physical X coordinate.
 /// * `y` - Physical Y coordinate.
 /// * `window` - The SDL2 window for viewport calculation.
-/// * `logical_width` - The width of the logical coordinate space (e.g. 1920).
-/// * `logical_height` - The height of the logical coordinate space (e.g. 1080).
+/// * `logical_width` - The width of the logical coordinate space.
+/// * `logical_height` - The height of the logical coordinate space.
 /// * `pixel_perfect_scaling` - Whether integer scaling is active.
 ///
 /// # Returns
-/// * `(logical_x, logical_y)` in the 1920×1080 coordinate space.
+/// * `(logical_x, logical_y)` rounded to whole logical pixels.
 fn to_logical_coords(
     x: i32,
     y: i32,
@@ -125,19 +162,52 @@ fn to_logical_coords(
     logical_height: f32,
     pixel_perfect_scaling: bool,
 ) -> (i32, i32) {
-    let (scale_x, scale_y) = hidpi_scale(window);
-    let x_draw = x as f32 * scale_x;
-    let y_draw = y as f32 * scale_y;
+    let (lx, ly) = to_logical_coords_f32(
+        x,
+        y,
+        window,
+        logical_width,
+        logical_height,
+        pixel_perfect_scaling,
+    );
+    (lx.round() as i32, ly.round() as i32)
+}
 
-    let (view_x, view_y, view_w, view_h) =
-        logical_viewport(window, logical_width, logical_height, pixel_perfect_scaling);
-    if view_w <= 0.0 || view_h <= 0.0 {
-        return (x, y);
+/// Returns the sub-pixel logical position of a positioned mouse event.
+///
+/// [`adjust_mouse_event_for_hidpi`] rounds event coordinates to whole logical
+/// pixels; this keeps the fraction so a denser UI space can hit-test
+/// precisely. Rounding the result reproduces the adjusted event's `x`/`y`.
+///
+/// # Arguments
+/// * `event` - The original (unadjusted) SDL2 event.
+/// * `window` - The SDL2 window for viewport calculation.
+/// * `logical_width` - The width of the logical coordinate space.
+/// * `logical_height` - The height of the logical coordinate space.
+/// * `pixel_perfect_scaling` - Whether integer scaling is active.
+///
+/// # Returns
+/// * `Some((x, y))` for mouse motion/button events, `None` otherwise.
+pub fn logical_pointer_position(
+    event: &Event,
+    window: &Window,
+    logical_width: f32,
+    logical_height: f32,
+    pixel_perfect_scaling: bool,
+) -> Option<(f32, f32)> {
+    match *event {
+        Event::MouseMotion { x, y, .. }
+        | Event::MouseButtonDown { x, y, .. }
+        | Event::MouseButtonUp { x, y, .. } => Some(to_logical_coords_f32(
+            x,
+            y,
+            window,
+            logical_width,
+            logical_height,
+            pixel_perfect_scaling,
+        )),
+        _ => None,
     }
-
-    let lx = ((x_draw - view_x) * logical_width / view_w).round() as i32;
-    let ly = ((y_draw - view_y) * logical_height / view_h).round() as i32;
-    (lx, ly)
 }
 
 /// Converts a relative (delta) motion from physical to logical coordinates.

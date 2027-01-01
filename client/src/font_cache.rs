@@ -617,6 +617,11 @@ struct GlyphKey {
     ch: char,
 }
 
+/// Upper bound on cached glyph textures before the glyph cache is flushed.
+pub const MAX_CACHED_GLYPHS: usize = 4096;
+/// Upper bound on loaded `(font, pixel size)` faces before they are flushed.
+pub const MAX_LOADED_FONT_SIZES: usize = 64;
+
 /// TrueType rendering engine and cache.
 ///
 /// Owns lazily-loaded fonts and rasterized glyph textures. Construct one
@@ -780,22 +785,19 @@ impl<'ttf, 'tc> TextEngine<'ttf, 'tc> {
         &self.sorted_stems
     }
 
-    /// Updates the DPI scale used when (re-)loading fonts.
+    /// Updates the DPI scale used when loading fonts and rasterizing glyphs.
     ///
-    /// Existing loaded fonts and glyph textures are dropped so subsequent
-    /// draws re-rasterize at the new scale.
+    /// Loaded fonts and glyph textures are keyed by their rasterized pixel
+    /// size, so entries for other scales stay valid and are kept: the game
+    /// scene switches between the world and HUD scales every frame, and
+    /// dropping the caches on each switch would re-rasterize every glyph.
+    /// Growth is bounded by [`MAX_CACHED_GLYPHS`] / [`MAX_LOADED_FONT_SIZES`].
     ///
     /// # Arguments
     ///
     /// * `dpi_scale` - New DPI scale; clamped to a minimum of `0.1`.
     pub fn set_dpi_scale(&mut self, dpi_scale: f32) {
-        let new_scale = dpi_scale.max(0.1);
-        if (new_scale - self.dpi_scale).abs() < f32::EPSILON {
-            return;
-        }
-        self.dpi_scale = new_scale;
-        self.loaded_fonts.clear();
-        self.glyph_cache.clear();
+        self.dpi_scale = dpi_scale.max(0.1);
     }
 
     /// Returns the current DPI scale factor.
@@ -867,6 +869,9 @@ impl<'ttf, 'tc> TextEngine<'ttf, 'tc> {
             // pixel-snapping of full hinting (which distorts glyph
             // proportions at large sizes).
             font.set_hinting(Hinting::None);
+            if self.loaded_fonts.len() >= MAX_LOADED_FONT_SIZES {
+                self.loaded_fonts.clear();
+            }
             self.loaded_fonts.insert((id, size_px), font);
         }
         Ok(&self.loaded_fonts[&(id, size_px)])
@@ -908,6 +913,9 @@ impl<'ttf, 'tc> TextEngine<'ttf, 'tc> {
             .creator
             .create_texture_from_surface(&surface)
             .map_err(|e| format!("font_cache: create_texture_from_surface: {}", e))?;
+        if self.glyph_cache.len() >= MAX_CACHED_GLYPHS {
+            self.glyph_cache.clear();
+        }
         self.glyph_cache.insert(
             key,
             GlyphTexture {

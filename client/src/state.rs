@@ -45,8 +45,10 @@ pub fn apply_global_settings_action(
         WidgetAction::SetWeather(v) => settings.weather_enabled = v,
         WidgetAction::SetWeatherIntensity(v) => settings.weather_intensity = v.clamp(0.0, 1.0),
         WidgetAction::SetUiScale(v) => {
-            settings.ui_scale =
-                v.clamp(crate::constants::UI_SCALE_MIN, crate::constants::UI_SCALE_MAX);
+            settings.ui_scale = v.clamp(
+                crate::constants::UI_SCALE_MIN,
+                crate::constants::UI_SCALE_MAX,
+            );
         }
         WidgetAction::SetShowNames(v) => settings.show_names = v,
         WidgetAction::SetShowHealthPct(v) => settings.show_proz = v,
@@ -166,6 +168,15 @@ pub struct AppState<'tc> {
     /// Integer supersample factor of the frame being rendered (device pixels
     /// per logical pixel). Set by the main loop; read by world rendering.
     pub render_scale: u32,
+    /// Presentation viewport and render density of the current frame. Set
+    /// by the main loop at the start of each frame; the game scene derives
+    /// its crisp UI scale from it.
+    pub display_metrics: crate::ui_viewport::DisplayMetrics,
+    /// Sub-pixel logical world position (`0..960 × 0..540`) of the mouse
+    /// event currently being dispatched, or `None` for non-pointer events.
+    /// SDL events carry rounded integers; scenes with a denser UI space use
+    /// this to hit-test at full pointer precision.
+    pub pointer_logical: Option<(f32, f32)>,
     /// `true` when the most recent input came from a game controller rather
     /// than keyboard/mouse. Widgets read this flag to adapt their rendering
     /// (e.g. show controller button prompts instead of key hints).
@@ -215,6 +226,8 @@ impl<'tc> AppState<'tc> {
             settings: Settings::default(),
             display_command: None,
             render_scale: 1,
+            display_metrics: crate::ui_viewport::DisplayMetrics::NATIVE,
+            pointer_logical: None,
             controller_active: false,
             panning_background,
             reset_username: None,

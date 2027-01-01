@@ -71,8 +71,8 @@ impl CertDialog {
     ///
     /// A new `CertDialog`.
     pub fn new(host: &str, expected_fp: &str, received_fp: &str) -> Self {
-        let x = (crate::constants::ui_width() as i32 - DIALOG_W as i32) / 2;
-        let y = (crate::constants::ui_height() as i32 - DIALOG_H as i32) / 2;
+        let x = (crate::ui_viewport::ui_width() as i32 - DIALOG_W as i32) / 2;
+        let y = (crate::ui_viewport::ui_height() as i32 - DIALOG_H as i32) / 2;
         let bounds = Bounds::new(x, y, DIALOG_W, DIALOG_H);
 
         let btn_bg = Background::SolidColor(Color::RGBA(50, 50, 80, 220));
@@ -195,8 +195,8 @@ impl Widget for CertDialog {
         let screen = sdl2::rect::Rect::new(
             0,
             0,
-            crate::constants::ui_width(),
-            crate::constants::ui_height(),
+            crate::ui_viewport::ui_width(),
+            crate::ui_viewport::ui_height(),
         );
         ctx.canvas.set_blend_mode(BlendMode::BLEND);
         ctx.canvas.set_draw_color(Color::RGBA(0, 0, 0, 140));

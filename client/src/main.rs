@@ -28,6 +28,7 @@ use client::steam::integration::{Presence, Steam, SteamApi, presence_for};
 use client::system_info::{self, DiagCapture};
 use client::ui::visuals::panning_background::PanningBackground;
 use client::ui::widget::Bounds;
+use client::ui_viewport::DisplayMetrics;
 use client::{constants, dpi_scaling, filepaths, hosts, preferences, scenes};
 use mag_core::constants::{TILEX, TILEY};
 use mag_core::measure;
@@ -297,8 +298,8 @@ fn main() -> Result<(), String> {
         #[cfg(feature = "measure-time")]
         log::info!(target: "perf", "[measure-time] client.frame took {:?}", dt);
 
-        // Keep the minimum safe UI scale synced with the physical viewport
-        // before polling events so bitmap fonts never drop below 1.0 device px.
+        // Publish this frame's presentation metrics before polling events so
+        // the game scene resolves a crisp UI scale for input and rendering.
         {
             let (_, _, view_w, view_h) = dpi_scaling::logical_viewport(
                 canvas.window(),
@@ -306,7 +307,8 @@ fn main() -> Result<(), String> {
                 constants::TARGET_HEIGHT,
                 app_state.settings.pixel_perfect_scaling,
             );
-            constants::set_min_ui_scale(constants::min_ui_scale_for_viewport(view_w, view_h));
+            app_state.display_metrics =
+                DisplayMetrics::for_viewport(view_w, view_h, max_render_scale);
         }
 
         // Poll events
@@ -392,6 +394,13 @@ fn main() -> Result<(), String> {
                 }
                 // --------------------------------------------------------------
 
+                app_state.pointer_logical = dpi_scaling::logical_pointer_position(
+                    &event,
+                    canvas.window(),
+                    constants::TARGET_WIDTH,
+                    constants::TARGET_HEIGHT,
+                    app_state.settings.pixel_perfect_scaling,
+                );
                 let event = dpi_scaling::adjust_mouse_event_for_hidpi(
                     event,
                     canvas.window(),
@@ -401,6 +410,7 @@ fn main() -> Result<(), String> {
                 );
 
                 scene_manager.handle_event(&mut app_state, &event);
+                app_state.pointer_logical = None;
 
                 if scene_manager.get_scene() == SceneType::Exit {
                     break 'running;
@@ -492,7 +502,6 @@ fn main() -> Result<(), String> {
             constants::TARGET_HEIGHT,
             pixel_perfect,
         );
-        constants::set_min_ui_scale(constants::min_ui_scale_for_viewport(view_w, view_h));
         let wanted_scale =
             frame_target::render_scale(view_w, constants::TARGET_WIDTH, max_render_scale);
         if max_render_scale > 0 && frame.as_ref().map(FrameTarget::scale) != Some(wanted_scale) {

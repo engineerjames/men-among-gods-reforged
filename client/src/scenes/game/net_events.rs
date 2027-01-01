@@ -87,8 +87,11 @@ impl GameScene {
                 message,
             } => {
                 log::info!("Server announcement ({kind:?}, {seconds_remaining}s): {message}");
-                self.announcement_window =
-                    Some(AnnouncementWindow::new(*kind, *seconds_remaining, message));
+                let window = AnnouncementWindow::new(*kind, *seconds_remaining, message);
+                let b = *window.bounds();
+                self.panel_placements.announcement =
+                    super::ui_layout::PanelPlacement::at_default((b.x, b.y));
+                self.announcement_window = Some(window);
             }
             _ => {
                 if let Some(ps) = app_state.player_state.as_mut() {

@@ -16,12 +16,12 @@ use sdl2::render::BlendMode;
 
 use mag_core::skills;
 
-use crate::constants::{ui_height, ui_width};
 use crate::filepaths;
 use crate::font_cache;
 use crate::ui::RenderContext;
 use crate::ui::visuals::spell_icons::{SpellIconMeta, spell_icon_meta, spell_icon_path};
 use crate::ui::widget::{Bounds, EventResponse, MouseButton, UiEvent, Widget, WidgetAction};
+use crate::ui_viewport::{ui_height, ui_width};
 
 // ---------------------------------------------------------------------------
 // Layout constants

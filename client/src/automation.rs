@@ -12,7 +12,11 @@
 //! One command per line, `#` starts a comment, arguments are whitespace
 //! separated and may be double-quoted. `${NAME}` is replaced with the value
 //! of the environment variable `NAME` (unset variables are a load error).
-//! Coordinates are in the logical 960x540 space.
+//! Point coordinates (`click 480 270`) are in the logical 960x540 world
+//! space. Named targets are reported by the scene in its own UI space (the
+//! game HUD is `960/s × 540/s` at UI scale `s`) and converted back to
+//! sub-pixel world coordinates, so `@target` clicks hit the same widget at
+//! every UI scale.
 //!
 //! | Command | Effect |
 //! |---------|--------|
@@ -149,8 +153,10 @@ pub struct AutomationDriver {
     scene_deadline: Option<Instant>,
     /// Screenshot requested by the last executed command.
     pending_screenshot: Option<PathBuf>,
-    mouse_x: i32,
-    mouse_y: i32,
+    /// Last synthesised pointer position in sub-pixel world coordinates.
+    mouse_x: f32,
+    /// See [`Self::mouse_x`].
+    mouse_y: f32,
     finished: bool,
 }
 
@@ -209,8 +215,8 @@ impl AutomationDriver {
             wait_until: None,
             scene_deadline: None,
             pending_screenshot: None,
-            mouse_x: 0,
-            mouse_y: 0,
+            mouse_x: 0.0,
+            mouse_y: 0.0,
             finished: false,
         }
     }
@@ -326,23 +332,26 @@ impl AutomationDriver {
                 Ok(false)
             }
             Command::Click { target, button } => {
-                let (x, y) = self.resolve(target, scenes)?;
-                self.dispatch(scenes, app_state, mouse_motion(x, y));
-                self.dispatch(scenes, app_state, mouse_button(true, *button, x, y));
-                self.dispatch(scenes, app_state, mouse_button(false, *button, x, y));
+                let pos = self.resolve(target, scenes)?;
+                let (x, y) = round_point(pos);
+                self.dispatch_pointer(scenes, app_state, mouse_motion(x, y), pos);
+                self.dispatch_pointer(scenes, app_state, mouse_button(true, *button, x, y), pos);
+                self.dispatch_pointer(scenes, app_state, mouse_button(false, *button, x, y), pos);
                 Ok(true)
             }
             Command::Move(target) => {
-                let (x, y) = self.resolve(target, scenes)?;
-                self.dispatch(scenes, app_state, mouse_motion(x, y));
+                let pos = self.resolve(target, scenes)?;
+                let (x, y) = round_point(pos);
+                self.dispatch_pointer(scenes, app_state, mouse_motion(x, y), pos);
                 Ok(true)
             }
             Command::Wheel { delta, target } => {
-                let (x, y) = match target {
+                let pos = match target {
                     Some(target) => self.resolve(target, scenes)?,
                     None => (self.mouse_x, self.mouse_y),
                 };
-                self.dispatch(scenes, app_state, mouse_motion(x, y));
+                let (x, y) = round_point(pos);
+                self.dispatch_pointer(scenes, app_state, mouse_motion(x, y), pos);
                 self.dispatch(scenes, app_state, mouse_wheel(*delta, x, y));
                 Ok(true)
             }
@@ -382,10 +391,14 @@ impl AutomationDriver {
         }
     }
 
-    /// Resolves a target to logical coordinates against the active scene.
-    fn resolve(&self, target: &Target, scenes: &SceneManager) -> Result<(i32, i32), String> {
+    /// Resolves a target to sub-pixel logical world coordinates against the
+    /// active scene.
+    ///
+    /// Named targets are converted from the scene's UI space using
+    /// [`SceneManager::automation_ui_scale`].
+    fn resolve(&self, target: &Target, scenes: &SceneManager) -> Result<(f32, f32), String> {
         match target {
-            Target::Point { x, y } => Ok((*x, *y)),
+            Target::Point { x, y } => Ok((*x as f32, *y as f32)),
             Target::Named { scene, name } => {
                 let active = scenes.get_scene();
                 if let Some(scene) = scene
@@ -406,18 +419,33 @@ impl AutomationDriver {
                         names.join(", ")
                     )
                 })?;
-                Ok(bounds_center(&bounds))
+                Ok(ui_to_world(
+                    bounds_center(&bounds),
+                    scenes.automation_ui_scale(),
+                ))
             }
         }
     }
 
-    /// Sends one synthesised event to the scene manager and tracks the mouse.
+    /// Sends one synthesised event to the scene manager.
     fn dispatch(&mut self, scenes: &mut SceneManager, app_state: &mut AppState<'_>, event: Event) {
-        if let Event::MouseMotion { x, y, .. } = &event {
-            self.mouse_x = *x;
-            self.mouse_y = *y;
-        }
         scenes.handle_event(app_state, &event);
+    }
+
+    /// Sends a positioned mouse event, publishing its sub-pixel position in
+    /// [`AppState::pointer_logical`] like the main loop does for real input.
+    fn dispatch_pointer(
+        &mut self,
+        scenes: &mut SceneManager,
+        app_state: &mut AppState<'_>,
+        event: Event,
+        pos: (f32, f32),
+    ) {
+        self.mouse_x = pos.0;
+        self.mouse_y = pos.1;
+        app_state.pointer_logical = Some(pos);
+        scenes.handle_event(app_state, &event);
+        app_state.pointer_logical = None;
     }
 }
 
@@ -452,6 +480,27 @@ pub fn bounds_center(bounds: &Bounds) -> (i32, i32) {
         bounds.x + bounds.width as i32 / 2,
         bounds.y + bounds.height as i32 / 2,
     )
+}
+
+/// Converts a point in a scene's UI space to sub-pixel world coordinates.
+///
+/// # Arguments
+///
+/// * `point` - UI-space point.
+/// * `ui_scale` - World pixels per UI pixel (see
+///   [`SceneManager::automation_ui_scale`]).
+///
+/// # Returns
+///
+/// * `(x, y)` in logical world pixels.
+pub fn ui_to_world(point: (i32, i32), ui_scale: f32) -> (f32, f32) {
+    (point.0 as f32 * ui_scale, point.1 as f32 * ui_scale)
+}
+
+/// Rounds a sub-pixel world point to the integer coordinates carried by SDL
+/// events (matching the main loop's HiDPI rounding).
+fn round_point(pos: (f32, f32)) -> (i32, i32) {
+    (pos.0.round() as i32, pos.1.round() as i32)
 }
 
 // ---------------------------------------------------------------------------
@@ -1086,6 +1135,13 @@ log done
         );
         assert_eq!(find_target(&targets, "zzz"), None);
         assert_eq!(bounds_center(&Bounds::new(10, 20, 30, 40)), (25, 40));
+    }
+
+    #[test]
+    fn ui_targets_scale_back_to_world_space() {
+        assert_eq!(ui_to_world((25, 40), 1.0), (25.0, 40.0));
+        assert_eq!(ui_to_world((25, 41), 0.5), (12.5, 20.5));
+        assert_eq!(round_point((12.5, 20.4)), (13, 20));
     }
 
     #[test]

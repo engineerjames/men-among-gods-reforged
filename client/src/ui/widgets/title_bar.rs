@@ -48,8 +48,8 @@ const UI_FONT: usize = 1;
 // Viewport clamping
 // ---------------------------------------------------------------------------
 
-/// Clamps a panel position so the panel stays entirely within the logical
-/// viewport (960×540).
+/// Clamps a panel position so the panel stays entirely within the active UI
+/// viewport (see [`crate::ui_viewport::active`]).
 ///
 /// # Arguments
 ///
@@ -62,8 +62,35 @@ const UI_FONT: usize = 1;
 ///
 /// Clamped `(x, y)`.
 pub fn clamp_to_viewport(x: i32, y: i32, width: u32, height: u32) -> (i32, i32) {
-    let max_x = crate::constants::ui_width() as i32 - width as i32;
-    let max_y = crate::constants::ui_height() as i32 - height as i32;
+    clamp_to_size(
+        x,
+        y,
+        width,
+        height,
+        (
+            crate::ui_viewport::ui_width(),
+            crate::ui_viewport::ui_height(),
+        ),
+    )
+}
+
+/// Clamps a panel's top-left position so it stays within an explicit
+/// `ui_size` viewport.
+///
+/// # Arguments
+///
+/// * `x` - Desired left edge.
+/// * `y` - Desired top edge.
+/// * `width` - Panel width.
+/// * `height` - Panel height.
+/// * `ui_size` - `(width, height)` of the viewport to clamp into.
+///
+/// # Returns
+///
+/// Clamped `(x, y)`; panels larger than the viewport are pinned to `0`.
+pub fn clamp_to_size(x: i32, y: i32, width: u32, height: u32, ui_size: (u32, u32)) -> (i32, i32) {
+    let max_x = ui_size.0 as i32 - width as i32;
+    let max_y = ui_size.1 as i32 - height as i32;
     (x.clamp(0, max_x.max(0)), y.clamp(0, max_y.max(0)))
 }
 

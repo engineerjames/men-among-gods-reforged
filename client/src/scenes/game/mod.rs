@@ -9,6 +9,7 @@
 //! | [`world_render`] | Isometric tile/sprite/shadow/effect drawing |
 //! | [`net_events`] | Per-frame network tick processing and auto-look |
 //! | [`perf_profiler`] | Wall-clock profiler for rendering functions (activated from escape menu) |
+//! | [`ui_layout`] | HUD default positions and relayout across UI-scale changes |
 
 mod controller_input;
 mod game_math;
@@ -17,6 +18,7 @@ mod net_events;
 mod perf_profiler;
 mod profile;
 mod tick_scheduler;
+mod ui_layout;
 mod weather;
 mod world_input;
 mod world_interpolation;
@@ -52,12 +54,10 @@ use mag_core::{
 
 use crate::ui::keybindings::{KeyBindings, KeybindAction};
 use crate::ui::keymodifiers::KeyModifiers;
+use crate::ui_viewport::{self, DisplayMetrics, UiViewport};
 use crate::{
     account_api, cert_trust,
-    constants::{
-        TARGET_HEIGHT_INT, TARGET_WIDTH_INT, UI_SCALE_DEFAULT, set_ui_scale, ui_height, ui_scale,
-        ui_width, world_to_ui_point,
-    },
+    constants::{TARGET_HEIGHT_INT, TARGET_WIDTH_INT},
     gfx_cache::GraphicsCache,
     network::NetworkRuntime,
     player_state::{CompletionSnapshot, PlayerState},
@@ -671,60 +671,28 @@ impl UiAnchors {
             positive_icons_x,
         }
     }
+}
 
-    /// Computes all anchored HUD coordinates for the currently active UI scale.
-    pub(super) fn current() -> Self {
-        Self::for_size(ui_width(), ui_height())
+/// Picks the sub-pixel pointer position for a mouse event.
+///
+/// # Arguments
+///
+/// * `precise` - Sub-pixel position published by the main loop or
+///   automation driver for the event being dispatched, if any.
+/// * `x` - The event's rounded logical X.
+/// * `y` - The event's rounded logical Y.
+///
+/// # Returns
+///
+/// * `precise` when it rounds to `(x, y)`; otherwise the integer position
+///   (e.g. for events synthesized without a precise position).
+fn precise_pointer(precise: Option<(f32, f32)>, x: i32, y: i32) -> (f32, f32) {
+    match precise {
+        Some((fx, fy)) if fx.round() as i32 == x && fy.round() as i32 == y => (fx, fy),
+        _ => (x as f32, y as f32),
     }
 }
 
-/// Maps any mouse coordinates embedded in a [`UiEvent`] from `960 × 540`
-/// logical world space into the active UI coordinate space.
-fn scale_ui_event(event: UiEvent) -> UiEvent {
-    match event {
-        UiEvent::MouseMove { x, y } => {
-            let (ux, uy) = world_to_ui_point(x, y);
-            UiEvent::MouseMove { x: ux, y: uy }
-        }
-        UiEvent::MouseDown {
-            x,
-            y,
-            button,
-            modifiers,
-        } => {
-            let (ux, uy) = world_to_ui_point(x, y);
-            UiEvent::MouseDown {
-                x: ux,
-                y: uy,
-                button,
-                modifiers,
-            }
-        }
-        UiEvent::MouseClick {
-            x,
-            y,
-            button,
-            modifiers,
-        } => {
-            let (ux, uy) = world_to_ui_point(x, y);
-            UiEvent::MouseClick {
-                x: ux,
-                y: uy,
-                button,
-                modifiers,
-            }
-        }
-        UiEvent::MouseWheel { x, y, delta } => {
-            let (ux, uy) = world_to_ui_point(x, y);
-            UiEvent::MouseWheel {
-                x: ux,
-                y: uy,
-                delta,
-            }
-        }
-        other => other,
-    }
-}
 /// Maximum character count for one helper-text line.
 const HELPER_TEXT_MAX_CHARS: u32 = 50;
 /// Minimum margin (in logical pixels) between helper text and the screen
@@ -916,8 +884,15 @@ pub struct GameScene {
     pub(super) rt_held: bool,
     pub(super) skill_scroll: usize,
     pub(super) inv_scroll: usize,
+    /// Last pointer position in logical world pixels (`0..960 × 0..540`).
     pub(super) mouse_x: i32,
+    /// Last pointer position in logical world pixels (`0..960 × 0..540`).
     pub(super) mouse_y: i32,
+    /// Sub-pixel pointer X in logical world pixels. Converted into the
+    /// (denser) UI space for HUD hit-testing so every UI pixel is reachable.
+    pub(super) mouse_fx: f32,
+    /// Sub-pixel pointer Y in logical world pixels (see [`Self::mouse_fx`]).
+    pub(super) mouse_fy: f32,
     /// Pending stat raises not yet committed to the server (indices 0-7 = attrib/HP/End/Mana,
     /// 8-107 = sorted skill positions).
     pub(super) stat_raised: [i32; 108],
@@ -943,8 +918,13 @@ pub struct GameScene {
     perf_profiler: PerfProfiler,
     /// Active client-side weather/ambient overlay state.
     pub(super) weather: weather::WeatherState,
-    /// Last UI logical dimensions `(ui_w, ui_h)` applied to HUD widget layout.
-    last_ui_size: (u32, u32),
+    /// UI viewport the HUD is currently laid out for.
+    ui_viewport: UiViewport,
+    /// `(requested UI scale, display metrics)` last resolved into
+    /// `ui_viewport`; `None` forces the next refresh.
+    ui_viewport_inputs: Option<(f32, DisplayMetrics)>,
+    /// How each movable HUD panel is anchored across UI-size changes.
+    panel_placements: ui_layout::PanelPlacements,
     /// `true` when the player is using a game controller (mirrors
     /// `AppState::controller_active`). Stored locally so `handle_event` can
     /// read it without re-borrowing `AppState`.
@@ -1040,19 +1020,16 @@ impl GameScene {
     ///
     /// A fresh `GameScene` ready to be entered via [`Scene::on_enter`].
     pub fn new() -> Self {
-        let anchors = UiAnchors::current();
-
-        // HUD panels are centered horizontally, positioned so their bottom
-        // edge sits 20 px above the top of the button arc.
-        let panel_x = anchors.hud_center_x - HUD_PANEL_W as i32 / 2;
-        let panel_bottom = anchors.panel_bottom;
-        let panel_y = panel_bottom - HUD_PANEL_H as i32;
+        // A new scene is laid out for the native viewport; `on_enter`
+        // switches to the user's UI scale via `refresh_ui_viewport`.
+        let ui_viewport = UiViewport::NATIVE;
+        let _ui = ui_viewport::activate(ui_viewport);
+        let anchors = UiAnchors::for_viewport(ui_viewport);
+        let placements = ui_layout::PanelPlacements::defaults(&anchors);
         let mut keyboard = OnScreenKeyboard::new();
         let keyboard_x = (anchors.ui_w as i32 - keyboard.bounds().width as i32) / 2;
-        let keyboard_y = anchors.ui_h as i32
-            - keyboard.bounds().height as i32
-            - SkillBar::height() as i32
-            - 8;
+        let keyboard_y =
+            anchors.ui_h as i32 - keyboard.bounds().height as i32 - SkillBar::height() as i32 - 8;
         keyboard.set_position(keyboard_x, keyboard_y);
 
         // Compute spell-effect icon positions:
@@ -1069,19 +1046,14 @@ impl GameScene {
             HUD_BTN_SPACING,
             HUD_BUTTON_RADIUS,
         );
-        let (minimap_cx, minimap_cy) = HudButtonBar::panel_center(
-            anchors.hud_btn_cx,
-            anchors.hud_btn_bottom_cy,
-            HUD_BTN_SPACING,
-            HudPanel::Minimap,
-        )
-        .expect("HUD button bar must include the minimap button");
+        let (minimap_cx, minimap_cy) = anchors.minimap_button_center();
+        let at = |(x, y): (i32, i32), w: u32, h: u32| Bounds::new(x, y, w, h);
 
         Self {
             weapon_armor_panel,
             rank_sigil: RankSigil::new(RANK_SIGIL_X, RANK_SIGIL_Y, HUD_PANEL_BG),
             chat_box: ChatBox::new(
-                Bounds::new(anchors.chatbox_x, anchors.chatbox_y, CHATBOX_W, CHATBOX_H),
+                anchors.chat_bounds(),
                 Color::RGBA(10, 10, 30, 180),
                 Padding::uniform(4),
             ),
@@ -1093,48 +1065,24 @@ impl GameScene {
                 4,
             ),
             skills_panel: SkillsPanel::new(
-                Bounds::new(
-                    anchors.hud_center_x - SKILLS_PANEL_W as i32 / 2,
-                    panel_bottom - SKILLS_PANEL_H as i32,
-                    SKILLS_PANEL_W,
-                    SKILLS_PANEL_H,
-                ),
+                at(anchors.skills_panel_pos(), SKILLS_PANEL_W, SKILLS_PANEL_H),
                 HUD_PANEL_BG,
             ),
             inventory_panel: InventoryPanel::new(
-                Bounds::new(
-                    anchors.hud_center_x - INV_PANEL_W as i32 / 2,
-                    panel_bottom - INV_PANEL_H as i32,
-                    INV_PANEL_W,
-                    INV_PANEL_H,
-                ),
+                at(anchors.inventory_panel_pos(), INV_PANEL_W, INV_PANEL_H),
                 HUD_PANEL_BG,
             ),
             settings_panel: SettingsPanel::new(
-                Bounds::new(
-                    anchors.hud_center_x - HUD_PANEL_W as i32 / 2,
-                    panel_bottom - SETTINGS_PANEL_H as i32,
-                    HUD_PANEL_W,
-                    SETTINGS_PANEL_H,
-                ),
+                at(anchors.settings_panel_pos(), HUD_PANEL_W, SETTINGS_PANEL_H),
                 HUD_PANEL_BG,
             ),
             talent_panel: TalentPanel::new(
-                {
-                    let (tx, ty) = crate::ui::widgets::title_bar::clamp_to_viewport(
-                        panel_x,
-                        panel_y,
-                        TALENT_PANEL_W,
-                        TALENT_PANEL_H,
-                    );
-                    Bounds::new(tx, ty, TALENT_PANEL_W, TALENT_PANEL_H)
-                },
+                at(anchors.talent_panel_pos(), TALENT_PANEL_W, TALENT_PANEL_H),
                 HUD_PANEL_BG,
             ),
             journal_panel: JournalPanel::new(
-                Bounds::new(
-                    anchors.journal_panel_x,
-                    anchors.journal_panel_y,
+                at(
+                    anchors.journal_panel_pos(),
                     JOURNAL_PANEL_W,
                     JOURNAL_PANEL_H,
                 ),
@@ -1143,7 +1091,10 @@ impl GameScene {
             minimap_widget: MinimapWidget::new(minimap_cx, minimap_cy, HUD_BUTTON_RADIUS),
             mode_button: ModeButton::new(anchors.mode_btn_cx, anchors.mode_btn_cy, MODE_BTN_RADIUS),
             compass: Compass::new(anchors.compass_cx, anchors.compass_cy),
-            helper_window: HelperWindow::new(anchors.helper_window_x, anchors.helper_window_y),
+            helper_window: {
+                let (hx, hy) = anchors.helper_window_pos();
+                HelperWindow::new(hx, hy)
+            },
             helper_toggle_button: RectButton::new(
                 Bounds::new(
                     anchors.helper_toggle_btn_x,
@@ -1207,6 +1158,8 @@ impl GameScene {
             inv_scroll: 0,
             mouse_x: 0,
             mouse_y: 0,
+            mouse_fx: 0.0,
+            mouse_fy: 0.0,
             stat_raised: [0; 108],
             stat_points_used: 0,
             minimap_xmap: vec![0u8; MINIMAP_WORLD_SIZE * MINIMAP_WORLD_SIZE * 4],
@@ -1218,7 +1171,9 @@ impl GameScene {
             active_profile_character: None,
             perf_profiler: PerfProfiler::new(),
             weather: weather::WeatherState::new(),
-            last_ui_size: (anchors.ui_w, anchors.ui_h),
+            ui_viewport,
+            ui_viewport_inputs: None,
+            panel_placements: placements,
             controller_mode: false,
             vcursor_x: TARGET_WIDTH_INT as f32 / 2.0,
             vcursor_y: TARGET_HEIGHT_INT as f32 / 2.0,
@@ -1253,169 +1208,58 @@ impl GameScene {
         }
     }
 
-    /// Applies `scale` as the live in-game UI scale and repositions anchored
-    /// HUD widgets whenever the logical UI dimensions `(ui_w, ui_h)` change.
-    pub(super) fn sync_ui_scale(&mut self, scale: f32) {
-        set_ui_scale(scale);
-        let new_size = (ui_width(), ui_height());
-        if new_size == self.last_ui_size {
-            return;
-        }
-        let prev = UiAnchors::for_size(self.last_ui_size.0, self.last_ui_size.1);
-        let next = UiAnchors::for_size(new_size.0, new_size.1);
+    /// Returns the pointer position in UI pixels, derived from the
+    /// sub-pixel world position so every UI pixel is reachable.
+    ///
+    /// # Returns
+    ///
+    /// * `(x, y)` in the current UI viewport.
+    pub(super) fn mouse_ui(&self) -> (i32, i32) {
+        self.ui_viewport.world_to_ui(self.mouse_fx, self.mouse_fy)
+    }
 
-        // Fixed bottom / right-edge anchored HUD widgets.
-        self.skill_bar
-            .set_position(next.skill_bar_x, next.skill_bar_y);
-        self.vitality_bars.x = next.vitality_x;
-        self.vitality_bars.y = next.vitality_y;
-        self.rank_progress_line
-            .set_position(next.rank_line_x, next.rank_line_y);
-        self.weapon_armor_panel
-            .set_position(next.weapon_armor_x, next.weapon_armor_y);
-        let wap = self.weapon_armor_panel.bounds();
-        self.spell_effect_icons.set_layout(
-            next.positive_icons_x,
-            wap.x + wap.width as i32,
-            next.vitality_x,
-            next.vitality_y,
-        );
-        self.helper_toggle_button
-            .set_position(next.helper_toggle_btn_x, next.helper_toggle_btn_y);
-        self.mode_button
-            .set_center(next.mode_btn_cx, next.mode_btn_cy, MODE_BTN_RADIUS);
-        self.hud_buttons.reposition(
-            next.hud_btn_cx,
-            next.hud_btn_bottom_cy,
-            HUD_BTN_SPACING,
-            HUD_BUTTON_RADIUS,
-        );
-        let (minimap_cx, minimap_cy) = HudButtonBar::panel_center(
-            next.hud_btn_cx,
-            next.hud_btn_bottom_cy,
-            HUD_BTN_SPACING,
-            HudPanel::Minimap,
-        )
-        .expect("HUD button bar must include the minimap button");
-        self.minimap_widget
-            .set_button_center(minimap_cx, minimap_cy, HUD_BUTTON_RADIUS);
-
-        // Centered / fixed-anchor overlays.
-        let kb_b = *self.keyboard.bounds();
-        self.keyboard.set_position(
-            (next.ui_w as i32 - kb_b.width as i32) / 2,
-            next.ui_h as i32 - kb_b.height as i32 - SkillBar::height() as i32 - 8,
-        );
-        self.look_panel
-            .set_position(next.look_panel_x, next.look_panel_y);
-        self.shop_panel
-            .set_position(next.shop_panel_x, next.shop_panel_y);
-        self.journal_panel
-            .set_position(next.journal_panel_x, next.journal_panel_y);
-
-        // Draggable panels: if still at the previous default anchor, track the
-        // new default anchor smoothly; otherwise preserve custom placement
-        // clamped inside the new UI bounds.
-        let prev_compass = Compass::new(prev.compass_cx, prev.compass_cy);
-        let next_compass = Compass::new(next.compass_cx, next.compass_cy);
-        let cur_compass = *self.compass.bounds();
-        if cur_compass.x == prev_compass.bounds().x && cur_compass.y == prev_compass.bounds().y {
-            self.compass
-                .set_position(next_compass.bounds().x, next_compass.bounds().y);
-        } else {
-            let (cx, cy) = crate::ui::widgets::title_bar::clamp_to_viewport(
-                cur_compass.x,
-                cur_compass.y,
-                cur_compass.width,
-                cur_compass.height,
-            );
-            self.compass.set_position(cx, cy);
-        }
-
-        let chat_b = *self.chat_box.bounds();
-        if chat_b.x == prev.chatbox_x && chat_b.y == prev.chatbox_y {
-            self.chat_box.set_window_bounds(Bounds::new(
-                next.chatbox_x,
-                next.chatbox_y,
-                chat_b.width,
-                chat_b.height,
-            ));
-        } else {
-            self.chat_box.set_window_bounds(chat_b);
-        }
-
-        let relocate_panel = |cur: Bounds, prev_def: (i32, i32), next_def: (i32, i32)| {
-            if cur.x == prev_def.0 && cur.y == prev_def.1 {
-                crate::ui::widgets::title_bar::clamp_to_viewport(
-                    next_def.0, next_def.1, cur.width, cur.height,
-                )
-            } else {
-                crate::ui::widgets::title_bar::clamp_to_viewport(
-                    cur.x, cur.y, cur.width, cur.height,
-                )
+    /// Maps the mouse coordinates of a [`UiEvent`] from logical world pixels
+    /// into the UI viewport, using the precise pointer position.
+    ///
+    /// # Arguments
+    ///
+    /// * `event` - UI event with world-space coordinates.
+    /// * `pointer` - Sub-pixel world position for positioned button/motion
+    ///   events (wheel events use the last pointer position).
+    ///
+    /// # Returns
+    ///
+    /// * The event in UI coordinates.
+    fn ui_event_to_ui_space(&self, event: UiEvent, pointer: (f32, f32)) -> UiEvent {
+        let (ux, uy) = self.ui_viewport.world_to_ui(pointer.0, pointer.1);
+        match event {
+            UiEvent::MouseMove { .. } => UiEvent::MouseMove { x: ux, y: uy },
+            UiEvent::MouseDown {
+                button, modifiers, ..
+            } => UiEvent::MouseDown {
+                x: ux,
+                y: uy,
+                button,
+                modifiers,
+            },
+            UiEvent::MouseClick {
+                button, modifiers, ..
+            } => UiEvent::MouseClick {
+                x: ux,
+                y: uy,
+                button,
+                modifiers,
+            },
+            UiEvent::MouseWheel { delta, .. } => {
+                let (wx, wy) = self.mouse_ui();
+                UiEvent::MouseWheel {
+                    x: wx,
+                    y: wy,
+                    delta,
+                }
             }
-        };
-
-        let (sx, sy) = relocate_panel(
-            *self.skills_panel.bounds(),
-            (
-                prev.hud_center_x - SKILLS_PANEL_W as i32 / 2,
-                prev.panel_bottom - SKILLS_PANEL_H as i32,
-            ),
-            (
-                next.hud_center_x - SKILLS_PANEL_W as i32 / 2,
-                next.panel_bottom - SKILLS_PANEL_H as i32,
-            ),
-        );
-        self.skills_panel.set_position(sx, sy);
-
-        let (ix, iy) = relocate_panel(
-            *self.inventory_panel.bounds(),
-            (
-                prev.hud_center_x - INV_PANEL_W as i32 / 2,
-                prev.panel_bottom - INV_PANEL_H as i32,
-            ),
-            (
-                next.hud_center_x - INV_PANEL_W as i32 / 2,
-                next.panel_bottom - INV_PANEL_H as i32,
-            ),
-        );
-        self.inventory_panel.set_position(ix, iy);
-
-        let (ex, ey) = relocate_panel(
-            *self.settings_panel.bounds(),
-            (
-                prev.hud_center_x - HUD_PANEL_W as i32 / 2,
-                prev.panel_bottom - SETTINGS_PANEL_H as i32,
-            ),
-            (
-                next.hud_center_x - HUD_PANEL_W as i32 / 2,
-                next.panel_bottom - SETTINGS_PANEL_H as i32,
-            ),
-        );
-        self.settings_panel.set_position(ex, ey);
-
-        let (tx, ty) = relocate_panel(
-            *self.talent_panel.bounds(),
-            (
-                prev.hud_center_x - HUD_PANEL_W as i32 / 2,
-                prev.panel_bottom - HUD_PANEL_H as i32,
-            ),
-            (
-                next.hud_center_x - HUD_PANEL_W as i32 / 2,
-                next.panel_bottom - HUD_PANEL_H as i32,
-            ),
-        );
-        self.talent_panel.set_position(tx, ty);
-
-        let (hx, hy) = relocate_panel(
-            *self.helper_window.bounds(),
-            (prev.helper_window_x, prev.helper_window_y),
-            (next.helper_window_x, next.helper_window_y),
-        );
-        self.helper_window.set_position(hx, hy);
-
-        self.last_ui_size = new_size;
+            other => other,
+        }
     }
 
     /// Returns the player's own `ch_nr` from the canonical center map tile.
@@ -1487,6 +1331,7 @@ impl GameScene {
             },
             compass_debug_target: self.compass.debug_target(),
             ..SettingsPanelData::from_settings(&app_state.settings)
+                .with_display_metrics(app_state.display_metrics)
         }
     }
 
@@ -1771,6 +1616,8 @@ impl GameScene {
         }
 
         if profile_changed {
+            // Apply a new UI scale now so the snapshot records the new layout.
+            self.refresh_ui_viewport(app_state);
             self.save_active_profile(app_state);
         }
 
@@ -2193,7 +2040,7 @@ impl GameScene {
         }
         let tex = gfx.get_texture(citem as usize);
         let q = tex.query();
-        let (ux, uy) = world_to_ui_point(self.mouse_x, self.mouse_y);
+        let (ux, uy) = self.mouse_ui();
         let (x, y) = (ux - 8, uy - 8);
         canvas.copy(
             tex,
@@ -2221,7 +2068,7 @@ impl GameScene {
     ///
     /// * `true` when a visible widget is under the cursor.
     fn is_mouse_over_ui(&self, show_helper_window: bool) -> bool {
-        let (mx, my) = world_to_ui_point(self.mouse_x, self.mouse_y);
+        let (mx, my) = self.mouse_ui();
         if self
             .announcement_window
             .as_ref()
@@ -2286,7 +2133,7 @@ impl GameScene {
     /// Returns `true` when a visible panel drawn above the skills panel is
     /// under the cursor.
     fn is_mouse_over_ui_above_skills_panel(&self) -> bool {
-        let (mx, my) = world_to_ui_point(self.mouse_x, self.mouse_y);
+        let (mx, my) = self.mouse_ui();
         (self.inventory_panel.is_visible() && self.inventory_panel.bounds().contains_point(mx, my))
             || (self.settings_panel.is_visible()
                 && self.settings_panel.bounds().contains_point(mx, my))
@@ -2397,14 +2244,14 @@ impl GameScene {
     ) -> Result<(), String> {
         let max_width = HELPER_TEXT_MAX_CHARS * crate::font_cache::BITMAP_GLYPH_ADVANCE;
         let (text_w, text_h) = crate::font_cache::measure_wrapped_bitmap(text, max_width);
-        let (ux, uy) = world_to_ui_point(self.mouse_x, self.mouse_y);
+        let (ux, uy) = self.mouse_ui();
         let (x, y) = helper_text_origin(
             ux,
             uy,
             text_w as i32,
             text_h as i32,
-            ui_width() as i32,
-            ui_height() as i32,
+            self.ui_viewport.width() as i32,
+            self.ui_viewport.height() as i32,
         );
         crate::font_cache::draw_wrapped_text(
             canvas,
@@ -2430,7 +2277,7 @@ impl GameScene {
     ///
     /// * `Ok(())` on success, or an SDL2 error string.
     fn draw_controller_cursor(&self, canvas: &mut Canvas<Window>) -> Result<(), String> {
-        let (cx, cy) = world_to_ui_point(self.mouse_x, self.mouse_y);
+        let (cx, cy) = self.mouse_ui();
         let size = 8i32; // arm length in pixels
 
         // White crosshair with slight transparency
@@ -2687,13 +2534,19 @@ impl Default for GameScene {
 // ---------------------------------------------------------------------------
 
 impl Scene for GameScene {
+    fn automation_ui_scale(&self) -> f32 {
+        self.ui_viewport.scale()
+    }
+
     fn automation_targets(&self) -> Vec<(&'static str, Bounds)> {
+        let _ui = ui_viewport::activate(self.ui_viewport);
         self.announcement_window
             .iter()
             .map(|w| ("announcement_ok", w.ok_button_bounds()))
             .chain(self.journal_panel.automation_targets())
             .chain(self.inventory_panel.automation_targets())
             .chain(self.minimap_widget.automation_targets())
+            .chain(self.settings_panel.automation_targets())
             .collect()
     }
 
@@ -2704,6 +2557,7 @@ impl Scene for GameScene {
         action: &str,
         args: &[String],
     ) -> Result<(), String> {
+        let _ui = ui_viewport::activate(self.ui_viewport);
         match action {
             "lighting" => {
                 app_state.settings.lighting_mode = match args.first().map(String::as_str) {
@@ -2742,10 +2596,16 @@ impl Scene for GameScene {
     /// connection to the game server via the login ticket, and load the
     /// player's saved profile (skill-button assignments, volume, etc.).
     fn on_enter(&mut self, app_state: &mut AppState<'_>) {
-        self.sync_ui_scale(app_state.settings.ui_scale);
-        let anchors = UiAnchors::current();
+        let _ui = ui_viewport::activate(self.ui_viewport);
+        self.ui_viewport_inputs = None;
+        self.refresh_ui_viewport(app_state);
+        let anchors = UiAnchors::for_viewport(self.ui_viewport);
+        self.panel_placements.chat = ui_layout::PanelPlacement::at_default((
+            anchors.chat_bounds().x,
+            anchors.chat_bounds().y,
+        ));
         self.chat_box = ChatBox::new(
-            Bounds::new(anchors.chatbox_x, anchors.chatbox_y, CHATBOX_W, CHATBOX_H),
+            anchors.chat_bounds(),
             Color::RGBA(10, 10, 30, 180),
             Padding::uniform(4),
         );
@@ -2767,6 +2627,8 @@ impl Scene for GameScene {
         self.inv_scroll = 0;
         self.mouse_x = 0;
         self.mouse_y = 0;
+        self.mouse_fx = 0.0;
+        self.mouse_fy = 0.0;
         self.stat_raised = [0; 108];
         self.stat_points_used = 0;
         self.minimap_xmap.fill(0);
@@ -2826,8 +2688,8 @@ impl Scene for GameScene {
 
     /// Clean up: persist the active profile and shut down the network connection.
     fn on_exit(&mut self, app_state: &mut AppState<'_>) {
+        let _ui = ui_viewport::activate(self.ui_viewport);
         self.save_active_profile(app_state);
-        set_ui_scale(UI_SCALE_DEFAULT);
         self.cancel_network_test();
         self.pending_tick_batches.clear();
         self.sim_ticker = 0;
@@ -2856,7 +2718,7 @@ impl Scene for GameScene {
     ///
     /// `Some(SceneType)` to trigger a scene transition, or `None` to stay.
     fn handle_event(&mut self, app_state: &mut AppState<'_>, event: &Event) -> Option<SceneType> {
-        self.sync_ui_scale(app_state.settings.ui_scale);
+        let _ui = ui_viewport::activate(self.ui_viewport);
         // Window close button: ask for confirmation like the in-game Quit button.
         if let Event::Quit { .. } = event {
             self.settings_panel.show_quit_confirm();
@@ -2912,9 +2774,16 @@ impl Scene for GameScene {
             Event::MouseMotion { x, y, .. } => {
                 self.mouse_x = *x;
                 self.mouse_y = *y;
+                (self.mouse_fx, self.mouse_fy) = precise_pointer(app_state.pointer_logical, *x, *y);
             }
             _ => {}
         }
+        let event_pointer = match event {
+            Event::MouseButtonDown { x, y, .. } | Event::MouseButtonUp { x, y, .. } => {
+                precise_pointer(app_state.pointer_logical, *x, *y)
+            }
+            _ => (self.mouse_fx, self.mouse_fy),
+        };
 
         match event {
             Event::MouseButtonDown { mouse_btn, .. } => {
@@ -2946,7 +2815,7 @@ impl Scene for GameScene {
             self.mouse_y,
             self.effective_key_modifiers(),
         ) {
-            let ui_event = scale_ui_event(ui_event);
+            let ui_event = self.ui_event_to_ui_space(ui_event, event_pointer);
             match self.handle_ui_widget_events(app_state, &ui_event) {
                 net_events::UiHandleResult::SceneChange(sc) => return Some(sc),
                 net_events::UiHandleResult::Consumed => {
@@ -2954,7 +2823,6 @@ impl Scene for GameScene {
                 }
                 net_events::UiHandleResult::NotConsumed => {}
             }
-            self.sync_ui_scale(app_state.settings.ui_scale);
         }
 
         // --- Keyboard bindings (suppressed while typing in a text field, unless modifiers are held) ---
@@ -3034,6 +2902,8 @@ impl Scene for GameScene {
     ///
     /// `Some(SceneType)` if a disconnect or exit was signalled, otherwise `None`.
     fn update(&mut self, app_state: &mut AppState<'_>, dt: Duration) -> Option<SceneType> {
+        let _ui = ui_viewport::activate(self.ui_viewport);
+        self.refresh_ui_viewport(app_state);
         if let Some(scene) = self.poll_high_index_mouse_buttons(app_state) {
             return Some(scene);
         }
@@ -3070,13 +2940,11 @@ impl Scene for GameScene {
         self.poll_network_test_result(app_state);
         self.poll_log_upload_result(app_state);
 
-        self.sync_ui_scale(app_state.settings.ui_scale);
-
         // --- Right-side HUD button fade ---
         {
             let dt_secs = dt.as_secs_f32();
-            let (ui_mx, _) = world_to_ui_point(self.mouse_x, self.mouse_y);
-            if ui_mx > ui_width() as i32 - HUD_FADE_ZONE_WIDTH {
+            let (ui_mx, _) = self.mouse_ui();
+            if ui_mx > self.ui_viewport.width() as i32 - HUD_FADE_ZONE_WIDTH {
                 self.hud_btn_idle_elapsed = 0.0;
                 self.hud_btn_fade_t = (self.hud_btn_fade_t + dt_secs / HUD_FADE_IN_SECS).min(1.0);
             } else {
@@ -3140,11 +3008,13 @@ impl Scene for GameScene {
             // Override mouse_x/mouse_y so all existing consumers use the virtual cursor
             self.mouse_x = self.vcursor_x as i32;
             self.mouse_y = self.vcursor_y as i32;
+            self.mouse_fx = self.vcursor_x;
+            self.mouse_fy = self.vcursor_y;
 
             // Dispatch a synthetic MouseMove so widgets see hover state
             // changes from the virtual cursor (left stick) just like they
             // would from a real mouse.
-            let (ux, uy) = world_to_ui_point(self.mouse_x, self.mouse_y);
+            let (ux, uy) = self.mouse_ui();
             let synthetic_move = UiEvent::MouseMove { x: ux, y: uy };
             // A MouseMove is not expected to trigger a scene change, but
             // handle it defensively without returning early — the rest of
@@ -3267,7 +3137,7 @@ impl Scene for GameScene {
         app_state: &mut AppState<'_>,
         canvas: &mut Canvas<Window>,
     ) -> Result<(), String> {
-        self.sync_ui_scale(app_state.settings.ui_scale);
+        let _ui = ui_viewport::activate(self.ui_viewport);
         canvas.set_draw_color(Color::RGB(0, 0, 0));
         canvas.clear();
         self.world_interpolator
@@ -3356,7 +3226,7 @@ impl Scene for GameScene {
         // Switch canvas & font DPI scale into the decoupled UI coordinate
         // space (`(TARGET_WIDTH / ui_scale) × (TARGET_HEIGHT / ui_scale)`)
         // so HUD elements render at higher resolution over the 960×540 world.
-        let active_ui_scale = ui_scale();
+        let active_ui_scale = self.ui_viewport.scale();
         let (prev_scale_x, prev_scale_y) = canvas.scale();
         let prev_dpi_scale = text_engine.dpi_scale();
         let _ = canvas.set_scale(

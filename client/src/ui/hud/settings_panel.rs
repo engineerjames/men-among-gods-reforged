@@ -29,6 +29,7 @@ use crate::ui::widgets::label::Label;
 use crate::ui::widgets::slider::Slider;
 use crate::ui::widgets::text_input::TextInput;
 use crate::ui::widgets::title_bar::{TITLE_BAR_H, TitleBar, clamp_to_viewport};
+use crate::ui_viewport::DisplayMetrics;
 
 use super::autoloot_settings_panel::{AL_PANEL_H, AutolootSettingsSubPanel};
 
@@ -469,12 +470,15 @@ impl DisplaySettingsSubPanel {
         self.btn_close.set_hovered(f == Some(15));
     }
 
-    /// Updates the UI Scale slider's dynamic minimum and enabled state so it
-    /// can never drop below `1.0` physical pixel per bitmap-font pixel.
-    fn sync_ui_scale_bounds(&mut self) {
-        let min_scale = crate::constants::min_ui_scale();
-        self.sld_ui_scale.set_min(min_scale);
-        let adjustable = min_scale < crate::constants::UI_SCALE_MAX - 0.005;
+    /// Restricts the UI Scale slider to the crisp scales the display supports
+    /// and disables it when only one scale is available.
+    ///
+    /// # Arguments
+    ///
+    /// * `steps` - Allowed UI scales for the current display (ascending).
+    fn sync_ui_scale_steps(&mut self, steps: &[f32]) {
+        self.sld_ui_scale.set_snap_points(steps);
+        let adjustable = steps.len() > 1;
         self.sld_ui_scale.set_enabled(adjustable);
         if !adjustable {
             self.ui_scale_adjusting = false;
@@ -504,7 +508,7 @@ impl DisplaySettingsSubPanel {
         self.chk_weather.set_checked(data.weather_enabled);
         self.sld_weather_intensity.set_value(data.weather_intensity);
         self.sld_weather_intensity.set_enabled(data.weather_enabled);
-        self.sync_ui_scale_bounds();
+        self.sync_ui_scale_steps(&data.ui_scale_steps);
         if !self.sld_ui_scale.is_dragging() {
             self.sld_ui_scale.set_value(data.ui_scale);
         }
@@ -840,7 +844,6 @@ impl DisplaySettingsSubPanel {
         if !self.visible {
             return Ok(());
         }
-        self.sync_ui_scale_bounds();
 
         draw_sub_panel_frame(ctx, &self.bounds, SUB_PANEL_BG, BORDER_COLOR)?;
         self.title_bar.render(ctx)?;
@@ -2370,6 +2373,9 @@ pub struct SettingsPanelData {
     pub weather_intensity: f32,
     /// In-game HUD scale factor (`0.5..=1.0`).
     pub ui_scale: f32,
+    /// Crisp UI scales the current display supports (ascending). The UI Scale
+    /// slider snaps to these and is disabled when there is only one.
+    pub ui_scale_steps: Vec<f32>,
     /// Whether overhead player names are shown.
     pub show_names: bool,
     /// Whether overhead health percentages are shown.
@@ -2415,6 +2421,21 @@ pub struct SettingsPanelData {
 }
 
 impl SettingsPanelData {
+    /// Fills the display-dependent fields (available UI scales) from the
+    /// current frame's display metrics.
+    ///
+    /// # Arguments
+    ///
+    /// * `metrics` - Display metrics published by the main loop.
+    ///
+    /// # Returns
+    ///
+    /// * The updated snapshot.
+    pub fn with_display_metrics(mut self, metrics: DisplayMetrics) -> Self {
+        self.ui_scale_steps = metrics.allowed_ui_scales();
+        self
+    }
+
     /// Builds a snapshot from persisted settings, with no live diagnostics
     /// (ping/profiler) data.
     ///
@@ -2433,6 +2454,7 @@ impl SettingsPanelData {
             weather_enabled: settings.weather_enabled,
             weather_intensity: settings.weather_intensity,
             ui_scale: settings.ui_scale,
+            ui_scale_steps: vec![crate::constants::UI_SCALE_MAX],
             show_names: settings.show_names,
             show_health_pct: settings.show_proz,
             show_danger_glyphs: settings.show_danger_glyphs,
@@ -2772,6 +2794,49 @@ impl SettingsPanel {
         self.sub_mouse.sync_state(&data.mouse_modifier_bindings);
         self.sub_autoloot
             .sync_state(data.autoloot_enabled, &data.autoloot);
+    }
+
+    /// Updates the UI Scale slider's allowed values (e.g. after the window
+    /// moved to a display with a different density) and snaps it to the
+    /// effective scale.
+    ///
+    /// # Arguments
+    ///
+    /// * `steps` - Allowed UI scales for the current display (ascending).
+    /// * `ui_scale` - The user's UI-scale preference.
+    pub fn sync_ui_scale(&mut self, steps: &[f32], ui_scale: f32) {
+        self.sub_display.sync_ui_scale_steps(steps);
+        if !self.sub_display.sld_ui_scale.is_dragging() {
+            self.sub_display.sld_ui_scale.set_value(ui_scale);
+        }
+    }
+
+    /// Lists named, clickable regions for the UI automation driver.
+    ///
+    /// # Returns
+    ///
+    /// * `settings_display` (the Display category button) while the panel is
+    ///   visible, plus `settings_ui_scale_min` / `settings_ui_scale_max` (the
+    ///   two ends of the UI Scale slider track) while the Display sub-panel
+    ///   is open. Empty when hidden.
+    pub fn automation_targets(&self) -> Vec<(&'static str, Bounds)> {
+        if !self.visible {
+            return Vec::new();
+        }
+        let mut targets = vec![("settings_display", *self.btn_display.bounds())];
+        if self.active_sub_panel == Some(SettingsSubPanel::Display) {
+            let track = self.sub_display.sld_ui_scale.track_bounds();
+            let end_x = track.x + track.width as i32 - 1;
+            targets.push((
+                "settings_ui_scale_min",
+                Bounds::new(track.x, track.y, 1, track.height),
+            ));
+            targets.push((
+                "settings_ui_scale_max",
+                Bounds::new(end_x, track.y, 1, track.height),
+            ));
+        }
+        targets
     }
 
     /// Updates the ping readout label.
@@ -3372,6 +3437,7 @@ mod tests {
             weather_enabled: true,
             weather_intensity: 0.75,
             ui_scale: 1.0,
+            ui_scale_steps: vec![0.5, 1.0],
             show_names: true,
             show_health_pct: true,
             show_danger_glyphs: true,
@@ -3523,6 +3589,39 @@ mod tests {
         assert_eq!(resp, EventResponse::Consumed);
         assert_eq!(panel.active_sub_panel, Some(SettingsSubPanel::Display));
         assert!(panel.sub_display.visible);
+    }
+
+    #[test]
+    fn ui_scale_automation_targets_select_extreme_steps() {
+        let mut panel = make_panel();
+        assert!(panel.automation_targets().is_empty());
+        panel.toggle();
+        panel.sync_state(&make_data());
+        let find = |panel: &SettingsPanel, name: &str| {
+            crate::automation::find_target(&panel.automation_targets(), name)
+                .map(|b| crate::automation::bounds_center(&b))
+        };
+        assert!(find(&panel, "settings_ui_scale_min").is_none());
+
+        let (x, y) = find(&panel, "settings_display").unwrap();
+        panel.handle_event(&left_click(x, y));
+        panel.take_actions();
+
+        for (name, expected) in [
+            ("settings_ui_scale_min", 0.5),
+            ("settings_ui_scale_max", 1.0),
+        ] {
+            let (x, y) = find(&panel, name).unwrap();
+            panel.handle_event(&left_mouse_down(x, y));
+            panel.handle_event(&left_click(x, y));
+            let actions = panel.take_actions();
+            assert!(
+                actions
+                    .iter()
+                    .any(|a| matches!(a, WidgetAction::SetUiScale(v) if *v == expected)),
+                "{name}: {actions:?}"
+            );
+        }
     }
 
     #[test]

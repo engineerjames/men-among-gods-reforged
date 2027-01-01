@@ -43,6 +43,9 @@ pub struct Slider {
     /// When `true`, renders `value * 100` as the percentage readout instead of
     /// normalizing `(value - min) / (max - min)` into `0%..100%`.
     direct_percent: bool,
+    /// Optional ascending list of values the slider is restricted to. Empty
+    /// means the slider is continuous between `min` and `max`.
+    snap_points: Vec<f32>,
 }
 
 impl Slider {
@@ -75,6 +78,7 @@ impl Slider {
             active: false,
             enabled: true,
             direct_percent: false,
+            snap_points: Vec::new(),
         }
     }
 
@@ -99,11 +103,61 @@ impl Slider {
         self.value
     }
 
-    /// Updates the slider's minimum bound and clamps the current value to
-    /// `[min, max]` without marking the slider changed.
-    pub fn set_min(&mut self, min: f32) {
-        self.min = min.min(self.max);
-        self.value = self.value.clamp(self.min, self.max);
+    /// Restricts the slider to a set of discrete values.
+    ///
+    /// Points are clamped to `[min, max]`, sorted and de-duplicated. The
+    /// current value snaps to the nearest point without marking the slider
+    /// changed. Passing the points already in use is a no-op.
+    ///
+    /// # Arguments
+    ///
+    /// * `points` - Allowed values; an empty slice makes the slider continuous.
+    pub fn set_snap_points(&mut self, points: &[f32]) {
+        let mut pts: Vec<f32> = points
+            .iter()
+            .filter(|p| p.is_finite())
+            .map(|p| p.clamp(self.min, self.max))
+            .collect();
+        pts.sort_by(f32::total_cmp);
+        pts.dedup_by(|a, b| (*a - *b).abs() <= f32::EPSILON);
+        if pts == self.snap_points {
+            return;
+        }
+        self.snap_points = pts;
+        self.value = self.snap(self.value);
+    }
+
+    /// Returns the snap points currently in use (empty when continuous).
+    ///
+    /// # Returns
+    ///
+    /// * Ascending list of allowed values.
+    pub fn snap_points(&self) -> &[f32] {
+        &self.snap_points
+    }
+
+    /// Clamps `value` to `[min, max]` and snaps it to the nearest snap point.
+    ///
+    /// # Arguments
+    ///
+    /// * `value` - Candidate value.
+    ///
+    /// # Returns
+    ///
+    /// * The clamped value, or the nearest snap point (ties go to the larger).
+    fn snap(&self, value: f32) -> f32 {
+        let v = value.clamp(self.min, self.max);
+        self.snap_points
+            .iter()
+            .copied()
+            .reduce(|best, p| {
+                if (p - v).abs() <= (best - v).abs() {
+                    p
+                } else {
+                    best
+                }
+            })
+            .unwrap_or(v)
     }
 
     /// Sets the slider value without triggering the changed flag.
@@ -112,9 +166,10 @@ impl Slider {
     ///
     /// # Arguments
     ///
-    /// * `value` - New value, clamped to `[min, max]`.
+    /// * `value` - New value, clamped to `[min, max]` and snapped to the
+    ///   nearest snap point when any are set.
     pub fn set_value(&mut self, value: f32) {
-        self.value = value.clamp(self.min, self.max);
+        self.value = self.snap(value);
     }
 
     /// Returns `true` once if the value changed since the last call.
@@ -143,13 +198,31 @@ impl Slider {
 
     /// Adjusts the slider value by `delta`, clamping to `[min, max]`.
     ///
-    /// Sets the changed flag if the value actually moved.
+    /// With snap points set, moves to the next snap point in the direction of
+    /// `delta` instead. Sets the changed flag if the value actually moved.
     ///
     /// # Arguments
     ///
     /// * `delta` - Amount to add (positive = increase, negative = decrease).
     pub fn adjust_by(&mut self, delta: f32) {
-        let new_val = (self.value + delta).clamp(self.min, self.max);
+        let new_val = if self.snap_points.is_empty() {
+            (self.value + delta).clamp(self.min, self.max)
+        } else if delta > 0.0 {
+            self.snap_points
+                .iter()
+                .copied()
+                .find(|&p| p > self.value + f32::EPSILON)
+                .unwrap_or(self.value)
+        } else if delta < 0.0 {
+            self.snap_points
+                .iter()
+                .rev()
+                .copied()
+                .find(|&p| p < self.value - f32::EPSILON)
+                .unwrap_or(self.value)
+        } else {
+            self.value
+        };
         if (new_val - self.value).abs() > f32::EPSILON {
             self.value = new_val;
             self.changed = true;
@@ -206,12 +279,30 @@ impl Slider {
         (track_x_start, track_x_end, track_y_center)
     }
 
+    /// Returns the clickable track area (excluding the label and value text).
+    ///
+    /// Clicking its left edge selects the minimum value and its right edge
+    /// the maximum, which automation scripts use to pick extreme values.
+    ///
+    /// # Returns
+    ///
+    /// * Bounds spanning the track horizontally and the slider vertically.
+    pub fn track_bounds(&self) -> Bounds {
+        let (x_start, x_end, _) = self.track_geometry();
+        Bounds::new(
+            x_start,
+            self.bounds.y,
+            (x_end - x_start).max(1) as u32,
+            self.bounds.height,
+        )
+    }
+
     /// Converts an absolute X coordinate to a slider value.
     fn x_to_value(&self, x: i32) -> f32 {
         let (x_start, x_end, _) = self.track_geometry();
         let track_w = (x_end - x_start).max(1) as f32;
         let t = ((x - x_start) as f32 / track_w).clamp(0.0, 1.0);
-        self.min + t * (self.max - self.min)
+        self.snap(self.min + t * (self.max - self.min))
     }
 }
 
@@ -513,5 +604,51 @@ mod tests {
         });
         assert_eq!(resp, EventResponse::Consumed);
         assert!(s.was_changed());
+    }
+
+    #[test]
+    fn snap_points_restrict_value_and_clicks() {
+        let mut s = Slider::new(Bounds::new(0, 0, 200, 16), "UI", 0.5, 1.0, 0.8, 0);
+        s.set_snap_points(&[1.0, 0.5, 0.75]);
+        assert_eq!(s.snap_points(), &[0.5, 0.75, 1.0]);
+        assert_eq!(s.value(), 0.75);
+        assert!(!s.was_changed());
+
+        s.set_value(0.6);
+        assert_eq!(s.value(), 0.5);
+
+        let (x_start, _, _) = s.track_geometry();
+        s.handle_event(&UiEvent::MouseClick {
+            x: x_start + 1,
+            y: 8,
+            button: MouseButton::Left,
+            modifiers: KeyModifiers::default(),
+        });
+        assert_eq!(s.value(), 0.5);
+        s.handle_event(&UiEvent::MouseClick {
+            x: 199,
+            y: 8,
+            button: MouseButton::Left,
+            modifiers: KeyModifiers::default(),
+        });
+        assert_eq!(s.value(), 1.0);
+        assert!(s.was_changed());
+    }
+
+    #[test]
+    fn adjust_by_steps_between_snap_points() {
+        let mut s = Slider::new(Bounds::new(0, 0, 200, 16), "UI", 0.5, 1.0, 1.0, 0);
+        s.set_snap_points(&[0.5, 2.0 / 3.0, 1.0]);
+        s.adjust_by(-0.05);
+        assert!((s.value() - 2.0 / 3.0).abs() < 1e-6);
+        assert!(s.was_changed());
+        s.adjust_by(-0.05);
+        assert_eq!(s.value(), 0.5);
+        s.adjust_by(-0.05);
+        assert_eq!(s.value(), 0.5);
+        assert!(s.was_changed());
+        assert!(!s.was_changed());
+        s.adjust_by(0.05);
+        assert!((s.value() - 2.0 / 3.0).abs() < 1e-6);
     }
 }

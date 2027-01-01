@@ -1,139 +1,150 @@
 use crate::{
+    constants::{TARGET_HEIGHT_INT, TARGET_WIDTH_INT},
     preferences::{self, CharacterIdentity, CharacterSettings, Settings, WindowLayout},
     state::AppState,
-    ui::widget::{HudPanel, Widget},
-    ui::widgets::title_bar::clamp_to_viewport,
+    ui::widget::{Bounds, Widget},
 };
 
-use super::{GameScene, UiAnchors};
+use super::{GameScene, UiAnchors, ui_layout::PanelPlacements};
 
 impl GameScene {
-    /// Returns the default top-left position for the skills panel.
-    fn default_hud_panel_position() -> (i32, i32) {
-        let anchors = UiAnchors::current();
-        let x = anchors.hud_center_x - super::SKILLS_PANEL_W as i32 / 2;
-        let y = anchors.panel_bottom - super::SKILLS_PANEL_H as i32;
-        (x, y)
-    }
-
-    /// Returns the default top-left position for the settings panel.
-    fn default_settings_panel_position() -> (i32, i32) {
-        let anchors = UiAnchors::current();
-        let x = anchors.hud_center_x - super::HUD_PANEL_W as i32 / 2;
-        let y = anchors.panel_bottom - super::SETTINGS_PANEL_H as i32;
-        (x, y)
-    }
-
-    /// Returns the default top-left position for the inventory panel.
-    fn default_inventory_panel_position() -> (i32, i32) {
-        let anchors = UiAnchors::current();
-        let x = anchors.hud_center_x - super::INV_PANEL_W as i32 / 2;
-        let y = anchors.panel_bottom - super::INV_PANEL_H as i32;
-        (x, y)
-    }
-
-    /// Returns the default complete chat-window bounds.
-    fn default_chat_window_layout() -> WindowLayout {
-        let anchors = UiAnchors::current();
-        WindowLayout {
-            x: anchors.chatbox_x,
-            y: anchors.chatbox_y,
-            width: super::CHATBOX_W,
-            height: super::CHATBOX_H,
-        }
-    }
-
-    /// Returns the default expanded minimap-window position.
-    fn default_minimap_window_position() -> (i32, i32) {
-        let anchors = UiAnchors::current();
-        let (button_cx, button_cy) = crate::ui::hud::button_bar::HudButtonBar::panel_center(
-            anchors.hud_btn_cx,
-            anchors.hud_btn_bottom_cy,
-            super::HUD_BTN_SPACING,
-            HudPanel::Minimap,
-        )
-        .expect("HUD button bar must include the minimap button");
-        let widget = crate::ui::hud::minimap_widget::MinimapWidget::new(
-            button_cx,
-            button_cy,
-            super::HUD_BUTTON_RADIUS,
-        );
-        widget.expanded_position()
-    }
-
-    /// Restores all profile-scoped HUD panels to their default positions.
+    /// Restores all profile-scoped HUD panels to their default positions in
+    /// the current UI viewport and resets their placements.
     fn reset_character_panel_positions(&mut self) {
-        let anchors = UiAnchors::current();
-        let (skills_x, skills_y) = Self::default_hud_panel_position();
-        self.skills_panel.set_position(skills_x, skills_y);
-        let (settings_x, settings_y) = Self::default_settings_panel_position();
-        self.settings_panel.set_position(settings_x, settings_y);
-
-        let (inventory_x, inventory_y) = Self::default_inventory_panel_position();
-        self.inventory_panel.set_position(inventory_x, inventory_y);
-
-        let chat = Self::default_chat_window_layout();
-        self.chat_box
-            .set_window_bounds(crate::ui::widget::Bounds::new(
-                chat.x,
-                chat.y,
-                chat.width,
-                chat.height,
-            ));
-        let (minimap_x, minimap_y) = Self::default_minimap_window_position();
-        self.minimap_widget
-            .set_expanded_position(minimap_x, minimap_y);
+        let a = UiAnchors::for_viewport(self.ui_viewport);
+        let (x, y) = a.skills_panel_pos();
+        self.skills_panel.set_position(x, y);
+        let (x, y) = a.settings_panel_pos();
+        self.settings_panel.set_position(x, y);
+        let (x, y) = a.inventory_panel_pos();
+        self.inventory_panel.set_position(x, y);
+        self.chat_box.set_window_bounds(a.chat_bounds());
+        let (x, y) = a.minimap_window_pos();
+        self.minimap_widget.set_expanded_position(x, y);
         // Reposition only: recreating the compass would drop its quest target.
-        let default_compass =
-            crate::ui::hud::compass::Compass::new(anchors.compass_cx, anchors.compass_cy);
-        self.compass
-            .set_position(default_compass.bounds().x, default_compass.bounds().y);
-        self.helper_window
-            .set_position(anchors.helper_window_x, anchors.helper_window_y);
+        let (x, y) = a.compass_pos();
+        self.compass.set_position(x, y);
+        let (x, y) = a.helper_window_pos();
+        self.helper_window.set_position(x, y);
+
+        let announcement = self.panel_placements.announcement;
+        self.panel_placements = PanelPlacements::defaults(&a);
+        self.panel_placements.announcement = announcement;
     }
 
     /// Applies any saved per-character panel positions on top of the defaults.
     ///
+    /// Saved positions are expressed in the UI viewport recorded in
+    /// [`CharacterSettings::layout_ui_size`]; each one is re-anchored to its
+    /// nearest viewport edge/centre and resolved into the current viewport,
+    /// so a layout saved at one UI scale loads sensibly at another.
+    ///
     /// Missing saved positions intentionally leave the corresponding widget at
     /// its default location, which prevents another character's panel layout
     /// from leaking into the current session.
+    ///
+    /// # Arguments
+    ///
+    /// * `settings` - The character's saved settings.
     fn apply_character_panel_positions(&mut self, settings: &CharacterSettings) {
         self.reset_character_panel_positions();
 
-        if let Some((x, y)) = settings.inventory_panel_pos {
-            let b = self.inventory_panel.bounds();
-            let (cx, cy) = clamp_to_viewport(x, y, b.width, b.height);
-            self.inventory_panel.set_position(cx, cy);
+        let saved_ui = settings
+            .layout_ui_size
+            .filter(|&(w, h)| w > 0 && h > 0)
+            .unwrap_or((TARGET_WIDTH_INT, TARGET_HEIGHT_INT));
+        let sa = UiAnchors::for_size(saved_ui.0, saved_ui.1);
+        let na = UiAnchors::for_viewport(self.ui_viewport);
+        let now_ui = na.size();
+
+        macro_rules! apply_saved {
+            ($saved:expr, $widget:expr, $placement:expr, $default:ident) => {
+                if let Some(pos) = $saved {
+                    let b = *$widget.bounds();
+                    let (x, y) = $placement.place(
+                        pos,
+                        (b.width, b.height),
+                        sa.$default(),
+                        saved_ui,
+                        na.$default(),
+                        now_ui,
+                    );
+                    $widget.set_position(x, y);
+                    let b = *$widget.bounds();
+                    $placement.settle((b.x, b.y));
+                }
+            };
         }
-        if let Some((x, y)) = settings.skills_panel_pos {
-            let b = self.skills_panel.bounds();
-            let (cx, cy) = clamp_to_viewport(x, y, b.width, b.height);
-            self.skills_panel.set_position(cx, cy);
-        }
-        if let Some((x, y)) = settings.settings_panel_pos {
-            let b = self.settings_panel.bounds();
-            let (cx, cy) = clamp_to_viewport(x, y, b.width, b.height);
-            self.settings_panel.set_position(cx, cy);
-        }
+
+        apply_saved!(
+            settings.inventory_panel_pos,
+            self.inventory_panel,
+            self.panel_placements.inventory,
+            inventory_panel_pos
+        );
+        apply_saved!(
+            settings.skills_panel_pos,
+            self.skills_panel,
+            self.panel_placements.skills,
+            skills_panel_pos
+        );
+        apply_saved!(
+            settings.settings_panel_pos,
+            self.settings_panel,
+            self.panel_placements.settings,
+            settings_panel_pos
+        );
+        apply_saved!(
+            settings.compass_pos,
+            self.compass,
+            self.panel_placements.compass,
+            compass_pos
+        );
+        apply_saved!(
+            settings.helper_window_pos,
+            self.helper_window,
+            self.panel_placements.helper,
+            helper_window_pos
+        );
+
         if let Some(layout) = settings.chat_window {
+            // Let the chat box normalise the saved size first (minimums and
+            // viewport fit), then place it with that size.
+            self.chat_box.set_window_bounds(Bounds::new(
+                layout.x,
+                layout.y,
+                layout.width,
+                layout.height,
+            ));
+            let size = (self.chat_box.bounds().width, self.chat_box.bounds().height);
+            let sc = sa.chat_bounds();
+            let nc = na.chat_bounds();
+            let (x, y) = self.panel_placements.chat.place(
+                (layout.x, layout.y),
+                size,
+                (sc.x, sc.y),
+                saved_ui,
+                (nc.x, nc.y),
+                now_ui,
+            );
             self.chat_box
-                .set_window_bounds(crate::ui::widget::Bounds::new(
-                    layout.x,
-                    layout.y,
-                    layout.width,
-                    layout.height,
-                ));
+                .set_window_bounds(Bounds::new(x, y, size.0, size.1));
+            let chat = *self.chat_box.bounds();
+            self.panel_placements.chat.settle((chat.x, chat.y));
         }
-        if let Some((x, y)) = settings.minimap_window_pos {
+        if let Some(pos) = settings.minimap_window_pos {
+            let (x, y) = self.panel_placements.minimap.place(
+                pos,
+                self.minimap_widget.expanded_size(),
+                sa.minimap_window_pos(),
+                saved_ui,
+                na.minimap_window_pos(),
+                now_ui,
+            );
             self.minimap_widget.set_expanded_position(x, y);
-        }
-        if let Some((x, y)) = settings.compass_pos {
-            let b = self.compass.bounds();
-            let (cx, cy) = clamp_to_viewport(x, y, b.width, b.height);
-            self.compass.set_position(cx, cy);
-        }
-        if let Some((x, y)) = settings.helper_window_pos {
-            self.helper_window.set_position(x, y);
+            self.panel_placements
+                .minimap
+                .settle(self.minimap_widget.expanded_position());
         }
     }
 
@@ -151,7 +162,9 @@ impl GameScene {
         // Always start from a clean per-character state so unconfigured
         // characters do not inherit another character's bindings or HUD layout.
         app_state.settings = preferences::load_settings(identity);
-        self.sync_ui_scale(app_state.settings.ui_scale);
+        // The profile may carry a different UI scale; switch to it before
+        // converting the saved positions into the resulting viewport.
+        self.refresh_ui_viewport(app_state);
         self.apply_character_panel_positions(&app_state.settings.character);
         self.helper_window
             .set_key_bindings(&app_state.settings.character.key_bindings);
@@ -196,6 +209,7 @@ impl GameScene {
         snapshot.character.compass_pos = Some((self.compass.bounds().x, self.compass.bounds().y));
         snapshot.character.helper_window_pos =
             Some((self.helper_window.bounds().x, self.helper_window.bounds().y));
+        snapshot.character.layout_ui_size = Some(self.ui_viewport.size());
 
         Some(snapshot)
     }
@@ -223,6 +237,13 @@ impl GameScene {
 mod tests {
     use super::*;
     use crate::preferences::Settings;
+    use crate::ui::widgets::title_bar::clamp_to_viewport;
+    use crate::ui_viewport::UiViewport;
+
+    /// Top-left position of a widget's bounds.
+    fn pos(b: &Bounds) -> (i32, i32) {
+        (b.x, b.y)
+    }
 
     #[test]
     fn apply_character_panel_positions_resets_missing_saved_positions_to_defaults() {
@@ -232,7 +253,7 @@ mod tests {
         scene.settings_panel.set_position(500, 400);
         scene
             .chat_box
-            .set_window_bounds(crate::ui::widget::Bounds::new(40, 50, 500, 240));
+            .set_window_bounds(Bounds::new(40, 50, 500, 240));
         scene.minimap_widget.set_expanded_position(20, 30);
         scene.compass.set_position(5, 5);
         scene.helper_window.set_position(5, 5);
@@ -244,62 +265,65 @@ mod tests {
 
         scene.apply_character_panel_positions(&settings);
 
+        let a = UiAnchors::for_size(TARGET_WIDTH_INT, TARGET_HEIGHT_INT);
         assert_eq!(*scene.compass.bounds(), *GameScene::new().compass.bounds());
         assert_eq!(
             *scene.helper_window.bounds(),
             *GameScene::new().helper_window.bounds()
         );
-        assert_eq!(
-            (
-                scene.inventory_panel.bounds().x,
-                scene.inventory_panel.bounds().y
-            ),
-            (12, 34)
-        );
-        assert_eq!(
-            (scene.skills_panel.bounds().x, scene.skills_panel.bounds().y),
-            GameScene::default_hud_panel_position()
-        );
-        assert_eq!(
-            (
-                scene.settings_panel.bounds().x,
-                scene.settings_panel.bounds().y
-            ),
-            GameScene::default_settings_panel_position()
-        );
-        let chat = GameScene::default_chat_window_layout();
-        assert_eq!(
-            *scene.chat_box.bounds(),
-            crate::ui::widget::Bounds::new(chat.x, chat.y, chat.width, chat.height)
-        );
+        assert_eq!(pos(scene.inventory_panel.bounds()), (12, 34));
+        assert_eq!(pos(scene.skills_panel.bounds()), a.skills_panel_pos());
+        assert_eq!(pos(scene.settings_panel.bounds()), a.settings_panel_pos());
+        assert_eq!(*scene.chat_box.bounds(), a.chat_bounds());
         assert_eq!(
             scene.minimap_widget.expanded_position(),
-            GameScene::default_minimap_window_position()
+            a.minimap_window_pos()
         );
     }
 
     #[test]
     fn default_panel_positions_match_new_scene_layout() {
         let scene = GameScene::new();
+        let a = UiAnchors::for_size(TARGET_WIDTH_INT, TARGET_HEIGHT_INT);
 
+        assert_eq!(pos(scene.skills_panel.bounds()), a.skills_panel_pos());
+        assert_eq!(pos(scene.settings_panel.bounds()), a.settings_panel_pos());
+        assert_eq!(pos(scene.inventory_panel.bounds()), a.inventory_panel_pos());
         assert_eq!(
-            (scene.skills_panel.bounds().x, scene.skills_panel.bounds().y),
-            GameScene::default_hud_panel_position()
+            scene.minimap_widget.expanded_position(),
+            a.minimap_window_pos()
         );
-        assert_eq!(
-            (
-                scene.settings_panel.bounds().x,
-                scene.settings_panel.bounds().y
-            ),
-            GameScene::default_settings_panel_position()
-        );
-        assert_eq!(
-            (
-                scene.inventory_panel.bounds().x,
-                scene.inventory_panel.bounds().y
-            ),
-            GameScene::default_inventory_panel_position()
-        );
+    }
+
+    #[test]
+    fn saved_layout_converts_between_ui_sizes() {
+        let large = UiAnchors::for_size(1920, 1080);
+        let native = UiAnchors::for_size(TARGET_WIDTH_INT, TARGET_HEIGHT_INT);
+        let mut scene = GameScene::new();
+        let inv_w = scene.inventory_panel.bounds().width as i32;
+        // Skills at the large default; inventory 10px from the right edge.
+        let settings = CharacterSettings {
+            skills_panel_pos: Some(large.skills_panel_pos()),
+            inventory_panel_pos: Some((1920 - inv_w - 10, 20)),
+            layout_ui_size: Some((1920, 1080)),
+            ..CharacterSettings::default()
+        };
+
+        scene.apply_character_panel_positions(&settings);
+
+        assert_eq!(pos(scene.skills_panel.bounds()), native.skills_panel_pos());
+        assert_eq!(pos(scene.inventory_panel.bounds()), (960 - inv_w - 10, 20));
+    }
+
+    #[test]
+    fn defaults_follow_the_active_ui_viewport() {
+        let mut scene = GameScene::new();
+        scene.apply_ui_viewport(UiViewport::from_scale(0.5));
+        let _ui = crate::ui_viewport::activate(scene.ui_viewport);
+        scene.apply_character_panel_positions(&CharacterSettings::default());
+        assert_eq!(scene.ui_viewport.size(), (1920, 1080));
+        let large = UiAnchors::for_size(1920, 1080);
+        assert_eq!(pos(scene.skills_panel.bounds()), large.skills_panel_pos());
     }
 
     #[test]

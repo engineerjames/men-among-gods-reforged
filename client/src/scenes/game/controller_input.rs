@@ -448,7 +448,7 @@ impl GameScene {
                     self.shift_held = self.lb_held;
                     self.ctrl_held = self.rb_held;
 
-                    let (ux, uy) = crate::constants::world_to_ui_point(self.mouse_x, self.mouse_y);
+                    let (ux, uy) = self.mouse_ui();
                     let ui_event = UiEvent::MouseClick {
                         x: ux,
                         y: uy,
@@ -486,7 +486,7 @@ impl GameScene {
                     self.shift_held = self.lb_held;
                     self.ctrl_held = self.rb_held;
 
-                    let (ux, uy) = crate::constants::world_to_ui_point(self.mouse_x, self.mouse_y);
+                    let (ux, uy) = self.mouse_ui();
                     let ui_event = UiEvent::MouseClick {
                         x: ux,
                         y: uy,

@@ -67,6 +67,12 @@ pub struct CharacterSettings {
     /// Saved top-left position of the helper window, or `None` for default.
     #[serde(default)]
     pub helper_window_pos: Option<(i32, i32)>,
+    /// UI viewport size `(width, height)` the saved panel positions above are
+    /// expressed in. Used to convert them when the profile is loaded at a
+    /// different UI scale; `None` (older profiles) means the native
+    /// `960 × 540` layout.
+    #[serde(default)]
+    pub layout_ui_size: Option<(u32, u32)>,
     /// Keyboard bindings mapping game actions to key combinations.
     #[serde(default)]
     pub key_bindings: KeyBindings,
@@ -104,6 +110,7 @@ impl Default for CharacterSettings {
             minimap_window_pos: None,
             compass_pos: None,
             helper_window_pos: None,
+            layout_ui_size: None,
             key_bindings: KeyBindings::default(),
             controller_bindings: ControllerBindings::default(),
             mouse_modifier_bindings: MouseModifierBindings::default(),
@@ -336,9 +343,10 @@ fn global_settings_only(settings: &Settings) -> Settings {
         lighting_mode: settings.lighting_mode,
         weather_enabled: settings.weather_enabled,
         weather_intensity: settings.weather_intensity.clamp(0.0, 1.0),
-        ui_scale: settings
-            .ui_scale
-            .clamp(crate::constants::UI_SCALE_MIN, crate::constants::UI_SCALE_MAX),
+        ui_scale: settings.ui_scale.clamp(
+            crate::constants::UI_SCALE_MIN,
+            crate::constants::UI_SCALE_MAX,
+        ),
         master_volume: settings.master_volume.clamp(0.0, 1.0),
         hide: settings.hide,
         show_names: settings.show_names,
