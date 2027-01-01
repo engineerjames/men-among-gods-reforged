@@ -9,13 +9,13 @@ use crate::traits::Class;
 
 // Layer 1 — root (no-prerequisites)
 // This is the more warrior-oriented starting talent.
-const GUNPOWDER_FLASH: TalentRef = TalentRef {
+pub const GUNPOWDER_FLASH: TalentRef = TalentRef {
     layer: 1,
     mask: 0b0000_0010,
 };
 
 // This is the more sorcerer-oriented starting talent.
-const PARASITE: TalentRef = TalentRef {
+pub const PARASITE: TalentRef = TalentRef {
     layer: 1,
     mask: 0b0000_0001,
 };
