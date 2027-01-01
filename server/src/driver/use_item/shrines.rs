@@ -1210,6 +1210,15 @@ mod tests {
             for &(change, template_id, expected_kindred, expected_skill) in cases {
                 install_character_template(gs, template_id, expected_kindred, expected_skill);
                 gs.characters[cn].kindred = traits::KIN_MALE as i32;
+                gs.characters[cn].future1 = [0; 25];
+                if template_id == 547 {
+                    gs.characters[cn].future1
+                        [talent_trees::mercenary::GUNPOWDER_FLASH.layer as usize] |=
+                        talent_trees::mercenary::GUNPOWDER_FLASH.mask;
+                } else if template_id == 546 {
+                    gs.characters[cn].future1[talent_trees::mercenary::PARASITE.layer as usize] |=
+                        talent_trees::mercenary::PARASITE.mask;
+                }
                 for attr in [AT_AGIL, AT_STREN, AT_WILL, AT_INT] {
                     gs.characters[cn].attrib[attr as usize][0] = 90;
                 }
@@ -1257,6 +1266,8 @@ mod tests {
             gs.characters[cn].kindred = (traits::KIN_MERCENARY | traits::KIN_MALE) as i32;
             gs.characters[cn].attrib[AT_AGIL as usize][0] = 60;
             gs.characters[cn].attrib[AT_STREN as usize][0] = 60;
+            gs.characters[cn].future1[talent_trees::mercenary::GUNPOWDER_FLASH.layer as usize] |=
+                talent_trees::mercenary::GUNPOWDER_FLASH.mask;
             gs.characters[cn].citem = potion as u32;
 
             assert!(!shrine_of_change(gs, cn, 0));
@@ -1265,6 +1276,51 @@ mod tests {
             assert_eq!(
                 gs.characters[cn].kindred,
                 (traits::KIN_WARRIOR | traits::KIN_MALE) as i32
+            );
+        });
+    }
+
+    #[test]
+    fn class_promotions_reject_characters_without_a_talent_path() {
+        with_test_gs(|gs| {
+            let (cn, _nr) = add_test_player(gs);
+            gs.characters[cn].kindred = (traits::KIN_MERCENARY | traits::KIN_MALE) as i32;
+
+            change_to_warrior(gs, cn);
+            assert_eq!(
+                gs.characters[cn].kindred,
+                (traits::KIN_MERCENARY | traits::KIN_MALE) as i32
+            );
+
+            change_to_sorcerer(gs, cn);
+            assert_eq!(
+                gs.characters[cn].kindred,
+                (traits::KIN_MERCENARY | traits::KIN_MALE) as i32
+            );
+        });
+    }
+
+    #[test]
+    fn class_promotions_reject_the_opposite_talent_path() {
+        with_test_gs(|gs| {
+            let (cn, _nr) = add_test_player(gs);
+            gs.characters[cn].kindred = (traits::KIN_MERCENARY | traits::KIN_MALE) as i32;
+
+            gs.characters[cn].future1[talent_trees::mercenary::PARASITE.layer as usize] |=
+                talent_trees::mercenary::PARASITE.mask;
+            change_to_warrior(gs, cn);
+            assert_eq!(
+                gs.characters[cn].kindred,
+                (traits::KIN_MERCENARY | traits::KIN_MALE) as i32
+            );
+
+            gs.characters[cn].future1 = [0; 25];
+            gs.characters[cn].future1[talent_trees::mercenary::GUNPOWDER_FLASH.layer as usize] |=
+                talent_trees::mercenary::GUNPOWDER_FLASH.mask;
+            change_to_sorcerer(gs, cn);
+            assert_eq!(
+                gs.characters[cn].kindred,
+                (traits::KIN_MERCENARY | traits::KIN_MALE) as i32
             );
         });
     }
