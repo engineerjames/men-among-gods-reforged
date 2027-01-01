@@ -9,7 +9,7 @@ use core::constants::{
 };
 use core::skills::{SK_IMMUN, SK_RESIST};
 use core::string_operations::c_string_to_str;
-use core::traits;
+use core::{talent_trees, traits};
 
 /// Handles the legacy `use_shrine` item-use hook.
 ///
@@ -811,6 +811,34 @@ pub fn change_to_archharakim(gs: &mut GameState, cn: usize) {
 ///
 /// * Panics if any legacy id or index parameter used by `change_to_warrior` is outside the corresponding game-state collection.
 pub fn change_to_warrior(gs: &mut GameState, cn: usize) {
+    let is_sorc_build = talent_trees::is_talent_slot_spent(
+        &gs.characters[cn].future1,
+        talent_trees::mercenary::PARASITE,
+    );
+
+    let is_warrior_build = talent_trees::is_talent_slot_spent(
+        &gs.characters[cn].future1,
+        talent_trees::mercenary::GUNPOWDER_FLASH,
+    );
+
+    if !is_warrior_build {
+        // No path chosen at all - or perhaps the talents were recently reset?
+        if !is_sorc_build {
+            gs.do_character_log(cn,
+                core::types::FontColor::Red,
+                "Those who have not chosen their path in life are not suited for the life of a Warrior.\n",
+            );
+            return;
+        }
+
+        gs.do_character_log(
+            cn,
+            core::types::FontColor::Red,
+            "You have chosen a different path; the Warrior's life is not for you.\n",
+        );
+        return;
+    }
+
     // Check agility requirement
     let agility = gs.characters[cn].attrib[AT_AGIL as usize][0];
     if agility < 60 {
@@ -865,6 +893,34 @@ pub fn change_to_warrior(gs: &mut GameState, cn: usize) {
 ///
 /// * Panics if any legacy id or index parameter used by `change_to_sorcerer` is outside the corresponding game-state collection.
 pub fn change_to_sorcerer(gs: &mut GameState, cn: usize) {
+    let is_sorc_build = talent_trees::is_talent_slot_spent(
+        &gs.characters[cn].future1,
+        talent_trees::mercenary::PARASITE,
+    );
+
+    let is_warrior_build = talent_trees::is_talent_slot_spent(
+        &gs.characters[cn].future1,
+        talent_trees::mercenary::GUNPOWDER_FLASH,
+    );
+
+    if !is_sorc_build {
+        // No path chosen at all - or perhaps the talents were recently reset?
+        if !is_warrior_build {
+            gs.do_character_log(cn,
+                core::types::FontColor::Red,
+                "Those who have not chosen their path in life are not suited for the life of a Sorceror.\n",
+            );
+            return;
+        }
+
+        gs.do_character_log(
+            cn,
+            core::types::FontColor::Red,
+            "You have chosen a different path; the Sorceror's life is not for you.\n",
+        );
+        return;
+    }
+
     // Check willpower requirement
     let willpower = gs.characters[cn].attrib[AT_WILL as usize][0];
     if willpower < 60 {
