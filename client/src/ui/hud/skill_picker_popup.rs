@@ -186,8 +186,8 @@ impl SkillPickerPopup {
     /// Only skills that the player has actually learned (level > 0) are
     /// shown.  Unlearned skills are hidden to avoid confusing the player.
     ///
-    /// The popup is positioned so that it stays within the screen bounds
-    /// (`TARGET_WIDTH_INT` × `TARGET_HEIGHT_INT`).
+    /// The popup is positioned so that it stays within the active UI viewport
+    /// (`crate::ui_viewport::active()`).
     ///
     /// # Arguments
     ///

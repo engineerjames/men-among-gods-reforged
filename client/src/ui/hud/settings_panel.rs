@@ -4203,14 +4203,14 @@ mod tests {
     fn set_position_recenters_and_clamps_sub_panels_and_quit_dialog() {
         let mut panel = make_panel();
         panel.toggle();
-        panel.show_quit_dialog();
+        panel.show_quit_confirm();
 
         // Move the settings panel to the top-left corner; taller sub-panels
         // (Display, Autoloot) and the quit dialog must stay clamped inside the
         // native 960x540 viewport rather than drifting off-screen.
         panel.set_position(0, 0);
 
-        let (vw, vh) = crate::ui_viewport::current_size();
+        let (vw, vh) = crate::ui_viewport::active().size();
         for sub_bounds in [
             panel.sub_display.bounds,
             panel.sub_diagnostics.bounds,

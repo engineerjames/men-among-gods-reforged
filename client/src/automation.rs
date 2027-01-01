@@ -494,7 +494,7 @@ pub fn bounds_center(bounds: &Bounds) -> (i32, i32) {
 ///
 /// * `(x, y)` in logical world pixels.
 pub fn ui_to_world(point: (i32, i32), ui_scale: f32) -> (f32, f32) {
-    (point.0 as f32 * ui_scale, point.1 as f32 * ui_scale)
+    crate::ui_viewport::UiViewport::from_scale(ui_scale).ui_to_world(point.0, point.1)
 }
 
 /// Rounds a sub-pixel world point to the integer coordinates carried by SDL

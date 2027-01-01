@@ -832,13 +832,8 @@ impl<'ttf, 'tc> TextEngine<'ttf, 'tc> {
     pub fn sync_dpi_scale_from_canvas(&mut self, canvas: &Canvas<Window>) -> Result<f32, String> {
         let (out_w, out_h) = canvas.output_size()?;
         let (logical_w, logical_h) = canvas.logical_size();
-        let scale = compute_canvas_dpi_scale(
-            out_w,
-            out_h,
-            logical_w,
-            logical_h,
-            canvas.integer_scale(),
-        );
+        let scale =
+            compute_canvas_dpi_scale(out_w, out_h, logical_w, logical_h, canvas.integer_scale());
         self.set_dpi_scale(scale);
         Ok(self.dpi_scale)
     }

@@ -394,13 +394,14 @@ fn main() -> Result<(), String> {
                 }
                 // --------------------------------------------------------------
 
-                let (event, pointer_logical) = dpi_scaling::adjust_mouse_event_for_hidpi_with_pointer(
-                    event,
-                    canvas.window(),
-                    constants::TARGET_WIDTH,
-                    constants::TARGET_HEIGHT,
-                    app_state.settings.pixel_perfect_scaling,
-                );
+                let (event, pointer_logical) =
+                    dpi_scaling::adjust_mouse_event_for_hidpi_with_pointer(
+                        event,
+                        canvas.window(),
+                        constants::TARGET_WIDTH,
+                        constants::TARGET_HEIGHT,
+                        app_state.settings.pixel_perfect_scaling,
+                    );
                 app_state.pointer_logical = pointer_logical;
 
                 scene_manager.handle_event(&mut app_state, &event);
@@ -540,8 +541,11 @@ fn main() -> Result<(), String> {
                 let scale = target.scale();
                 app_state.render_scale = scale;
                 app_state.text_engine.set_dpi_scale(scale as f32);
-                let exact =
-                    frame_target::blit_is_exact(scale, presentation.view_w, constants::TARGET_WIDTH);
+                let exact = frame_target::blit_is_exact(
+                    scale,
+                    presentation.view_w,
+                    constants::TARGET_WIDTH,
+                );
                 if let Err(err) = target.render_frame(&mut canvas, viewport, exact, |c| {
                     scene_manager.render_world(&mut app_state, c);
                     Ok(())

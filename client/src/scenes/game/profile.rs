@@ -5,7 +5,10 @@ use crate::{
     ui::widget::{Bounds, Widget},
 };
 
-use super::{GameScene, UiAnchors, ui_layout::PanelPlacements};
+use super::{
+    GameScene, UiAnchors,
+    ui_layout::{PanelPlacements, ResizableSize},
+};
 
 impl GameScene {
     /// Restores all profile-scoped HUD panels to their default positions in
@@ -18,6 +21,10 @@ impl GameScene {
         self.settings_panel.set_position(x, y);
         let (x, y) = a.inventory_panel_pos();
         self.inventory_panel.set_position(x, y);
+        let (x, y) = a.talent_panel_pos();
+        self.talent_panel.set_position(x, y);
+        let (x, y) = a.journal_panel_pos();
+        self.journal_panel.set_position(x, y);
         self.chat_box.set_window_bounds(a.chat_bounds());
         let (x, y) = a.minimap_window_pos();
         self.minimap_widget.set_expanded_position(x, y);
@@ -108,29 +115,31 @@ impl GameScene {
         );
 
         if let Some(layout) = settings.chat_window {
-            // Let the chat box normalise the saved size first (minimums and
-            // viewport fit), then place it with that size.
-            self.chat_box.set_window_bounds(Bounds::new(
-                layout.x,
-                layout.y,
-                layout.width,
-                layout.height,
-            ));
-            let size = (self.chat_box.bounds().width, self.chat_box.bounds().height);
+            let preferred = (
+                layout.width.max(crate::ui::hud::chat_box::CHAT_MIN_W),
+                layout.height.max(crate::ui::hud::chat_box::CHAT_MIN_H),
+            );
+            self.panel_placements.chat_size = ResizableSize::new(preferred);
+            let saved_size = (preferred.0.min(saved_ui.0), preferred.1.min(saved_ui.1));
+            let now_size = (preferred.0.min(now_ui.0), preferred.1.min(now_ui.1));
             let sc = sa.chat_bounds();
             let nc = na.chat_bounds();
-            let (x, y) = self.panel_placements.chat.place(
+            let (x, y) = self.panel_placements.chat.place_resized(
                 (layout.x, layout.y),
-                size,
+                saved_size,
+                now_size,
                 (sc.x, sc.y),
                 saved_ui,
                 (nc.x, nc.y),
                 now_ui,
             );
             self.chat_box
-                .set_window_bounds(Bounds::new(x, y, size.0, size.1));
+                .set_window_bounds(Bounds::new(x, y, preferred.0, preferred.1));
             let chat = *self.chat_box.bounds();
             self.panel_placements.chat.settle((chat.x, chat.y));
+            self.panel_placements
+                .chat_size
+                .settle((chat.width, chat.height));
         }
         if let Some(pos) = settings.minimap_window_pos {
             let (x, y) = self.panel_placements.minimap.place(
@@ -375,6 +384,28 @@ mod tests {
         assert_ne!(
             scene.minimap_widget.expanded_position(),
             (i32::MAX, i32::MAX)
+        );
+    }
+
+    #[test]
+    fn reset_character_panel_positions_restores_talent_and_journal_panels() {
+        let mut scene = GameScene::new();
+        let a = UiAnchors::for_viewport(scene.ui_viewport);
+        scene.talent_panel.set_position(12, 34);
+        scene.journal_panel.set_position(56, 78);
+
+        scene.reset_character_panel_positions();
+
+        assert_eq!(
+            (scene.talent_panel.bounds().x, scene.talent_panel.bounds().y),
+            a.talent_panel_pos()
+        );
+        assert_eq!(
+            (
+                scene.journal_panel.bounds().x,
+                scene.journal_panel.bounds().y
+            ),
+            a.journal_panel_pos()
         );
     }
 }

@@ -321,6 +321,18 @@ impl UiViewport {
     pub fn ui_to_world(&self, x: i32, y: i32) -> (f32, f32) {
         (x as f32 * self.scale, y as f32 * self.scale)
     }
+
+    /// Returns the maximum logical world-space pointer position that maps to
+    /// the bottom-right UI pixel `(width - 1, height - 1)` while keeping the
+    /// integer world coordinate within `0..TARGET_WIDTH_INT` ×
+    /// `0..TARGET_HEIGHT_INT`.
+    ///
+    /// # Returns
+    ///
+    /// * `(max_x, max_y)` in logical world pixels.
+    pub fn max_world_pointer(&self) -> (f32, f32) {
+        self.ui_to_world(self.width as i32 - 1, self.height as i32 - 1)
+    }
 }
 
 impl Default for UiViewport {
@@ -521,6 +533,21 @@ mod tests {
                 let (wx, wy) = vp.ui_to_world(x, x / 2);
                 assert_eq!(vp.world_to_ui(wx, wy), (x, x / 2), "scale {s}");
             }
+        }
+    }
+
+    #[test]
+    fn max_world_pointer_reaches_bottom_right_ui_pixel_within_world_bounds() {
+        for s in [0.5, 2.0 / 3.0, 0.75, 0.8, 1.0] {
+            let vp = UiViewport::from_scale(s);
+            let (max_x, max_y) = vp.max_world_pointer();
+            assert_eq!(
+                vp.world_to_ui(max_x, max_y),
+                (vp.width() as i32 - 1, vp.height() as i32 - 1),
+                "scale {s}"
+            );
+            assert_eq!(max_x as i32, TARGET_WIDTH_INT as i32 - 1, "scale {s}");
+            assert_eq!(max_y as i32, TARGET_HEIGHT_INT as i32 - 1, "scale {s}");
         }
     }
 

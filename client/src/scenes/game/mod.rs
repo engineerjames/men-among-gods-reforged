@@ -1026,20 +1026,10 @@ impl GameScene {
         let _ui = ui_viewport::activate(ui_viewport);
         let anchors = UiAnchors::for_viewport(ui_viewport);
         let placements = ui_layout::PanelPlacements::defaults(&anchors);
-        let mut keyboard = OnScreenKeyboard::new();
-        let keyboard_x = (anchors.ui_w as i32 - keyboard.bounds().width as i32) / 2;
-        let keyboard_y =
-            anchors.ui_h as i32 - keyboard.bounds().height as i32 - SkillBar::height() as i32 - 8;
-        keyboard.set_position(keyboard_x, keyboard_y);
+        let keyboard = OnScreenKeyboard::new();
 
-        // Compute spell-effect icon positions:
-        // - Positive icons start at the first skill-bar slot's x position.
-        // - Negative icons right-align with the weapon/armor panel.
         let weapon_armor_panel =
             WeaponArmorPanel::new(anchors.weapon_armor_x, anchors.weapon_armor_y, HUD_PANEL_BG);
-        let wap_bounds = weapon_armor_panel.bounds();
-        let negative_right_x = wap_bounds.x + wap_bounds.width as i32;
-
         let hud_buttons = HudButtonBar::new(
             anchors.hud_btn_cx,
             anchors.hud_btn_bottom_cy,
@@ -1049,7 +1039,7 @@ impl GameScene {
         let (minimap_cx, minimap_cy) = anchors.minimap_button_center();
         let at = |(x, y): (i32, i32), w: u32, h: u32| Bounds::new(x, y, w, h);
 
-        Self {
+        let mut scene = Self {
             weapon_armor_panel,
             rank_sigil: RankSigil::new(RANK_SIGIL_X, RANK_SIGIL_Y, HUD_PANEL_BG),
             chat_box: ChatBox::new(
@@ -1113,7 +1103,7 @@ impl GameScene {
             vitality_bars: VitalityChevrons::new(anchors.vitality_x, anchors.vitality_y),
             spell_effect_icons: SpellEffectIcons::new(
                 anchors.positive_icons_x,
-                negative_right_x,
+                anchors.weapon_armor_x,
                 anchors.vitality_x,
                 anchors.vitality_y,
             ),
@@ -1205,7 +1195,9 @@ impl GameScene {
             last_light_update: None,
             smooth_lighting_failed: false,
             light_epoch: Instant::now(),
-        }
+        };
+        scene.layout_fixed_widgets(&anchors);
+        scene
     }
 
     /// Returns the pointer position in UI pixels, derived from the
@@ -2174,7 +2166,12 @@ impl GameScene {
             return Ok(());
         }
         if show_positions {
-            let text = format!("({},{})", self.mouse_x, self.mouse_y);
+            let (ux, uy) = self.mouse_ui();
+            let text = if self.ui_viewport == UiViewport::NATIVE {
+                format!("({ux},{uy})")
+            } else {
+                format!("W({},{}) UI({ux},{uy})", self.mouse_x, self.mouse_y)
+            };
             return self.draw_cursor_helper_text(canvas, gfx, &text);
         }
         // Show the rank name as a tooltip when hovering the rank sigil.
@@ -2771,19 +2768,16 @@ impl Scene for GameScene {
                 }
                 _ => {}
             },
-            Event::MouseMotion { x, y, .. } => {
+            Event::MouseMotion { x, y, .. }
+            | Event::MouseButtonDown { x, y, .. }
+            | Event::MouseButtonUp { x, y, .. } => {
                 self.mouse_x = *x;
                 self.mouse_y = *y;
                 (self.mouse_fx, self.mouse_fy) = precise_pointer(app_state.pointer_logical, *x, *y);
             }
             _ => {}
         }
-        let event_pointer = match event {
-            Event::MouseButtonDown { x, y, .. } | Event::MouseButtonUp { x, y, .. } => {
-                precise_pointer(app_state.pointer_logical, *x, *y)
-            }
-            _ => (self.mouse_fx, self.mouse_fy),
-        };
+        let event_pointer = (self.mouse_fx, self.mouse_fy);
 
         match event {
             Event::MouseButtonDown { mouse_btn, .. } => {
@@ -3001,9 +2995,12 @@ impl Scene for GameScene {
             self.vcursor_x += norm_x * CURSOR_SPEED * dt_secs;
             self.vcursor_y += norm_y * CURSOR_SPEED * dt_secs;
 
-            // Clamp to viewport
-            self.vcursor_x = self.vcursor_x.clamp(0.0, TARGET_WIDTH_INT as f32 - 1.0);
-            self.vcursor_y = self.vcursor_y.clamp(0.0, TARGET_HEIGHT_INT as f32 - 1.0);
+            // Clamp to the active UI viewport's reachable world bounds so
+            // every UI pixel (including the right/bottom edge at <1.0 scale)
+            // is reachable while keeping integer world coordinates in bounds.
+            let (max_x, max_y) = self.ui_viewport.max_world_pointer();
+            self.vcursor_x = self.vcursor_x.clamp(0.0, max_x);
+            self.vcursor_y = self.vcursor_y.clamp(0.0, max_y);
 
             // Override mouse_x/mouse_y so all existing consumers use the virtual cursor
             self.mouse_x = self.vcursor_x as i32;

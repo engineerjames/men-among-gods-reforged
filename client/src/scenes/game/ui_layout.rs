@@ -265,6 +265,39 @@ impl PanelPlacement {
     }
 
     /// Re-anchors a panel at `pos` in the `from_ui` viewport and resolves it
+    /// into the `to_ui` viewport, allowing the panel's size to change between
+    /// viewports (for example a resizable chat window clamped to fit).
+    ///
+    /// # Arguments
+    ///
+    /// * `pos` - Panel top-left in the `from_ui` viewport.
+    /// * `from_size` - Panel `(width, height)` in `from_ui`.
+    /// * `to_size` - Panel `(width, height)` in `to_ui`.
+    /// * `from_default` - The panel's default position in `from_ui`.
+    /// * `from_ui` - Viewport size `pos` is expressed in.
+    /// * `to_default` - The panel's default position in `to_ui`.
+    /// * `to_ui` - Target viewport size.
+    ///
+    /// # Returns
+    ///
+    /// * The clamped top-left position in `to_ui`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn place_resized(
+        &mut self,
+        pos: (i32, i32),
+        from_size: (u32, u32),
+        to_size: (u32, u32),
+        from_default: (i32, i32),
+        from_ui: (u32, u32),
+        to_default: (i32, i32),
+        to_ui: (u32, u32),
+    ) -> (i32, i32) {
+        self.anchor =
+            (pos != from_default).then(|| PanelAnchor::from_rect(pos, from_size, from_ui));
+        self.resolve(to_size, to_default, to_ui)
+    }
+
+    /// Re-anchors a panel at `pos` in the `from_ui` viewport and resolves it
     /// into the `to_ui` viewport.
     ///
     /// # Arguments
@@ -288,8 +321,49 @@ impl PanelPlacement {
         to_default: (i32, i32),
         to_ui: (u32, u32),
     ) -> (i32, i32) {
-        self.anchor = (pos != from_default).then(|| PanelAnchor::from_rect(pos, size, from_ui));
-        self.resolve(size, to_default, to_ui)
+        self.place_resized(pos, size, size, from_default, from_ui, to_default, to_ui)
+    }
+
+    /// Moves a panel from the `prev_ui` to the `next_ui` viewport, accounting
+    /// for a size change between viewports.
+    ///
+    /// # Arguments
+    ///
+    /// * `current` - The panel's live top-left position in `prev_ui`.
+    /// * `prev_size` - Panel `(width, height)` in `prev_ui`.
+    /// * `next_size` - Panel `(width, height)` in `next_ui`.
+    /// * `prev_default` - The panel's default position in `prev_ui`.
+    /// * `prev_ui` - Current viewport size.
+    /// * `next_default` - The panel's default position in `next_ui`.
+    /// * `next_ui` - New viewport size.
+    ///
+    /// # Returns
+    ///
+    /// * The clamped top-left position in `next_ui`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn relayout_resized(
+        &mut self,
+        current: (i32, i32),
+        prev_size: (u32, u32),
+        next_size: (u32, u32),
+        prev_default: (i32, i32),
+        prev_ui: (u32, u32),
+        next_default: (i32, i32),
+        next_ui: (u32, u32),
+    ) -> (i32, i32) {
+        if current != self.placed {
+            self.place_resized(
+                current,
+                prev_size,
+                next_size,
+                prev_default,
+                prev_ui,
+                next_default,
+                next_ui,
+            )
+        } else {
+            self.resolve(next_size, next_default, next_ui)
+        }
     }
 
     /// Moves a panel from the `prev_ui` to the `next_ui` viewport.
@@ -315,11 +389,15 @@ impl PanelPlacement {
         next_default: (i32, i32),
         next_ui: (u32, u32),
     ) -> (i32, i32) {
-        if current != self.placed {
-            self.place(current, size, prev_default, prev_ui, next_default, next_ui)
-        } else {
-            self.resolve(size, next_default, next_ui)
-        }
+        self.relayout_resized(
+            current,
+            size,
+            size,
+            prev_default,
+            prev_ui,
+            next_default,
+            next_ui,
+        )
     }
 
     /// Records the position a widget actually settled at after the layout
@@ -346,6 +424,66 @@ impl PanelPlacement {
     }
 }
 
+/// Tracks a resizable panel's preferred `(width, height)` across UI-viewport
+/// size changes so temporary viewport clamping is reversible.
+///
+/// Mirrors [`PanelPlacement`]: `placed` is the `(width, height)` last applied
+/// by layout; a differing live size means the player resized the panel since,
+/// so `preferred` is updated. Untouched panels retain `preferred` even when
+/// clamped to fit a smaller viewport, restoring the original size when the UI
+/// grows back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ResizableSize {
+    preferred: (u32, u32),
+    placed: (u32, u32),
+}
+
+impl ResizableSize {
+    /// Creates size tracking for a panel at its initial `(width, height)`.
+    ///
+    /// # Arguments
+    ///
+    /// * `size` - Initial `(width, height)` in UI pixels.
+    ///
+    /// # Returns
+    ///
+    /// * A new [`ResizableSize`].
+    pub(super) const fn new(size: (u32, u32)) -> Self {
+        Self {
+            preferred: size,
+            placed: size,
+        }
+    }
+
+    /// Resolves the preferred `(width, height)` for the next viewport,
+    /// adopting `current` first if the user resized the panel since the last
+    /// layout pass.
+    ///
+    /// # Arguments
+    ///
+    /// * `current` - The widget's live `(width, height)` before relayout.
+    ///
+    /// # Returns
+    ///
+    /// * Preferred `(width, height)` before clamping to the target viewport.
+    pub(super) fn relayout(&mut self, current: (u32, u32)) -> (u32, u32) {
+        if current != self.placed {
+            self.preferred = current;
+        }
+        self.preferred
+    }
+
+    /// Records the actual `(width, height)` the widget settled at after
+    /// viewport clamping.
+    ///
+    /// # Arguments
+    ///
+    /// * `actual` - The widget's live `(width, height)` after relayout.
+    pub(super) fn settle(&mut self, actual: (u32, u32)) {
+        self.placed = actual;
+    }
+}
+
 /// Placements of every movable HUD panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct PanelPlacements {
@@ -355,6 +493,7 @@ pub(super) struct PanelPlacements {
     pub talent: PanelPlacement,
     pub journal: PanelPlacement,
     pub chat: PanelPlacement,
+    pub chat_size: ResizableSize,
     pub compass: PanelPlacement,
     pub helper: PanelPlacement,
     pub minimap: PanelPlacement,
@@ -380,6 +519,7 @@ impl PanelPlacements {
             talent: PanelPlacement::at_default(a.talent_panel_pos()),
             journal: PanelPlacement::at_default(a.journal_panel_pos()),
             chat: PanelPlacement::at_default((chat.x, chat.y)),
+            chat_size: ResizableSize::new((chat.width, chat.height)),
             compass: PanelPlacement::at_default(a.compass_pos()),
             helper: PanelPlacement::at_default(a.helper_window_pos()),
             minimap: PanelPlacement::at_default(a.minimap_window_pos()),
@@ -579,20 +719,36 @@ impl GameScene {
         }
 
         let chat = *self.chat_box.bounds();
+        let desired_chat_size = self
+            .panel_placements
+            .chat_size
+            .relayout((chat.width, chat.height));
+        let next_chat_size = (
+            desired_chat_size
+                .0
+                .clamp(crate::ui::hud::chat_box::CHAT_MIN_W, nu.0),
+            desired_chat_size
+                .1
+                .clamp(crate::ui::hud::chat_box::CHAT_MIN_H, nu.1),
+        );
         let pc = pa.chat_bounds();
         let nc = na.chat_bounds();
-        let (x, y) = self.panel_placements.chat.relayout(
+        let (x, y) = self.panel_placements.chat.relayout_resized(
             (chat.x, chat.y),
             (chat.width, chat.height),
+            next_chat_size,
             (pc.x, pc.y),
             pu,
             (nc.x, nc.y),
             nu,
         );
         self.chat_box
-            .set_window_bounds(Bounds::new(x, y, chat.width, chat.height));
+            .set_window_bounds(Bounds::new(x, y, next_chat_size.0, next_chat_size.1));
         let chat = *self.chat_box.bounds();
         self.panel_placements.chat.settle((chat.x, chat.y));
+        self.panel_placements
+            .chat_size
+            .settle((chat.width, chat.height));
 
         let (mx, my) = self.minimap_widget.expanded_position();
         let size = self.minimap_widget.expanded_size();
@@ -703,5 +859,42 @@ mod tests {
                 assert!(pos.1 + size.1 as i32 <= h as i32, "{pos:?} in {w}x{h}");
             }
         }
+    }
+
+    #[test]
+    fn chat_box_size_restores_after_temporary_viewport_shrink() {
+        let mut scene = GameScene::new();
+        let large = UiViewport::from_scale(0.5);
+        let small = UiViewport::NATIVE;
+
+        scene.apply_ui_viewport(large);
+        scene
+            .chat_box
+            .set_window_bounds(Bounds::new(20, 20, 1200, 600));
+        assert_eq!(
+            (
+                scene.chat_box.bounds().width,
+                scene.chat_box.bounds().height
+            ),
+            (1200, 600)
+        );
+
+        scene.apply_ui_viewport(small);
+        assert_eq!(
+            (
+                scene.chat_box.bounds().width,
+                scene.chat_box.bounds().height
+            ),
+            (960, 540)
+        );
+
+        scene.apply_ui_viewport(large);
+        assert_eq!(
+            (
+                scene.chat_box.bounds().width,
+                scene.chat_box.bounds().height
+            ),
+            (1200, 600)
+        );
     }
 }
