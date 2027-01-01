@@ -33,6 +33,7 @@
 //! | `screenshot <path>` | Save the next presented frame as PNG. |
 //! | `log <text...>` | Write a line to the client log. |
 //! | `quit` | Exit the client. |
+//! | `auto_accept_certs` | Trust changed loopback (`127.0.0.1`/`localhost`) server certificates without the "certificate changed" dialog (applied when the script loads, wherever it appears). |
 //! | `repeat <count>` … `end` | Run the enclosed lines `count` times (nestable; unrolled at load time). |
 //!
 //! Targets are `@name` or `@<scene>.name`; each scene lists its own names via
@@ -70,6 +71,26 @@ pub const SCRIPT_ENV_VAR: &str = "MAG_AUTOMATION_SCRIPT";
 
 /// Default `wait_scene` timeout.
 const DEFAULT_SCENE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Proof that the caller is the UI automation driver.
+///
+/// The field is private to this module, so only automation code can build
+/// one. Automation-only escape hatches (e.g.
+/// [`crate::cert_trust::enable_auto_trust_changed_certs`]) take it as a
+/// parameter so nothing else in the client can call them.
+pub(crate) struct AutomationCapability(());
+
+impl AutomationCapability {
+    /// Creates a capability for unit tests in other modules.
+    ///
+    /// # Returns
+    ///
+    /// * A new [`AutomationCapability`].
+    #[cfg(test)]
+    pub(crate) fn for_tests() -> Self {
+        Self(())
+    }
+}
 
 /// Where a mouse command should land.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -122,6 +143,8 @@ pub enum Command {
     Log(String),
     /// Exit the client.
     Quit,
+    /// Trust changed server certificates for the whole run (applied at load).
+    AutoAcceptCerts,
 }
 
 /// A command together with its 1-based source line for error reporting.
@@ -194,6 +217,15 @@ impl AutomationDriver {
             path.display(),
             instructions.len()
         );
+        // Applied at load so it also covers TLS connections made before the
+        // first command runs (e.g. the login screen's server status poll).
+        if instructions
+            .iter()
+            .any(|i| i.command == Command::AutoAcceptCerts)
+        {
+            log::warn!("Automation: auto-accepting changed server certificates");
+            crate::cert_trust::enable_auto_trust_changed_certs(&AutomationCapability(()));
+        }
         Ok(Self::from_instructions(path.to_path_buf(), instructions))
     }
 
@@ -388,6 +420,7 @@ impl AutomationDriver {
                 scenes.request_scene_change(SceneType::Exit, app_state);
                 Ok(true)
             }
+            Command::AutoAcceptCerts => Ok(true),
         }
     }
 
@@ -883,6 +916,7 @@ fn parse_command(tokens: &[String]) -> Result<Command, String> {
         }
         "log" => Ok(Command::Log(args.join(" "))),
         "quit" => Ok(Command::Quit),
+        "auto_accept_certs" => Ok(Command::AutoAcceptCerts),
         other => Err(format!("unknown command `{other}`")),
     }
 }
@@ -983,6 +1017,7 @@ profile 15
 action custom a b
 screenshot /tmp/shot.png
 log done
+auto_accept_certs
 quit
 ";
         let parsed = parse_script(src, no_env).unwrap();
@@ -1037,6 +1072,7 @@ quit
                 },
                 Command::Screenshot(PathBuf::from("/tmp/shot.png")),
                 Command::Log("done".to_owned()),
+                Command::AutoAcceptCerts,
                 Command::Quit,
             ]
         );

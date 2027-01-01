@@ -18,6 +18,10 @@
 # Variables (provided by perf_client.sh): MAG_AUTO_USERNAME, MAG_AUTO_PASSWORD,
 # MAG_AUTO_EMAIL, MAG_AUTO_CHARACTER, MAG_AUTO_RUN_DIR; MAG_GOD_PASSWORD from .env.
 
+# The local stack serves different self-signed certs for the API and game
+# server on 127.0.0.1; trust changes without the TOFU dialog.
+auto_accept_certs
+
 wait_scene login 30
 wait 1
 
@@ -83,7 +87,8 @@ screenshot ${MAG_AUTO_RUN_DIR}/screens/02-after-diagonal-walks.png
 repeat 3
 click 200 430
 wait 5
-click 760 120
+# x=760 would land in the chat panel (x 656-956, y 4-212).
+click 620 120
 wait 5
 end
 screenshot ${MAG_AUTO_RUN_DIR}/screens/03-after-cross-walks.png

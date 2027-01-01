@@ -4,6 +4,10 @@
 # step; the account must already have at least one character (the first row
 # is auto-selected).
 
+# The local stack serves different self-signed certs for the API and game
+# server on 127.0.0.1; trust changes without the TOFU dialog.
+auto_accept_certs
+
 wait_scene login 30
 wait 1
 
