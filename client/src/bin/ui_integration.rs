@@ -90,7 +90,7 @@ const HUD_BTN_SPACING: u32 = 40;
 /// Left-edge X for positive spell-effect icons (aligned with the first skill-bar slot).
 const SPELL_ICONS_POS_X: i32 = (TARGET_WIDTH_INT as i32 - 500) / 2 + 72;
 /// Right-edge X for negative spell-effect icons.
-const SPELL_ICONS_NEG_RIGHT_X: i32 = TARGET_WIDTH_INT as i32 - 294;
+const SPELL_ICONS_NEG_RIGHT_X: i32 = (TARGET_WIDTH_INT as i32 - 500) / 2 + 436;
 /// Bottom Y for the spell-effect icon demo.
 const SPELL_ICONS_Y: i32 = TARGET_HEIGHT_INT as i32 - 42;
 

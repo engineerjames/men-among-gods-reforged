@@ -1,51 +1,44 @@
 use crate::{
+    constants::viewport_layout,
     preferences::{self, CharacterIdentity, CharacterSettings, Settings, WindowLayout},
     state::AppState,
     ui::widget::{HudPanel, Widget},
     ui::widgets::title_bar::clamp_to_viewport,
 };
 
-use super::GameScene;
+use super::{GameScene, HudAnchors};
 
 impl GameScene {
-    /// Returns the default top-left position for the skills and settings panels.
+    /// Returns the default top-left position for the skills panel.
     fn default_hud_panel_position() -> (i32, i32) {
-        let x = super::HUD_ARC_CENTER_X - super::SKILLS_PANEL_W as i32 / 2;
-        let panel_bottom = super::HUD_ARC_CENTER_Y
-            - super::HUD_ARC_RADIUS as i32
-            - super::HUD_BUTTON_RADIUS as i32
-            - 20;
-        let y = panel_bottom - super::SKILLS_PANEL_H as i32;
+        let anchors = HudAnchors::for_layout(viewport_layout());
+        let x = anchors.hud_center_x - super::SKILLS_PANEL_W as i32 / 2;
+        let y = anchors.panel_bottom - super::SKILLS_PANEL_H as i32;
         (x, y)
     }
 
     /// Returns the default top-left position for the settings panel.
     fn default_settings_panel_position() -> (i32, i32) {
-        let x = super::HUD_ARC_CENTER_X - super::HUD_PANEL_W as i32 / 2;
-        let panel_bottom = super::HUD_ARC_CENTER_Y
-            - super::HUD_ARC_RADIUS as i32
-            - super::HUD_BUTTON_RADIUS as i32
-            - 20;
-        let y = panel_bottom - super::SETTINGS_PANEL_H as i32;
+        let anchors = HudAnchors::for_layout(viewport_layout());
+        let x = anchors.hud_center_x - super::HUD_PANEL_W as i32 / 2;
+        let y = anchors.panel_bottom - super::SETTINGS_PANEL_H as i32;
         (x, y)
     }
 
     /// Returns the default top-left position for the inventory panel.
     fn default_inventory_panel_position() -> (i32, i32) {
-        let x = super::HUD_ARC_CENTER_X - super::INV_PANEL_W as i32 / 2;
-        let panel_bottom = super::HUD_ARC_CENTER_Y
-            - super::HUD_ARC_RADIUS as i32
-            - super::HUD_BUTTON_RADIUS as i32
-            - 20;
-        let y = panel_bottom - super::INV_PANEL_H as i32;
+        let anchors = HudAnchors::for_layout(viewport_layout());
+        let x = anchors.hud_center_x - super::INV_PANEL_W as i32 / 2;
+        let y = anchors.panel_bottom - super::INV_PANEL_H as i32;
         (x, y)
     }
 
     /// Returns the default complete chat-window bounds.
     fn default_chat_window_layout() -> WindowLayout {
+        let anchors = HudAnchors::for_layout(viewport_layout());
         WindowLayout {
-            x: super::CHATBOX_X,
-            y: super::CHATBOX_Y,
+            x: anchors.chatbox_x,
+            y: anchors.chatbox_y,
             width: super::CHATBOX_W,
             height: super::CHATBOX_H,
         }
@@ -53,9 +46,10 @@ impl GameScene {
 
     /// Returns the default expanded minimap-window position.
     fn default_minimap_window_position() -> (i32, i32) {
+        let anchors = HudAnchors::for_layout(viewport_layout());
         let (button_cx, button_cy) = crate::ui::hud::button_bar::HudButtonBar::panel_center(
-            super::HUD_BTN_CX,
-            super::HUD_BTN_BOTTOM_CY,
+            anchors.hud_btn_cx,
+            anchors.hud_btn_bottom_cy,
             super::HUD_BTN_SPACING,
             HudPanel::Minimap,
         )
@@ -70,6 +64,7 @@ impl GameScene {
 
     /// Restores all profile-scoped HUD panels to their default positions.
     fn reset_character_panel_positions(&mut self) {
+        let anchors = HudAnchors::for_layout(viewport_layout());
         let (skills_x, skills_y) = Self::default_hud_panel_position();
         self.skills_panel.set_position(skills_x, skills_y);
         let (settings_x, settings_y) = Self::default_settings_panel_position();
@@ -91,11 +86,11 @@ impl GameScene {
             .set_expanded_position(minimap_x, minimap_y);
         // Reposition only: recreating the compass would drop its quest target.
         let default_compass =
-            crate::ui::hud::compass::Compass::new(super::COMPASS_CX, super::COMPASS_CY);
+            crate::ui::hud::compass::Compass::new(anchors.compass_cx, anchors.compass_cy);
         self.compass
             .set_position(default_compass.bounds().x, default_compass.bounds().y);
         self.helper_window
-            .set_position(super::HELPER_WINDOW_X, super::HELPER_WINDOW_Y);
+            .set_position(anchors.helper_window_x, anchors.helper_window_y);
     }
 
     /// Applies any saved per-character panel positions on top of the defaults.

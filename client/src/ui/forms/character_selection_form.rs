@@ -11,7 +11,6 @@ use std::time::Duration;
 use sdl2::pixels::Color;
 use sdl2::render::BlendMode;
 
-use crate::constants::{TARGET_HEIGHT_INT, TARGET_WIDTH_INT};
 use crate::font_cache;
 use crate::ui::RenderContext;
 use crate::ui::style::{Background, Border};
@@ -148,8 +147,8 @@ impl CharacterSelectionForm {
     ///
     /// A fully-initialised `CharacterSelectionForm`.
     pub fn new() -> Self {
-        let panel_x = (TARGET_WIDTH_INT as i32 - PANEL_W as i32) / 2;
-        let panel_y = (TARGET_HEIGHT_INT as i32 - PANEL_H as i32) / 2;
+        let panel_x = (crate::constants::logical_width() as i32 - PANEL_W as i32) / 2;
+        let panel_y = (crate::constants::logical_height() as i32 - PANEL_H as i32) / 2;
 
         let bounds = Bounds::new(panel_x, panel_y, PANEL_W, PANEL_H);
 
@@ -298,7 +297,7 @@ impl CharacterSelectionForm {
         self.error_text = msg;
         let extra = self.error_extra_height();
         self.bounds.height = PANEL_H + extra;
-        self.bounds.y = (TARGET_HEIGHT_INT as i32 - self.bounds.height as i32) / 2;
+        self.bounds.y = (crate::constants::logical_height() as i32 - self.bounds.height as i32) / 2;
     }
 
     /// Height of the wrapped error beyond the single line the layout already reserves.

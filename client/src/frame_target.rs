@@ -18,9 +18,11 @@ use sdl2::video::{Window, WindowContext};
 /// [`crate::types::map::SUBPIXEL_UNIT`].
 pub const MAX_RENDER_SCALE: u32 = 8;
 
-/// Off-screen frame texture together with the integer scale it was built for.
+/// Off-screen frame texture together with the logical size and integer scale
+/// it was built for.
 pub struct FrameTarget<'tc> {
     texture: Texture<'tc>,
+    logical: (u32, u32),
     scale: u32,
 }
 
@@ -109,7 +111,16 @@ impl<'tc> FrameTarget<'tc> {
             .map_err(|e| e.to_string())?;
         // The frame is opaque; ignore whatever alpha the scenes left behind.
         texture.set_blend_mode(BlendMode::NONE);
-        Ok(Self { texture, scale })
+        Ok(Self {
+            texture,
+            logical,
+            scale,
+        })
+    }
+
+    /// Logical frame size this target was built for.
+    pub fn logical_size(&self) -> (u32, u32) {
+        self.logical
     }
 
     /// Integer supersample factor this target was built for.

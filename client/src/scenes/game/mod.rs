@@ -54,7 +54,7 @@ use crate::ui::keybindings::{KeyBindings, KeybindAction};
 use crate::ui::keymodifiers::KeyModifiers;
 use crate::{
     account_api, cert_trust,
-    constants::{TARGET_HEIGHT_INT, TARGET_WIDTH_INT},
+    constants::{ViewportLayout, viewport_layout},
     gfx_cache::GraphicsCache,
     network::NetworkRuntime,
     player_state::{CompletionSnapshot, PlayerState},
@@ -109,8 +109,8 @@ const HUD_FADE_IN_SECS: f32 = 0.5;
 const HUD_FADE_OUT_DELAY_SECS: f32 = 3.0;
 /// Seconds to fade out from fully opaque to invisible.
 const HUD_FADE_OUT_SECS: f32 = 1.0;
-/// Minimum mouse X position to keep the right-side HUD buttons visible.
-const HUD_FADE_THRESHOLD_X: i32 = 810;
+/// Width in logical pixels of the right-side trigger zone that keeps HUD buttons visible.
+const HUD_FADE_ZONE_WIDTH: i32 = 150;
 
 pub(super) const QSIZE: u32 = 8;
 /// Duration of a diagnostics network-test run.
@@ -496,110 +496,160 @@ pub(super) const MAP_X_TWEAK: i32 = 0;
 /// Optional Y nudge applied after centering (positive = down).
 pub(super) const MAP_Y_TWEAK: i32 = 0;
 
-/// X origin offset that places tile (TILEX/2, TILEY/2) at the horizontal
-/// center of the logical viewport.
-pub(super) const MAP_ORIGIN_X: i32 = (crate::constants::TARGET_WIDTH_INT as i32) / 2
-    - ((TILEX / 2) as i32 * (FLOOR_TILE_WIDTH / 2)
-        + (TILEY / 2) as i32 * (FLOOR_TILE_WIDTH / 2)
-        + FLOOR_TILE_WIDTH)
-    + MAP_X_TWEAK;
-
-/// Y origin offset that places tile (TILEX/2, TILEY/2) at the vertical
-/// center of the logical viewport.
-pub(super) const MAP_ORIGIN_Y: i32 = (crate::constants::TARGET_HEIGHT_INT as i32) / 2
-    - (FLOOR_TILE_HEIGHT / 2)
-    - ((TILEX / 2) as i32 * (FLOOR_TILE_WIDTH / 4) - (TILEY / 2) as i32 * (FLOOR_TILE_WIDTH / 4))
-    + MAP_Y_TWEAK;
-
-const CHATBOX_X: i32 = crate::constants::TARGET_WIDTH_INT as i32 - CHATBOX_W as i32 - 4;
-const CHATBOX_Y: i32 = 4;
 const CHATBOX_W: u32 = 300;
 const CHATBOX_H: u32 = 192 + crate::ui::widgets::title_bar::TITLE_BAR_H as u32;
 
 // ---- HUD button bar layout ---- //
 
-/// X center of the HUD layout (used for panel positioning and rank arc).
-const HUD_ARC_CENTER_X: i32 = crate::constants::TARGET_WIDTH_INT as i32 / 2;
-/// Y center of the HUD layout (bottom edge of the viewport).
-const HUD_ARC_CENTER_Y: i32 = crate::constants::TARGET_HEIGHT_INT as i32;
-/// Legacy arc radius, still used for panel vertical positioning.
-const HUD_ARC_RADIUS: u32 = 60;
 /// Radius of each individual HUD button.
-const HUD_BUTTON_RADIUS: u32 = 16;
-/// X center of the HUD button column (lower-right, aligned with minimap).
-const HUD_BTN_CX: i32 = crate::constants::TARGET_WIDTH_INT as i32 - 30;
-/// Center Y of the bottom-most HUD button (above the mode button).
-const HUD_BTN_BOTTOM_CY: i32 = MODE_BTN_CY - MODE_BTN_RADIUS as i32 - HUD_BUTTON_RADIUS as i32 - 10;
+pub(super) const HUD_BUTTON_RADIUS: u32 = 16;
 /// Vertical spacing between adjacent HUD button centers.
-const HUD_BTN_SPACING: u32 = 40;
+pub(super) const HUD_BTN_SPACING: u32 = 40;
 
 // ---- Skill bar ---- //
 /// Width of each togglable HUD panel.
-const HUD_PANEL_W: u32 = 300;
+pub(super) const HUD_PANEL_W: u32 = 300;
 /// Wider width for the skills panel (extra room for base values).
-const SKILLS_PANEL_W: u32 = 340;
+pub(super) const SKILLS_PANEL_W: u32 = 340;
 /// Taller height for the skills panel (extra room for column headers).
-const SKILLS_PANEL_H: u32 = 264;
+pub(super) const SKILLS_PANEL_H: u32 = 264;
 /// Height of each togglable HUD panel.
 const HUD_PANEL_H: u32 = 250;
 /// Wider width for the inventory panel (two grids + scrollbar + gap).
-const INV_PANEL_W: u32 = 190;
+pub(super) const INV_PANEL_W: u32 = 190;
 /// Taller height for the inventory panel.
-const INV_PANEL_H: u32 = 280;
+pub(super) const INV_PANEL_H: u32 = 280;
 /// Semi-transparent background color shared by all HUD panels.
 const HUD_PANEL_BG: Color = Color::RGBA(10, 10, 30, 180);
 
 // ---- Mode button (lower-right) ---- //
 
-/// X center of the circular speed-mode button.
-const MODE_BTN_CX: i32 = crate::constants::TARGET_WIDTH_INT as i32 - 30;
-/// Y center of the circular speed-mode button.
-const MODE_BTN_CY: i32 = crate::constants::TARGET_HEIGHT_INT as i32 - 30;
 /// Radius of the circular speed-mode button.
 const MODE_BTN_RADIUS: u32 = 18;
 
-// ---- Compass (lower-right, left of the mode button) ---- //
+// ---- Helper window ---- //
 
-/// X center of the compass, just left of the speed-mode button.
-const COMPASS_CX: i32 = MODE_BTN_CX - MODE_BTN_RADIUS as i32 - 28;
-/// Y center of the compass, level with the speed-mode button.
-const COMPASS_CY: i32 = MODE_BTN_CY;
-
-// ---- Helper window (right side, below the chat box) ---- //
-
-/// Default left edge of the helper window, just left of the HUD button column.
-const HELPER_WINDOW_X: i32 = HUD_BTN_CX - HUD_BUTTON_RADIUS as i32 - 8 - HELPER_WINDOW_W as i32;
-/// Default top edge of the helper window, just below the chat box.
-const HELPER_WINDOW_Y: i32 = CHATBOX_Y + CHATBOX_H as i32;
 /// Size (width and height) of the small `?` button next to the skill bar.
 const HELPER_TOGGLE_BTN_SIZE: u32 = 20;
-/// Left edge of the `?` toggle button, just right of the bottom skill bar.
-const HELPER_TOGGLE_BTN_X: i32 =
-    (crate::constants::TARGET_WIDTH_INT as i32 + SkillBar::width() as i32) / 2 - 10;
-/// Top edge of the `?` toggle button, vertically aligned with the skill-bar cells.
-const HELPER_TOGGLE_BTN_Y: i32 = crate::constants::TARGET_HEIGHT_INT as i32 - 21;
 
-// ---- Look panel (center-right) ---- //
+// ---- Look panel ---- //
 
 /// Width of the look panel.
 const LOOK_PANEL_W: u32 = 130;
 /// Height of the look panel.
 const LOOK_PANEL_H: u32 = 260;
-/// X position of the look panel (left side, 4 px margin).
-const LOOK_PANEL_X: i32 = 4;
-/// Y position of the look panel (vertically centered).
-const LOOK_PANEL_Y: i32 = (crate::constants::TARGET_HEIGHT_INT as i32 - LOOK_PANEL_H as i32) / 4;
 
-// ---- Shop panel (centered on screen) ---- //
+// ---- Shop panel (centered in playable world viewport) ---- //
 
 /// Width of the shop panel.
 const SHOP_PANEL_W: u32 = crate::ui::hud::shop_panel::SHOP_PANEL_W;
 /// Height of the shop panel.
 const SHOP_PANEL_H: u32 = crate::ui::hud::shop_panel::SHOP_PANEL_H;
-/// X position of the shop panel (horizontally centered).
-const SHOP_PANEL_X: i32 = (crate::constants::TARGET_WIDTH_INT as i32 - SHOP_PANEL_W as i32) / 2;
-/// Y position of the shop panel (vertically centered).
-const SHOP_PANEL_Y: i32 = (crate::constants::TARGET_HEIGHT_INT as i32 - SHOP_PANEL_H as i32) / 2;
+
+/// Dynamic layout anchors derived from the active [`ViewportLayout`].
+#[derive(Clone, Copy, Debug)]
+pub(super) struct HudAnchors {
+    pub hud_center_x: i32,
+    pub panel_bottom: i32,
+    pub chatbox_x: i32,
+    pub chatbox_y: i32,
+    pub hud_btn_cx: i32,
+    pub hud_btn_bottom_cy: i32,
+    pub mode_btn_cx: i32,
+    pub mode_btn_cy: i32,
+    pub compass_cx: i32,
+    pub compass_cy: i32,
+    pub helper_window_x: i32,
+    pub helper_window_y: i32,
+    pub helper_toggle_btn_x: i32,
+    pub helper_toggle_btn_y: i32,
+    pub look_panel_x: i32,
+    pub look_panel_y: i32,
+    pub shop_panel_x: i32,
+    pub shop_panel_y: i32,
+    pub journal_panel_x: i32,
+    pub journal_panel_y: i32,
+    pub weapon_armor_x: i32,
+    pub weapon_armor_y: i32,
+    pub vitality_x: i32,
+    pub vitality_y: i32,
+    pub rank_line_x: i32,
+    pub rank_line_y: i32,
+    pub skill_bar_x: i32,
+    pub skill_bar_y: i32,
+    pub positive_icons_x: i32,
+}
+
+impl HudAnchors {
+    /// Computes all anchored HUD coordinates for `layout`.
+    pub(super) const fn for_layout(layout: ViewportLayout) -> Self {
+        let w = layout.width as i32;
+        let h = layout.height as i32;
+        let hud_center_x = w / 2;
+        let panel_bottom = layout.world_bottom() as i32 - 8;
+        let chatbox_x = w - CHATBOX_W as i32 - 4;
+        let chatbox_y = layout.world_y as i32 + 4;
+        let mode_btn_cx = w - 30;
+        let mode_btn_cy = h - 30;
+        let hud_btn_cx = w - 30;
+        let hud_btn_bottom_cy =
+            mode_btn_cy - MODE_BTN_RADIUS as i32 - HUD_BUTTON_RADIUS as i32 - 10;
+        let compass_cx = mode_btn_cx - MODE_BTN_RADIUS as i32 - 28;
+        let compass_cy = mode_btn_cy;
+        let helper_window_x = hud_btn_cx - HUD_BUTTON_RADIUS as i32 - 8 - HELPER_WINDOW_W as i32;
+        let helper_window_y = chatbox_y + CHATBOX_H as i32;
+        let skill_bar_x = (w - SkillBar::width() as i32) / 2;
+        let skill_bar_y = h - SkillBar::height() as i32;
+        let helper_toggle_btn_x = (w + SkillBar::width() as i32) / 2 - 10;
+        let helper_toggle_btn_y = h - 21;
+        let look_panel_x = 4;
+        let look_panel_y = layout.world_y as i32 + (layout.world_h as i32 - LOOK_PANEL_H as i32) / 4;
+        let shop_panel_x = layout.world_x as i32 + (layout.world_w as i32 - SHOP_PANEL_W as i32) / 2;
+        let shop_panel_y = layout.world_y as i32 + (layout.world_h as i32 - SHOP_PANEL_H as i32) / 2;
+        let journal_panel_x =
+            layout.world_x as i32 + (layout.world_w as i32 - JOURNAL_PANEL_W as i32) / 2;
+        let journal_panel_y =
+            layout.world_y as i32 + (layout.world_h as i32 - JOURNAL_PANEL_H as i32) / 2;
+        let weapon_armor_x = skill_bar_x + 362;
+        let weapon_armor_y = h - 33;
+        let vitality_x = hud_center_x;
+        let vitality_y = h - 42;
+        let rank_line_x = (w - 370) / 2;
+        let rank_line_y = h - 40;
+        let positive_icons_x = skill_bar_x + TOP_CELL_POSITIONS[0].0;
+        Self {
+            hud_center_x,
+            panel_bottom,
+            chatbox_x,
+            chatbox_y,
+            hud_btn_cx,
+            hud_btn_bottom_cy,
+            mode_btn_cx,
+            mode_btn_cy,
+            compass_cx,
+            compass_cy,
+            helper_window_x,
+            helper_window_y,
+            helper_toggle_btn_x,
+            helper_toggle_btn_y,
+            look_panel_x,
+            look_panel_y,
+            shop_panel_x,
+            shop_panel_y,
+            journal_panel_x,
+            journal_panel_y,
+            weapon_armor_x,
+            weapon_armor_y,
+            vitality_x,
+            vitality_y,
+            rank_line_x,
+            rank_line_y,
+            skill_bar_x,
+            skill_bar_y,
+            positive_icons_x,
+        }
+    }
+}
 /// Maximum character count for one helper-text line.
 const HELPER_TEXT_MAX_CHARS: u32 = 50;
 /// Minimum margin (in logical pixels) between helper text and the screen
@@ -724,18 +774,6 @@ const RANK_SIGIL_X: i32 = 4;
 /// Y position of the rank sigil widget.
 const RANK_SIGIL_Y: i32 = 4;
 
-// ---- Status panel (WV/AV, right of skill bar) ---- //
-
-/// X position of the weapon/armor panel (8 px to the right of the skill bar's right edge).
-const WEAPON_ARMOR_PANEL_X: i32 = TARGET_WIDTH_INT as i32 - 368;
-/// Y position of the weapon/armor panel (same row as the rank progress line).
-const WEAPON_ARMOR_PANEL_Y: i32 = TARGET_HEIGHT_INT as i32 - 33;
-
-/// X position of the vitality chevrons (horizontal centre of the player sprite).
-const VITALITY_BARS_X: i32 = TARGET_WIDTH_INT as i32 / 2;
-/// Y position of the vitality chevron feet.
-const VITALITY_BARS_Y: i32 = TARGET_HEIGHT_INT as i32 - 42;
-
 // ---------------------------------------------------------------------------
 // GameScene struct
 // ---------------------------------------------------------------------------
@@ -830,6 +868,8 @@ pub struct GameScene {
     perf_profiler: PerfProfiler,
     /// Active client-side weather/ambient overlay state.
     pub(super) weather: weather::WeatherState,
+    /// Last logical viewport layout applied to anchored HUD widgets.
+    last_viewport: ViewportLayout,
     /// `true` when the player is using a game controller (mirrors
     /// `AppState::controller_active`). Stored locally so `handle_event` can
     /// read it without re-borrowing `AppState`.
@@ -925,37 +965,36 @@ impl GameScene {
     ///
     /// A fresh `GameScene` ready to be entered via [`Scene::on_enter`].
     pub fn new() -> Self {
-        // HUD panels are centered horizontally, positioned so their bottom
-        // edge sits 20 px above the top of the button arc.
-        let panel_x = HUD_ARC_CENTER_X - HUD_PANEL_W as i32 / 2;
-        let panel_bottom = HUD_ARC_CENTER_Y - HUD_ARC_RADIUS as i32 - HUD_BUTTON_RADIUS as i32 - 20;
+        let layout = viewport_layout();
+        let anchors = HudAnchors::for_layout(layout);
+
+        // HUD panels are centered horizontally, positioned cleanly above
+        // the bottom HUD bar.
+        let panel_x = anchors.hud_center_x - HUD_PANEL_W as i32 / 2;
+        let panel_bottom = anchors.panel_bottom;
         let panel_y = panel_bottom - HUD_PANEL_H as i32;
         let mut keyboard = OnScreenKeyboard::new();
-        let keyboard_y = TARGET_HEIGHT_INT as i32
-            - keyboard.bounds().height as i32
-            - SkillBar::height() as i32
-            - 8;
-        keyboard.set_position(keyboard.bounds().x, keyboard_y);
+        let keyboard_x = (layout.width as i32 - keyboard.bounds().width as i32) / 2;
+        let keyboard_y = layout.world_bottom() as i32 - keyboard.bounds().height as i32 - 8;
+        keyboard.set_position(keyboard_x, keyboard_y);
 
         // Compute spell-effect icon positions:
         // - Positive icons start at the first skill-bar slot's x position.
         // - Negative icons right-align with the weapon/armor panel.
         let weapon_armor_panel =
-            WeaponArmorPanel::new(WEAPON_ARMOR_PANEL_X, WEAPON_ARMOR_PANEL_Y, HUD_PANEL_BG);
-        let positive_start_x =
-            (TARGET_WIDTH_INT as i32 - SkillBar::width() as i32) / 2 + TOP_CELL_POSITIONS[0].0;
+            WeaponArmorPanel::new(anchors.weapon_armor_x, anchors.weapon_armor_y, HUD_PANEL_BG);
         let wap_bounds = weapon_armor_panel.bounds();
         let negative_right_x = wap_bounds.x + wap_bounds.width as i32;
 
         let hud_buttons = HudButtonBar::new(
-            HUD_BTN_CX,
-            HUD_BTN_BOTTOM_CY,
+            anchors.hud_btn_cx,
+            anchors.hud_btn_bottom_cy,
             HUD_BTN_SPACING,
             HUD_BUTTON_RADIUS,
         );
         let (minimap_cx, minimap_cy) = HudButtonBar::panel_center(
-            HUD_BTN_CX,
-            HUD_BTN_BOTTOM_CY,
+            anchors.hud_btn_cx,
+            anchors.hud_btn_bottom_cy,
             HUD_BTN_SPACING,
             HudPanel::Minimap,
         )
@@ -965,20 +1004,20 @@ impl GameScene {
             weapon_armor_panel,
             rank_sigil: RankSigil::new(RANK_SIGIL_X, RANK_SIGIL_Y, HUD_PANEL_BG),
             chat_box: ChatBox::new(
-                Bounds::new(CHATBOX_X, CHATBOX_Y, CHATBOX_W, CHATBOX_H),
+                Bounds::new(anchors.chatbox_x, anchors.chatbox_y, CHATBOX_W, CHATBOX_H),
                 Color::RGBA(10, 10, 30, 180),
                 Padding::uniform(4),
             ),
             hud_buttons,
             rank_progress_line: RankProgressLine::new(
-                (TARGET_WIDTH_INT as i32 - 370) / 2,
-                TARGET_HEIGHT_INT as i32 - 40,
+                anchors.rank_line_x,
+                anchors.rank_line_y,
                 370,
                 4,
             ),
             skills_panel: SkillsPanel::new(
                 Bounds::new(
-                    HUD_ARC_CENTER_X - SKILLS_PANEL_W as i32 / 2,
+                    anchors.hud_center_x - SKILLS_PANEL_W as i32 / 2,
                     panel_bottom - SKILLS_PANEL_H as i32,
                     SKILLS_PANEL_W,
                     SKILLS_PANEL_H,
@@ -987,7 +1026,7 @@ impl GameScene {
             ),
             inventory_panel: InventoryPanel::new(
                 Bounds::new(
-                    HUD_ARC_CENTER_X - INV_PANEL_W as i32 / 2,
+                    anchors.hud_center_x - INV_PANEL_W as i32 / 2,
                     panel_bottom - INV_PANEL_H as i32,
                     INV_PANEL_W,
                     INV_PANEL_H,
@@ -996,7 +1035,7 @@ impl GameScene {
             ),
             settings_panel: SettingsPanel::new(
                 Bounds::new(
-                    HUD_ARC_CENTER_X - HUD_PANEL_W as i32 / 2,
+                    anchors.hud_center_x - HUD_PANEL_W as i32 / 2,
                     panel_bottom - SETTINGS_PANEL_H as i32,
                     HUD_PANEL_W,
                     SETTINGS_PANEL_H,
@@ -1017,21 +1056,21 @@ impl GameScene {
             ),
             journal_panel: JournalPanel::new(
                 Bounds::new(
-                    (TARGET_WIDTH_INT as i32 - JOURNAL_PANEL_W as i32) / 2,
-                    (TARGET_HEIGHT_INT as i32 - JOURNAL_PANEL_H as i32) / 2,
+                    anchors.journal_panel_x,
+                    anchors.journal_panel_y,
                     JOURNAL_PANEL_W,
                     JOURNAL_PANEL_H,
                 ),
                 HUD_PANEL_BG,
             ),
             minimap_widget: MinimapWidget::new(minimap_cx, minimap_cy, HUD_BUTTON_RADIUS),
-            mode_button: ModeButton::new(MODE_BTN_CX, MODE_BTN_CY, MODE_BTN_RADIUS),
-            compass: Compass::new(COMPASS_CX, COMPASS_CY),
-            helper_window: HelperWindow::new(HELPER_WINDOW_X, HELPER_WINDOW_Y),
+            mode_button: ModeButton::new(anchors.mode_btn_cx, anchors.mode_btn_cy, MODE_BTN_RADIUS),
+            compass: Compass::new(anchors.compass_cx, anchors.compass_cy),
+            helper_window: HelperWindow::new(anchors.helper_window_x, anchors.helper_window_y),
             helper_toggle_button: RectButton::new(
                 Bounds::new(
-                    HELPER_TOGGLE_BTN_X,
-                    HELPER_TOGGLE_BTN_Y,
+                    anchors.helper_toggle_btn_x,
+                    anchors.helper_toggle_btn_y,
                     HELPER_TOGGLE_BTN_SIZE,
                     HELPER_TOGGLE_BTN_SIZE,
                 ),
@@ -1043,19 +1082,29 @@ impl GameScene {
             })
             .with_label("?", 1),
             quest_log_inputs: None,
-            vitality_bars: VitalityChevrons::new(VITALITY_BARS_X, VITALITY_BARS_Y),
+            vitality_bars: VitalityChevrons::new(anchors.vitality_x, anchors.vitality_y),
             spell_effect_icons: SpellEffectIcons::new(
-                positive_start_x,
+                anchors.positive_icons_x,
                 negative_right_x,
-                VITALITY_BARS_X,
-                VITALITY_BARS_Y,
+                anchors.vitality_x,
+                anchors.vitality_y,
             ),
             look_panel: LookPanel::new(
-                Bounds::new(LOOK_PANEL_X, LOOK_PANEL_Y, LOOK_PANEL_W, LOOK_PANEL_H),
+                Bounds::new(
+                    anchors.look_panel_x,
+                    anchors.look_panel_y,
+                    LOOK_PANEL_W,
+                    LOOK_PANEL_H,
+                ),
                 HUD_PANEL_BG,
             ),
             shop_panel: ShopPanel::new(
-                Bounds::new(SHOP_PANEL_X, SHOP_PANEL_Y, SHOP_PANEL_W, SHOP_PANEL_H),
+                Bounds::new(
+                    anchors.shop_panel_x,
+                    anchors.shop_panel_y,
+                    SHOP_PANEL_W,
+                    SHOP_PANEL_H,
+                ),
                 HUD_PANEL_BG,
             ),
             skill_bar: SkillBar::new(),
@@ -1092,9 +1141,10 @@ impl GameScene {
             active_profile_character: None,
             perf_profiler: PerfProfiler::new(),
             weather: weather::WeatherState::new(),
+            last_viewport: layout,
             controller_mode: false,
-            vcursor_x: TARGET_WIDTH_INT as f32 / 2.0,
-            vcursor_y: TARGET_HEIGHT_INT as f32 / 2.0,
+            vcursor_x: layout.world_x as f32 + layout.world_w as f32 / 2.0,
+            vcursor_y: layout.world_y as f32 + layout.world_h as f32 / 2.0,
             left_stick_x: 0,
             left_stick_y: 0,
             right_stick_x: 0,
@@ -1124,6 +1174,251 @@ impl GameScene {
             smooth_lighting_failed: false,
             light_epoch: Instant::now(),
         }
+    }
+
+    /// Synchronises anchored HUD widgets and clamps draggable panels whenever
+    /// the dynamic logical viewport size changes (e.g. window resize or
+    /// fullscreen toggle).
+    fn sync_viewport_layout(&mut self) {
+        let layout = viewport_layout();
+        if layout == self.last_viewport {
+            return;
+        }
+        let prev_anchors = HudAnchors::for_layout(self.last_viewport);
+        let anchors = HudAnchors::for_layout(layout);
+
+        // Bottom & right-edge anchored HUD controls.
+        self.skill_bar
+            .set_position(anchors.skill_bar_x, anchors.skill_bar_y);
+        self.vitality_bars.x = anchors.vitality_x;
+        self.vitality_bars.y = anchors.vitality_y;
+        self.rank_progress_line
+            .set_position(anchors.rank_line_x, anchors.rank_line_y);
+        self.weapon_armor_panel
+            .set_position(anchors.weapon_armor_x, anchors.weapon_armor_y);
+        let wap = self.weapon_armor_panel.bounds();
+        self.spell_effect_icons.set_layout(
+            anchors.positive_icons_x,
+            wap.x + wap.width as i32,
+            anchors.vitality_x,
+            anchors.vitality_y,
+        );
+        self.helper_toggle_button
+            .set_position(anchors.helper_toggle_btn_x, anchors.helper_toggle_btn_y);
+        self.mode_button
+            .set_center(anchors.mode_btn_cx, anchors.mode_btn_cy, MODE_BTN_RADIUS);
+        self.hud_buttons.reposition(
+            anchors.hud_btn_cx,
+            anchors.hud_btn_bottom_cy,
+            HUD_BTN_SPACING,
+            HUD_BUTTON_RADIUS,
+        );
+        let (minimap_cx, minimap_cy) = HudButtonBar::panel_center(
+            anchors.hud_btn_cx,
+            anchors.hud_btn_bottom_cy,
+            HUD_BTN_SPACING,
+            HudPanel::Minimap,
+        )
+        .expect("HUD button bar must include the minimap button");
+        self.minimap_widget
+            .set_button_center(minimap_cx, minimap_cy, HUD_BUTTON_RADIUS);
+
+        // If the compass is still at the previous default anchor, move it with
+        // the bottom-right corner; otherwise preserve its dragged position
+        // clamped inside the new viewport.
+        let prev_default_compass =
+            Compass::new(prev_anchors.compass_cx, prev_anchors.compass_cy);
+        let new_default_compass = Compass::new(anchors.compass_cx, anchors.compass_cy);
+        let cur_compass = *self.compass.bounds();
+        if cur_compass.x == prev_default_compass.bounds().x
+            && cur_compass.y == prev_default_compass.bounds().y
+        {
+            self.compass
+                .set_position(new_default_compass.bounds().x, new_default_compass.bounds().y);
+        } else {
+            let (cx, cy) = crate::ui::widgets::title_bar::clamp_to_viewport(
+                cur_compass.x,
+                cur_compass.y,
+                cur_compass.width,
+                cur_compass.height,
+            );
+            self.compass.set_position(cx, cy);
+        }
+
+        // Centered / fixed-anchor overlays.
+        let kb_bounds = *self.keyboard.bounds();
+        self.keyboard.set_position(
+            (layout.width as i32 - kb_bounds.width as i32) / 2,
+            layout.world_bottom() as i32 - kb_bounds.height as i32 - 8,
+        );
+        self.look_panel
+            .set_position(anchors.look_panel_x, anchors.look_panel_y);
+        self.shop_panel
+            .set_position(anchors.shop_panel_x, anchors.shop_panel_y);
+        self.journal_panel
+            .set_position(anchors.journal_panel_x, anchors.journal_panel_y);
+
+        // Re-clamp draggable panels so shrinking a window never strands them
+        // off-screen while preserving custom positions everywhere in the window.
+        let chat_bounds = *self.chat_box.bounds();
+        self.chat_box.set_window_bounds(chat_bounds);
+
+        let skills_b = *self.skills_panel.bounds();
+        let (sx, sy) = crate::ui::widgets::title_bar::clamp_to_viewport(
+            skills_b.x,
+            skills_b.y,
+            skills_b.width,
+            skills_b.height,
+        );
+        self.skills_panel.set_position(sx, sy);
+
+        let inv_b = *self.inventory_panel.bounds();
+        let (ix, iy) = crate::ui::widgets::title_bar::clamp_to_viewport(
+            inv_b.x,
+            inv_b.y,
+            inv_b.width,
+            inv_b.height,
+        );
+        self.inventory_panel.set_position(ix, iy);
+
+        let set_b = *self.settings_panel.bounds();
+        let (ex, ey) = crate::ui::widgets::title_bar::clamp_to_viewport(
+            set_b.x,
+            set_b.y,
+            set_b.width,
+            set_b.height,
+        );
+        self.settings_panel.set_position(ex, ey);
+
+        let tal_b = *self.talent_panel.bounds();
+        let (tx, ty) = crate::ui::widgets::title_bar::clamp_to_viewport(
+            tal_b.x,
+            tal_b.y,
+            tal_b.width,
+            tal_b.height,
+        );
+        self.talent_panel.set_position(tx, ty);
+
+        let hlp_b = *self.helper_window.bounds();
+        let (hx, hy) = crate::ui::widgets::title_bar::clamp_to_viewport(
+            hlp_b.x,
+            hlp_b.y,
+            hlp_b.width,
+            hlp_b.height,
+        );
+        self.helper_window.set_position(hx, hy);
+
+        self.last_viewport = layout;
+    }
+
+    /// Draws black HUD bars around the playable world viewport together with a
+    /// soft inner vignette and metallic bronze/gold trim on every edge where
+    /// the world meets a HUD bar.
+    fn render_world_frame_bars(
+        canvas: &mut Canvas<Window>,
+        layout: ViewportLayout,
+    ) -> Result<(), String> {
+        use sdl2::rect::Rect;
+        use sdl2::render::BlendMode;
+
+        const VIGNETTE_DEPTH: i32 = 8;
+        const VIGNETTE_MAX_ALPHA: f32 = 150.0;
+        const TRIM_SHADOW: Color = Color::RGB(28, 20, 12);
+        const TRIM_GOLD: Color = Color::RGB(148, 106, 44);
+        const TRIM_BEVEL: Color = Color::RGB(56, 38, 18);
+
+        let prev_blend = canvas.blend_mode();
+
+        let wx = layout.world_x as i32;
+        let wy = layout.world_y as i32;
+        let ww = layout.world_w;
+        let wh = layout.world_h;
+        let wr = layout.world_right() as i32;
+        let wb = layout.world_bottom() as i32;
+        let has_top = layout.world_y > 0;
+        let has_bottom = layout.world_bottom() < layout.height;
+        let has_left = layout.world_x > 0;
+        let has_right = layout.world_right() < layout.width;
+
+        // Soft inner shadow along each edge of the world that meets a HUD bar.
+        canvas.set_blend_mode(BlendMode::BLEND);
+        for step in 0..VIGNETTE_DEPTH {
+            let t = 1.0 - (step as f32 / VIGNETTE_DEPTH as f32);
+            let alpha = (VIGNETTE_MAX_ALPHA * t * t).round() as u8;
+            canvas.set_draw_color(Color::RGBA(0, 0, 0, alpha));
+            if has_top {
+                canvas.fill_rect(Rect::new(wx, wy + step, ww, 1))?;
+            }
+            if has_bottom {
+                canvas.fill_rect(Rect::new(wx, wb - 1 - step, ww, 1))?;
+            }
+            if has_left {
+                canvas.fill_rect(Rect::new(wx + step, wy, 1, wh))?;
+            }
+            if has_right {
+                canvas.fill_rect(Rect::new(wr - 1 - step, wy, 1, wh))?;
+            }
+        }
+
+        // Solid black HUD bars covering every region outside the playable world.
+        canvas.set_blend_mode(BlendMode::NONE);
+        canvas.set_draw_color(Color::RGB(0, 0, 0));
+        if has_top {
+            canvas.fill_rect(Rect::new(0, 0, layout.width, layout.world_y))?;
+        }
+        if has_bottom {
+            canvas.fill_rect(Rect::new(0, wb, layout.width, layout.height - layout.world_bottom()))?;
+        }
+        if has_left {
+            canvas.fill_rect(Rect::new(0, wy, layout.world_x, wh))?;
+        }
+        if has_right {
+            canvas.fill_rect(Rect::new(wr, wy, layout.width - layout.world_right(), wh))?;
+        }
+
+        // Ornamental 3 px bronze/gold trim along each HUD bar boundary.
+        let trim_left = if has_left { (wx - 3).max(0) } else { wx };
+        let trim_right = if has_right {
+            (wr + 3).min(layout.width as i32)
+        } else {
+            wr
+        };
+        let trim_w = (trim_right - trim_left).max(0) as u32;
+        if has_top && trim_w > 0 {
+            for (dy, color) in [(-3, TRIM_SHADOW), (-2, TRIM_GOLD), (-1, TRIM_BEVEL)] {
+                if wy + dy >= 0 {
+                    canvas.set_draw_color(color);
+                    canvas.fill_rect(Rect::new(trim_left, wy + dy, trim_w, 1))?;
+                }
+            }
+        }
+        if has_bottom && trim_w > 0 {
+            for (dy, color) in [(0, TRIM_BEVEL), (1, TRIM_GOLD), (2, TRIM_SHADOW)] {
+                if wb + dy < layout.height as i32 {
+                    canvas.set_draw_color(color);
+                    canvas.fill_rect(Rect::new(trim_left, wb + dy, trim_w, 1))?;
+                }
+            }
+        }
+        if has_left {
+            for (dx, color) in [(-3, TRIM_SHADOW), (-2, TRIM_GOLD), (-1, TRIM_BEVEL)] {
+                if wx + dx >= 0 {
+                    canvas.set_draw_color(color);
+                    canvas.fill_rect(Rect::new(wx + dx, wy, 1, wh))?;
+                }
+            }
+        }
+        if has_right {
+            for (dx, color) in [(0, TRIM_BEVEL), (1, TRIM_GOLD), (2, TRIM_SHADOW)] {
+                if wr + dx < layout.width as i32 {
+                    canvas.set_draw_color(color);
+                    canvas.fill_rect(Rect::new(wr + dx, wy, 1, wh))?;
+                }
+            }
+        }
+
+        canvas.set_blend_mode(prev_blend);
+        Ok(())
     }
 
     /// Returns the player's own `ch_nr` from the canonical center map tile.
@@ -2104,13 +2399,14 @@ impl GameScene {
     ) -> Result<(), String> {
         let max_width = HELPER_TEXT_MAX_CHARS * crate::font_cache::BITMAP_GLYPH_ADVANCE;
         let (text_w, text_h) = crate::font_cache::measure_wrapped_bitmap(text, max_width);
+        let layout = viewport_layout();
         let (x, y) = helper_text_origin(
             self.mouse_x,
             self.mouse_y,
             text_w as i32,
             text_h as i32,
-            TARGET_WIDTH_INT as i32,
-            TARGET_HEIGHT_INT as i32,
+            layout.width as i32,
+            layout.height as i32,
         );
         crate::font_cache::draw_wrapped_text(
             canvas,
@@ -2449,8 +2745,9 @@ impl Scene for GameScene {
     /// connection to the game server via the login ticket, and load the
     /// player's saved profile (skill-button assignments, volume, etc.).
     fn on_enter(&mut self, app_state: &mut AppState<'_>) {
+        let anchors = HudAnchors::for_layout(viewport_layout());
         self.chat_box = ChatBox::new(
-            Bounds::new(CHATBOX_X, CHATBOX_Y, CHATBOX_W, CHATBOX_H),
+            Bounds::new(anchors.chatbox_x, anchors.chatbox_y, CHATBOX_W, CHATBOX_H),
             Color::RGBA(10, 10, 30, 180),
             Padding::uniform(4),
         );
@@ -2485,8 +2782,10 @@ impl Scene for GameScene {
         self.sim_ticker = 0;
         self.tick_scheduler.reset(Instant::now());
         self.world_interpolator.reset();
-        self.vcursor_x = TARGET_WIDTH_INT as f32 / 2.0;
-        self.vcursor_y = TARGET_HEIGHT_INT as f32 / 2.0;
+        self.sync_viewport_layout();
+        let layout = viewport_layout();
+        self.vcursor_x = layout.world_x as f32 + layout.world_w as f32 / 2.0;
+        self.vcursor_y = layout.world_y as f32 + layout.world_h as f32 / 2.0;
         self.left_stick_x = 0;
         self.left_stick_y = 0;
         self.cancel_network_test();
@@ -2560,6 +2859,7 @@ impl Scene for GameScene {
     ///
     /// `Some(SceneType)` to trigger a scene transition, or `None` to stay.
     fn handle_event(&mut self, app_state: &mut AppState<'_>, event: &Event) -> Option<SceneType> {
+        self.sync_viewport_layout();
         // Window close button: ask for confirmation like the in-game Quit button.
         if let Event::Quit { .. } = event {
             self.settings_panel.show_quit_confirm();
@@ -2771,10 +3071,13 @@ impl Scene for GameScene {
         self.poll_network_test_result(app_state);
         self.poll_log_upload_result(app_state);
 
+        self.sync_viewport_layout();
+        let layout = viewport_layout();
+
         // --- Right-side HUD button fade ---
         {
             let dt_secs = dt.as_secs_f32();
-            if self.mouse_x > HUD_FADE_THRESHOLD_X {
+            if self.mouse_x > layout.width as i32 - HUD_FADE_ZONE_WIDTH {
                 self.hud_btn_idle_elapsed = 0.0;
                 self.hud_btn_fade_t = (self.hud_btn_fade_t + dt_secs / HUD_FADE_IN_SECS).min(1.0);
             } else {
@@ -2832,8 +3135,8 @@ impl Scene for GameScene {
             self.vcursor_y += norm_y * CURSOR_SPEED * dt_secs;
 
             // Clamp to viewport
-            self.vcursor_x = self.vcursor_x.clamp(0.0, TARGET_WIDTH_INT as f32 - 1.0);
-            self.vcursor_y = self.vcursor_y.clamp(0.0, TARGET_HEIGHT_INT as f32 - 1.0);
+            self.vcursor_x = self.vcursor_x.clamp(0.0, layout.width as f32 - 1.0);
+            self.vcursor_y = self.vcursor_y.clamp(0.0, layout.height as f32 - 1.0);
 
             // Override mouse_x/mouse_y so all existing consumers use the virtual cursor
             self.mouse_x = self.vcursor_x as i32;
@@ -2967,6 +3270,8 @@ impl Scene for GameScene {
         app_state: &mut AppState<'_>,
         canvas: &mut Canvas<Window>,
     ) -> Result<(), String> {
+        self.sync_viewport_layout();
+        let layout = viewport_layout();
         canvas.set_draw_color(Color::RGB(0, 0, 0));
         canvas.clear();
         self.world_interpolator
@@ -3013,8 +3318,8 @@ impl Scene for GameScene {
             let center = ps.map().tile_at_xy(TILEX / 2, TILEY / 2);
             let is_indoors = center.is_some_and(|t| (t.flags2 & MF_INDOORS) != 0);
             self.weather.update_auto(
-                TARGET_WIDTH_INT as i32,
-                TARGET_HEIGHT_INT as i32,
+                layout.world_w as i32,
+                layout.world_h as i32,
                 is_indoors,
                 center.map(|t| (t.x, t.y)),
             );
@@ -3029,8 +3334,17 @@ impl Scene for GameScene {
             (0, 0)
         };
 
+        let world_clip = sdl2::rect::Rect::new(
+            layout.world_x as i32,
+            layout.world_y as i32,
+            layout.world_w,
+            layout.world_h,
+        );
+        let prev_clip = canvas.clip_rect();
+        canvas.set_clip_rect(world_clip);
+
         self.perf_profiler.begin_sample(PerfLabel::DrawWorld);
-        self.draw_world(
+        let world_result = self.draw_world(
             canvas,
             gfx_cache,
             ps,
@@ -3042,15 +3356,25 @@ impl Scene for GameScene {
             settings.hide,
             settings.lighting_mode,
             camera_shake,
-        )?;
+        );
         self.perf_profiler.end_sample(PerfLabel::DrawWorld);
 
         // 1b. Weather / ambient overlay (rendered above world tiles, below HUD).
         self.perf_profiler.begin_sample(PerfLabel::DrawWeather);
-        if settings.weather_enabled {
-            self.weather.render_post_world(canvas)?;
-        }
+        let weather_result = if world_result.is_ok() && settings.weather_enabled {
+            self.weather.render_post_world(canvas)
+        } else {
+            Ok(())
+        };
         self.perf_profiler.end_sample(PerfLabel::DrawWeather);
+
+        canvas.set_clip_rect(prev_clip);
+        world_result?;
+        weather_result?;
+
+        // 1c. Black HUD bars around the playable world plus ornamental frame
+        // trim and soft inner vignette.
+        Self::render_world_frame_bars(canvas, layout)?;
 
         // 5. Chat log + input line (via ChatBox widget)
         self.perf_profiler.begin_sample(PerfLabel::DrawChat);

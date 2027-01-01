@@ -10,7 +10,7 @@ use sdl2::{
 
 use crate::{
     account_api, cert_trust,
-    constants::{TARGET_HEIGHT_INT, TARGET_WIDTH_INT},
+    constants::{logical_height, logical_width},
     font_cache::{self, BITMAP_GLYPH_H, TextStyle},
     server_status::{ServerLiveStatus, ServerStatus},
     sfx_cache::MusicTrack,
@@ -544,7 +544,7 @@ impl SceneManager {
             let prev_blend_mode = canvas.blend_mode();
             canvas.set_blend_mode(BlendMode::BLEND);
             canvas.set_draw_color(Color::RGBA(0, 0, 0, (alpha * 255.0) as u8));
-            let _ = canvas.fill_rect(Rect::new(0, 0, TARGET_WIDTH_INT, TARGET_HEIGHT_INT));
+            let _ = canvas.fill_rect(Rect::new(0, 0, logical_width(), logical_height()));
             canvas.set_blend_mode(prev_blend_mode);
         }
     }
@@ -565,7 +565,7 @@ impl SceneManager {
         canvas: &mut Canvas<Window>,
     ) -> Result<(), String> {
         let gfx = &mut app_state.gfx_cache;
-        let version_y = TARGET_HEIGHT_INT as i32 - FOOTER_MARGIN - BITMAP_GLYPH_H as i32;
+        let version_y = logical_height() as i32 - FOOTER_MARGIN - BITMAP_GLYPH_H as i32;
         let status_y = version_y - BITMAP_GLYPH_H as i32 - 4;
         let grey = TextStyle::tinted(Color::RGB(170, 170, 170));
 

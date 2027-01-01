@@ -1,9 +1,26 @@
 use mag_core::constants::{INVIS, TILEX, TILEY};
 
+use crate::constants::{ViewportLayout, viewport_layout};
 use crate::player_state::PlayerState;
 use crate::types::map::SUBPIXEL_UNIT;
 
-use super::{FLOOR_TILE_HEIGHT, FLOOR_TILE_WIDTH, GameScene, MAP_ORIGIN_X, MAP_ORIGIN_Y};
+use super::{FLOOR_TILE_HEIGHT, FLOOR_TILE_WIDTH, GameScene, MAP_X_TWEAK, MAP_Y_TWEAK};
+
+/// Returns the `(origin_x, origin_y)` tile projection offsets that place tile
+/// `(TILEX/2, TILEY/2)` at the exact center of `layout`'s playable world rect.
+pub(super) const fn map_origin(layout: ViewportLayout) -> (i32, i32) {
+    let origin_x = layout.world_x as i32 + (layout.world_w as i32) / 2
+        - ((TILEX / 2) as i32 * (FLOOR_TILE_WIDTH / 2)
+            + (TILEY / 2) as i32 * (FLOOR_TILE_WIDTH / 2)
+            + FLOOR_TILE_WIDTH)
+        + MAP_X_TWEAK;
+    let origin_y = layout.world_y as i32 + (layout.world_h as i32) / 2
+        - (FLOOR_TILE_HEIGHT / 2)
+        - ((TILEX / 2) as i32 * (FLOOR_TILE_WIDTH / 4)
+            - (TILEY / 2) as i32 * (FLOOR_TILE_WIDTH / 4))
+        + MAP_Y_TWEAK;
+    (origin_x, origin_y)
+}
 
 impl GameScene {
     /// Returns `true` if the tile at `(x, y)` should be hidden in the "hide"
@@ -41,10 +58,11 @@ impl GameScene {
         xoff_sub: i32,
         yoff_sub: i32,
     ) -> (f32, f32) {
+        let (origin_x, origin_y) = map_origin(viewport_layout());
         let xpos = (tile_x as i32) * FLOOR_TILE_WIDTH;
         let ypos = (tile_y as i32) * FLOOR_TILE_WIDTH;
-        let cx = xpos / 2 + ypos / 2 + FLOOR_TILE_WIDTH + MAP_ORIGIN_X;
-        let cy = xpos / 4 - ypos / 4 + MAP_ORIGIN_Y;
+        let cx = xpos / 2 + ypos / 2 + FLOOR_TILE_WIDTH + origin_x;
+        let cy = xpos / 4 - ypos / 4 + origin_y;
         (
             cx as f32 + xoff_sub as f32 / SUBPIXEL_UNIT as f32,
             cy as f32 + yoff_sub as f32 / SUBPIXEL_UNIT as f32,
@@ -86,6 +104,13 @@ impl GameScene {
         cam_xoff_sub: i32,
         cam_yoff_sub: i32,
     ) -> Option<(usize, usize)> {
+        let layout = viewport_layout();
+        if !(layout.world_x as i32..layout.world_right() as i32).contains(&screen_x)
+            || !(layout.world_y as i32..layout.world_bottom() as i32).contains(&screen_y)
+        {
+            return None;
+        }
+
         let mut best: Option<(usize, usize, f32)> = None;
 
         for my in 0..TILEY {
@@ -260,17 +285,19 @@ mod tests {
 
     #[test]
     fn diamond_origin_at_zero() {
+        let (origin_x, origin_y) = map_origin(viewport_layout());
         let (cx, cy) = GameScene::tile_ground_diamond_origin(0, 0, 0, 0);
-        assert_eq!(cx, (FLOOR_TILE_WIDTH + MAP_ORIGIN_X) as f32);
-        assert_eq!(cy, MAP_ORIGIN_Y as f32);
+        assert_eq!(cx, (FLOOR_TILE_WIDTH + origin_x) as f32);
+        assert_eq!(cy, origin_y as f32);
     }
 
     #[test]
     fn diamond_origin_with_camera_offset() {
+        let (origin_x, origin_y) = map_origin(viewport_layout());
         let (cx, cy) =
             GameScene::tile_ground_diamond_origin(0, 0, 10 * SUBPIXEL_UNIT, -5 * SUBPIXEL_UNIT);
-        assert_eq!(cx, (FLOOR_TILE_WIDTH + MAP_ORIGIN_X + 10) as f32);
-        assert_eq!(cy, (MAP_ORIGIN_Y - 5) as f32);
+        assert_eq!(cx, (FLOOR_TILE_WIDTH + origin_x + 10) as f32);
+        assert_eq!(cy, (origin_y - 5) as f32);
     }
 
     #[test]
@@ -283,6 +310,7 @@ mod tests {
 
     #[test]
     fn diamond_origin_matches_linear_tile_projection() {
+        let (origin_x, origin_y) = map_origin(viewport_layout());
         let tile_x = TILEX / 2;
         let tile_y = TILEY / 2;
         let (cx, cy) = GameScene::tile_ground_diamond_origin(tile_x, tile_y, 0, 0);
@@ -290,24 +318,25 @@ mod tests {
         let ypos = (tile_y as i32) * FLOOR_TILE_WIDTH;
         assert_eq!(
             cx,
-            (xpos / 2 + ypos / 2 + FLOOR_TILE_WIDTH + MAP_ORIGIN_X) as f32
+            (xpos / 2 + ypos / 2 + FLOOR_TILE_WIDTH + origin_x) as f32
         );
-        assert_eq!(cy, (xpos / 4 - ypos / 4 + MAP_ORIGIN_Y) as f32);
+        assert_eq!(cy, (xpos / 4 - ypos / 4 + origin_y) as f32);
     }
 
     #[test]
     fn center_tile_is_at_screen_center() {
+        let layout = viewport_layout();
         let (cx, cy) = GameScene::tile_ground_diamond_origin(TILEX / 2, TILEY / 2, 0, 0);
         assert_eq!(
             cx,
-            (crate::constants::TARGET_WIDTH_INT / 2) as f32,
-            "center tile X should equal half the logical viewport width"
+            (layout.world_x + layout.world_w / 2) as f32,
+            "center tile X should equal the horizontal center of the playable world viewport"
         );
         // cy is the diamond top; the visual center is cy + FLOOR_TILE_HEIGHT / 2.
         assert_eq!(
             cy + (FLOOR_TILE_HEIGHT / 2) as f32,
-            (crate::constants::TARGET_HEIGHT_INT / 2) as f32,
-            "center tile visual midpoint Y should equal half the logical viewport height"
+            (layout.world_y + layout.world_h / 2) as f32,
+            "center tile visual midpoint Y should equal the vertical center of the playable world viewport"
         );
     }
 
@@ -347,5 +376,20 @@ mod tests {
     fn screen_to_map_tile_far_offscreen() {
         // Way off screen: should return None
         assert_eq!(GameScene::screen_to_map_tile(-10000, -10000, 0, 0), None);
+    }
+
+    #[test]
+    fn screen_to_map_tile_ignores_hud_bars() {
+        let layout = viewport_layout();
+        let center_x = (layout.world_x + layout.world_w / 2) as i32;
+        // Bottom HUD bar.
+        assert_eq!(
+            GameScene::screen_to_map_tile(center_x, layout.world_bottom() as i32, 0, 0),
+            None
+        );
+        assert_eq!(
+            GameScene::screen_to_map_tile(center_x, layout.world_bottom() as i32 + 40, 0, 0),
+            None
+        );
     }
 }

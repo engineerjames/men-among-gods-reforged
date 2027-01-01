@@ -244,14 +244,13 @@ fn main() -> Result<(), String> {
     let mut last_frame = Instant::now();
     let mut pixel_perfect_resize_deadline = None;
 
-    let logical_size = (constants::TARGET_WIDTH_INT, constants::TARGET_HEIGHT_INT);
-    let mut max_render_scale = if canvas.render_target_supported() {
-        frame_target::max_render_scale(&canvas.info(), logical_size)
-    } else {
+    let base_logical_size = (constants::TARGET_WIDTH_INT, constants::TARGET_HEIGHT_INT);
+    let render_target_supported = canvas.render_target_supported();
+    if !render_target_supported {
         log::warn!("Renderer lacks render-target support; falling back to logical-size scaling");
-        0
-    };
+    }
     let mut frame: Option<FrameTarget<'_>> = None;
+    let mut render_target_failed = false;
 
     // Log info about the monitor, graphics card, etc.
     if let Ok(video_subsystem) = sdl_context.video() {
@@ -297,6 +296,16 @@ fn main() -> Result<(), String> {
         #[cfg(feature = "measure-time")]
         log::info!(target: "perf", "[measure-time] client.frame took {:?}", dt);
 
+        let (mut logical_size, mut logical_view) = dpi_scaling::adaptive_viewport(
+            canvas.window(),
+            base_logical_size,
+            app_state.settings.pixel_perfect_scaling,
+        );
+        constants::set_logical_size(logical_size.0, logical_size.1);
+        app_state
+            .panning_background
+            .set_bounds(Bounds::new(0, 0, logical_size.0, logical_size.1));
+
         // Poll events
         measure!(
             "client.handle_events",
@@ -314,13 +323,27 @@ fn main() -> Result<(), String> {
                         win_event: WindowEvent::Resized(_, _) | WindowEvent::SizeChanged(_, _),
                         ..
                     }
-                ) && should_fit_pixel_perfect_window(
-                    app_state.settings.display_mode,
-                    app_state.settings.pixel_perfect_scaling,
-                    window_occupies_display(canvas.window()),
                 ) {
-                    pixel_perfect_resize_deadline =
-                        Some(Instant::now() + Duration::from_millis(200));
+                    (logical_size, logical_view) = dpi_scaling::adaptive_viewport(
+                        canvas.window(),
+                        base_logical_size,
+                        app_state.settings.pixel_perfect_scaling,
+                    );
+                    constants::set_logical_size(logical_size.0, logical_size.1);
+                    app_state.panning_background.set_bounds(Bounds::new(
+                        0,
+                        0,
+                        logical_size.0,
+                        logical_size.1,
+                    ));
+                    if should_fit_pixel_perfect_window(
+                        app_state.settings.display_mode,
+                        app_state.settings.pixel_perfect_scaling,
+                        window_occupies_display(canvas.window()),
+                    ) {
+                        pixel_perfect_resize_deadline =
+                            Some(Instant::now() + Duration::from_millis(200));
+                    }
                 }
 
                 // --- Controller input mode detection --------------------------
@@ -380,12 +403,11 @@ fn main() -> Result<(), String> {
                 }
                 // --------------------------------------------------------------
 
-                let event = dpi_scaling::adjust_mouse_event_for_hidpi(
+                let event = dpi_scaling::adjust_mouse_event_for_viewport(
                     event,
                     canvas.window(),
-                    constants::TARGET_WIDTH,
-                    constants::TARGET_HEIGHT,
-                    app_state.settings.pixel_perfect_scaling,
+                    logical_size,
+                    logical_view,
                 );
 
                 scene_manager.handle_event(&mut app_state, &event);
@@ -474,19 +496,28 @@ fn main() -> Result<(), String> {
             .and_then(AutomationDriver::take_pending_screenshot);
 
         let pixel_perfect = app_state.settings.pixel_perfect_scaling;
-        let (view_x, view_y, view_w, view_h) = dpi_scaling::logical_viewport(
-            canvas.window(),
-            constants::TARGET_WIDTH,
-            constants::TARGET_HEIGHT,
-            pixel_perfect,
-        );
+        let (logical_size, (view_x, view_y, view_w, view_h)) =
+            dpi_scaling::adaptive_viewport(canvas.window(), base_logical_size, pixel_perfect);
+        constants::set_logical_size(logical_size.0, logical_size.1);
+        app_state
+            .panning_background
+            .set_bounds(Bounds::new(0, 0, logical_size.0, logical_size.1));
+        let max_render_scale = if render_target_supported && !render_target_failed {
+            frame_target::max_render_scale(&canvas.info(), logical_size)
+        } else {
+            0
+        };
         let wanted_scale =
-            frame_target::render_scale(view_w, constants::TARGET_WIDTH, max_render_scale);
-        if max_render_scale > 0 && frame.as_ref().map(FrameTarget::scale) != Some(wanted_scale) {
+            frame_target::render_scale(view_w, logical_size.0 as f32, max_render_scale);
+        let needs_new_target = frame.as_ref().map(|t| (t.logical_size(), t.scale()))
+            != Some((logical_size, wanted_scale));
+        if max_render_scale > 0 && needs_new_target {
             match FrameTarget::new(&texture_creator, logical_size, wanted_scale) {
                 Ok(target) => {
                     log::info!(
-                        "Rendering at {wanted_scale}x supersample ({view_w}x{view_h} viewport)"
+                        "Rendering {}x{} at {wanted_scale}x supersample ({view_w}x{view_h} viewport)",
+                        logical_size.0,
+                        logical_size.1
                     );
                     frame = Some(target);
                 }
@@ -495,7 +526,7 @@ fn main() -> Result<(), String> {
                         "Failed to create {wanted_scale}x frame target, using logical-size scaling: {err}"
                     );
                     frame = None;
-                    max_render_scale = 0;
+                    render_target_failed = true;
                 }
             }
         }
@@ -511,7 +542,7 @@ fn main() -> Result<(), String> {
                     view_w.round().max(1.0) as u32,
                     view_h.round().max(1.0) as u32,
                 );
-                let exact = frame_target::blit_is_exact(scale, view_w, constants::TARGET_WIDTH);
+                let exact = frame_target::blit_is_exact(scale, view_w, logical_size.0 as f32);
                 if let Err(err) = target.render_frame(&mut canvas, viewport, exact, |c| {
                     scene_manager.render_world(&mut app_state, c);
                     Ok(())
