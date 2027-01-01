@@ -18,6 +18,7 @@ use crate::{
         widget::{Bounds, EventResponse, UiEvent, Widget, WidgetAction},
         widgets::button::CircleButton,
     },
+    ui_viewport::DisplayMetrics,
 };
 
 /// Radius of the settings button.
@@ -37,6 +38,7 @@ pub struct PregameSettings {
     mouse_x: i32,
     mouse_y: i32,
     controller_nav: ControllerNavState,
+    last_display_sync: Option<(f32, DisplayMetrics)>,
 }
 
 impl Default for PregameSettings {
@@ -65,7 +67,41 @@ impl PregameSettings {
             mouse_x: 0,
             mouse_y: 0,
             controller_nav: ControllerNavState::new(),
+            last_display_sync: None,
         }
+    }
+
+    /// Refreshes the open panel's UI Scale slider whenever display metrics or
+    /// the requested UI scale change (for example after a window resize or
+    /// display-mode toggle while the panel is open).
+    ///
+    /// # Arguments
+    ///
+    /// * `app_state` - Shared application state providing current settings and
+    ///   [`DisplayMetrics`].
+    pub fn sync_display_metrics(&mut self, app_state: &AppState<'_>) {
+        self.sync_ui_scale(app_state.settings.ui_scale, app_state.display_metrics);
+    }
+
+    /// Internal helper that synchronizes the open panel's UI Scale slider from
+    /// raw settings and display metrics.
+    ///
+    /// # Arguments
+    ///
+    /// * `ui_scale` - Requested UI scale preference.
+    /// * `display_metrics` - Current frame display metrics.
+    fn sync_ui_scale(&mut self, ui_scale: f32, display_metrics: DisplayMetrics) {
+        if !self.panel.is_visible() {
+            self.last_display_sync = None;
+            return;
+        }
+        let inputs = (ui_scale, display_metrics);
+        if self.last_display_sync == Some(inputs) {
+            return;
+        }
+        self.last_display_sync = Some(inputs);
+        self.panel
+            .sync_ui_scale(&display_metrics.allowed_ui_scales(), ui_scale);
     }
 
     /// Moves the settings button into the lower-right corner of `anchor`.
@@ -127,6 +163,8 @@ impl PregameSettings {
                     &SettingsPanelData::from_settings(&app_state.settings)
                         .with_display_metrics(app_state.display_metrics),
                 );
+                self.last_display_sync =
+                    Some((app_state.settings.ui_scale, app_state.display_metrics));
                 self.panel.toggle();
                 return true;
             }
@@ -144,6 +182,7 @@ impl PregameSettings {
         );
         if back_pressed || button_clicked || escape {
             self.panel.close();
+            self.last_display_sync = None;
         } else {
             if let Some(nav) = self.controller_nav.process_event(event) {
                 self.panel.handle_event(&nav);
@@ -255,4 +294,35 @@ fn draw_gear(canvas: &mut Canvas<Window>, cx: i32, cy: i32) -> Result<(), String
         .collect();
     canvas.set_draw_color(ICON_COLOR);
     canvas.draw_points(points.as_slice())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sync_ui_scale_updates_open_panel_when_display_metrics_change() {
+        let mut pregame = PregameSettings::new();
+        let metrics_1x = DisplayMetrics::for_viewport(960.0, 540.0, 8);
+        let metrics_2x = DisplayMetrics::for_viewport(1920.0, 1080.0, 8);
+
+        pregame.panel.sync_state(
+            &SettingsPanelData::from_settings(&preferences::Settings::default())
+                .with_display_metrics(metrics_1x),
+        );
+        pregame.panel.toggle();
+        pregame.last_display_sync = Some((1.0, metrics_1x));
+
+        assert!(!pregame.panel.ui_scale_slider_state().0);
+
+        pregame.sync_ui_scale(0.5, metrics_2x);
+        let (enabled, value) = pregame.panel.ui_scale_slider_state();
+        assert!(enabled);
+        assert!((value - 0.5).abs() < 1e-6);
+
+        pregame.sync_ui_scale(0.5, metrics_1x);
+        let (enabled_after, value_after) = pregame.panel.ui_scale_slider_state();
+        assert!(!enabled_after);
+        assert!((value_after - 1.0).abs() < 1e-6);
+    }
 }

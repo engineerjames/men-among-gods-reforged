@@ -1,5 +1,34 @@
 use sdl2::{event::Event, video::Window};
 
+/// Computes the largest integer zoom factor `>= 1` whose scaled logical frame
+/// fits inside a `drawable_w × drawable_h` pixel surface.
+///
+/// # Arguments
+///
+/// * `drawable_w` - Drawable width in physical pixels.
+/// * `drawable_h` - Drawable height in physical pixels.
+/// * `logical_w` - Logical frame width.
+/// * `logical_h` - Logical frame height.
+///
+/// # Returns
+///
+/// * An integer scale factor `>= 1`.
+fn pixel_perfect_scale(drawable_w: f32, drawable_h: f32, logical_w: f32, logical_h: f32) -> u32 {
+    if !drawable_w.is_finite()
+        || !drawable_h.is_finite()
+        || !logical_w.is_finite()
+        || !logical_h.is_finite()
+        || logical_w <= 0.0
+        || logical_h <= 0.0
+    {
+        return 1;
+    }
+    (drawable_w / logical_w)
+        .floor()
+        .min((drawable_h / logical_h).floor())
+        .max(1.0) as u32
+}
+
 /// Computes the window size that exactly contains the largest integer-scaled
 /// logical viewport fitting inside the current drawable area.
 ///
@@ -31,9 +60,12 @@ pub fn fitted_pixel_perfect_window_size(
         return None;
     }
 
-    let integer_scale = (drawable_width / logical_width)
-        .min(drawable_height / logical_height)
-        .max(1);
+    let integer_scale = pixel_perfect_scale(
+        drawable_width as f32,
+        drawable_height as f32,
+        logical_width as f32,
+        logical_height as f32,
+    );
     let viewport_width = logical_width.saturating_mul(integer_scale);
     let viewport_height = logical_height.saturating_mul(integer_scale);
     let fitted_width = (u64::from(viewport_width) * u64::from(window_width)
@@ -77,10 +109,7 @@ pub fn logical_viewport(
     }
 
     if pixel_perfect_scaling {
-        let scale = (ww / logical_width)
-            .floor()
-            .min((wh / logical_height).floor())
-            .max(1.0);
+        let scale = pixel_perfect_scale(ww, wh, logical_width, logical_height) as f32;
         let view_w = logical_width * scale;
         let view_h = logical_height * scale;
         let view_x = (ww - view_w) * 0.5;
@@ -104,73 +133,50 @@ pub fn logical_viewport(
     }
 }
 
-/// Converts a physical screen coordinate pair to sub-pixel logical
-/// coordinates, accounting for HiDPI and letterboxing.
-///
-/// # Arguments
-/// * `x` - Window X coordinate (OS points).
-/// * `y` - Window Y coordinate (OS points).
-/// * `window` - The SDL2 window for viewport calculation.
-/// * `logical_width` - The width of the logical coordinate space.
-/// * `logical_height` - The height of the logical coordinate space.
-/// * `pixel_perfect_scaling` - Whether integer scaling is active.
-///
-/// # Returns
-/// * `(logical_x, logical_y)` without rounding.
-fn to_logical_coords_f32(
+/// Converts a physical window coordinate pair to sub-pixel logical coordinates
+/// using a precomputed HiDPI scale and viewport rectangle.
+fn to_logical_coords_with(
     x: i32,
     y: i32,
-    window: &Window,
+    hidpi: (f32, f32),
+    viewport: (f32, f32, f32, f32),
     logical_width: f32,
     logical_height: f32,
-    pixel_perfect_scaling: bool,
 ) -> (f32, f32) {
-    let (scale_x, scale_y) = hidpi_scale(window);
-    let x_draw = x as f32 * scale_x;
-    let y_draw = y as f32 * scale_y;
-
-    let (view_x, view_y, view_w, view_h) =
-        logical_viewport(window, logical_width, logical_height, pixel_perfect_scaling);
+    let (scale_x, scale_y) = hidpi;
+    let (view_x, view_y, view_w, view_h) = viewport;
     if view_w <= 0.0 || view_h <= 0.0 {
         return (x as f32, y as f32);
     }
-
+    let x_draw = x as f32 * scale_x;
+    let y_draw = y as f32 * scale_y;
     (
         (x_draw - view_x) * logical_width / view_w,
         (y_draw - view_y) * logical_height / view_h,
     )
 }
 
-/// Converts a physical screen coordinate pair to rounded logical coordinates,
-/// accounting for letterboxing.
-///
-/// # Arguments
-/// * `x` - Physical X coordinate.
-/// * `y` - Physical Y coordinate.
-/// * `window` - The SDL2 window for viewport calculation.
-/// * `logical_width` - The width of the logical coordinate space.
-/// * `logical_height` - The height of the logical coordinate space.
-/// * `pixel_perfect_scaling` - Whether integer scaling is active.
-///
-/// # Returns
-/// * `(logical_x, logical_y)` rounded to whole logical pixels.
-fn to_logical_coords(
-    x: i32,
-    y: i32,
-    window: &Window,
+/// Converts a relative (delta) motion from physical window points to logical
+/// coordinates using a precomputed HiDPI scale and viewport rectangle.
+fn to_logical_rel_with(
+    dx: i32,
+    dy: i32,
+    hidpi: (f32, f32),
+    viewport: (f32, f32, f32, f32),
     logical_width: f32,
     logical_height: f32,
-    pixel_perfect_scaling: bool,
 ) -> (i32, i32) {
-    let (lx, ly) = to_logical_coords_f32(
-        x,
-        y,
-        window,
-        logical_width,
-        logical_height,
-        pixel_perfect_scaling,
-    );
-    (lx.round() as i32, ly.round() as i32)
+    let (scale_x, scale_y) = hidpi;
+    let (_, _, view_w, view_h) = viewport;
+    if view_w <= 0.0 || view_h <= 0.0 {
+        return (dx, dy);
+    }
+    let dx_draw = dx as f32 * scale_x;
+    let dy_draw = dy as f32 * scale_y;
+    (
+        (dx_draw * logical_width / view_w).round() as i32,
+        (dy_draw * logical_height / view_h).round() as i32,
+    )
 }
 
 /// Returns the sub-pixel logical position of a positioned mouse event.
@@ -182,8 +188,8 @@ fn to_logical_coords(
 /// # Arguments
 /// * `event` - The original (unadjusted) SDL2 event.
 /// * `window` - The SDL2 window for viewport calculation.
-/// * `logical_width` - The width of the logical coordinate space.
-/// * `logical_height` - The height of the logical coordinate space.
+/// * `logical_width` - The width of the logical coordinate space (e.g. 960).
+/// * `logical_height` - The height of the logical coordinate space (e.g. 540).
 /// * `pixel_perfect_scaling` - Whether integer scaling is active.
 ///
 /// # Returns
@@ -198,51 +204,21 @@ pub fn logical_pointer_position(
     match *event {
         Event::MouseMotion { x, y, .. }
         | Event::MouseButtonDown { x, y, .. }
-        | Event::MouseButtonUp { x, y, .. } => Some(to_logical_coords_f32(
-            x,
-            y,
-            window,
-            logical_width,
-            logical_height,
-            pixel_perfect_scaling,
-        )),
+        | Event::MouseButtonUp { x, y, .. } => {
+            let hidpi = hidpi_scale(window);
+            let viewport =
+                logical_viewport(window, logical_width, logical_height, pixel_perfect_scaling);
+            Some(to_logical_coords_with(
+                x,
+                y,
+                hidpi,
+                viewport,
+                logical_width,
+                logical_height,
+            ))
+        }
         _ => None,
     }
-}
-
-/// Converts a relative (delta) motion from physical to logical coordinates.
-///
-/// # Arguments
-/// * `dx` - Physical X delta.
-/// * `dy` - Physical Y delta.
-/// * `window` - The SDL2 window for viewport calculation.
-/// * `logical_width` - The width of the logical coordinate space (e.g. 1920).
-/// * `logical_height` - The height of the logical coordinate space (e.g. 1080).
-/// * `pixel_perfect_scaling` - Whether integer scaling is active.
-///
-/// # Returns
-/// * `(logical_dx, logical_dy)` in the logical coordinate space.
-fn to_logical_rel(
-    dx: i32,
-    dy: i32,
-    window: &Window,
-    logical_width: f32,
-    logical_height: f32,
-    pixel_perfect_scaling: bool,
-) -> (i32, i32) {
-    let (scale_x, scale_y) = hidpi_scale(window);
-    let dx_draw = dx as f32 * scale_x;
-    let dy_draw = dy as f32 * scale_y;
-
-    let (_, _, view_w, view_h) =
-        logical_viewport(window, logical_width, logical_height, pixel_perfect_scaling);
-    if view_w <= 0.0 || view_h <= 0.0 {
-        return (dx, dy);
-    }
-
-    let ldx = (dx_draw * logical_width / view_w).round() as i32;
-    let ldy = (dy_draw * logical_height / view_h).round() as i32;
-    (ldx, ldy)
 }
 
 /// Returns the ratio of drawable size to window size on each axis.
@@ -271,25 +247,30 @@ fn hidpi_scale(window: &Window) -> (f32, f32) {
     (scale_x, scale_y)
 }
 
-/// Re-maps mouse event coordinates from physical window space to the 1920×1080
-/// logical coordinate space used by the game renderer.
+/// Re-maps mouse event coordinates from physical window space to the logical
+/// coordinate space (`960×540`) used by the game renderer, and returns the
+/// unrounded sub-pixel logical pointer position for positioned mouse events.
+///
+/// Computes the window's HiDPI scale and viewport rectangle once per mouse
+/// event rather than re-querying SDL for each coordinate conversion.
 ///
 /// # Arguments
-/// * `event` - The original SDL2 mouse event (consumed).
+/// * `event` - The original SDL2 event (consumed).
 /// * `window` - The SDL2 window for viewport calculation.
-/// * `logical_width` - The width of the logical coordinate space (e.g. 1920).
-/// * `logical_height` - The height of the logical coordinate space (e.g. 1080).
+/// * `logical_width` - The width of the logical coordinate space (e.g. 960).
+/// * `logical_height` - The height of the logical coordinate space (e.g. 540).
 /// * `pixel_perfect_scaling` - Whether integer scaling is active.
 ///
 /// # Returns
-/// * A new `Event` with coordinates in logical space.
-pub fn adjust_mouse_event_for_hidpi(
+/// * `(adjusted_event, pointer_logical)` where `pointer_logical` is `Some` for
+///   mouse motion and button events and `None` for all other events.
+pub fn adjust_mouse_event_for_hidpi_with_pointer(
     event: Event,
     window: &Window,
     logical_width: f32,
     logical_height: f32,
     pixel_perfect_scaling: bool,
-) -> Event {
+) -> (Event, Option<(f32, f32)>) {
     match event {
         Event::MouseMotion {
             timestamp,
@@ -301,32 +282,26 @@ pub fn adjust_mouse_event_for_hidpi(
             xrel,
             yrel,
         } => {
-            let (x, y) = to_logical_coords(
-                x,
-                y,
-                window,
-                logical_width,
-                logical_height,
-                pixel_perfect_scaling,
-            );
-            let (xrel, yrel) = to_logical_rel(
-                xrel,
-                yrel,
-                window,
-                logical_width,
-                logical_height,
-                pixel_perfect_scaling,
-            );
-            Event::MouseMotion {
-                timestamp,
-                window_id,
-                which,
-                mousestate,
-                x,
-                y,
-                xrel,
-                yrel,
-            }
+            let hidpi = hidpi_scale(window);
+            let viewport =
+                logical_viewport(window, logical_width, logical_height, pixel_perfect_scaling);
+            let (fx, fy) =
+                to_logical_coords_with(x, y, hidpi, viewport, logical_width, logical_height);
+            let (xrel, yrel) =
+                to_logical_rel_with(xrel, yrel, hidpi, viewport, logical_width, logical_height);
+            (
+                Event::MouseMotion {
+                    timestamp,
+                    window_id,
+                    which,
+                    mousestate,
+                    x: fx.round() as i32,
+                    y: fy.round() as i32,
+                    xrel,
+                    yrel,
+                },
+                Some((fx, fy)),
+            )
         }
         Event::MouseButtonDown {
             timestamp,
@@ -337,23 +312,23 @@ pub fn adjust_mouse_event_for_hidpi(
             x,
             y,
         } => {
-            let (x, y) = to_logical_coords(
-                x,
-                y,
-                window,
-                logical_width,
-                logical_height,
-                pixel_perfect_scaling,
-            );
-            Event::MouseButtonDown {
-                timestamp,
-                window_id,
-                which,
-                mouse_btn,
-                clicks,
-                x,
-                y,
-            }
+            let hidpi = hidpi_scale(window);
+            let viewport =
+                logical_viewport(window, logical_width, logical_height, pixel_perfect_scaling);
+            let (fx, fy) =
+                to_logical_coords_with(x, y, hidpi, viewport, logical_width, logical_height);
+            (
+                Event::MouseButtonDown {
+                    timestamp,
+                    window_id,
+                    which,
+                    mouse_btn,
+                    clicks,
+                    x: fx.round() as i32,
+                    y: fy.round() as i32,
+                },
+                Some((fx, fy)),
+            )
         }
         Event::MouseButtonUp {
             timestamp,
@@ -364,31 +339,63 @@ pub fn adjust_mouse_event_for_hidpi(
             x,
             y,
         } => {
-            let (x, y) = to_logical_coords(
-                x,
-                y,
-                window,
-                logical_width,
-                logical_height,
-                pixel_perfect_scaling,
-            );
-            Event::MouseButtonUp {
-                timestamp,
-                window_id,
-                which,
-                mouse_btn,
-                clicks,
-                x,
-                y,
-            }
+            let hidpi = hidpi_scale(window);
+            let viewport =
+                logical_viewport(window, logical_width, logical_height, pixel_perfect_scaling);
+            let (fx, fy) =
+                to_logical_coords_with(x, y, hidpi, viewport, logical_width, logical_height);
+            (
+                Event::MouseButtonUp {
+                    timestamp,
+                    window_id,
+                    which,
+                    mouse_btn,
+                    clicks,
+                    x: fx.round() as i32,
+                    y: fy.round() as i32,
+                },
+                Some((fx, fy)),
+            )
         }
-        other => other,
+        other => (other, None),
     }
+}
+
+/// Re-maps mouse event coordinates from physical window space to the logical
+/// coordinate space (`960×540`) used by the game renderer.
+///
+/// # Arguments
+/// * `event` - The original SDL2 mouse event (consumed).
+/// * `window` - The SDL2 window for viewport calculation.
+/// * `logical_width` - The width of the logical coordinate space (e.g. 960).
+/// * `logical_height` - The height of the logical coordinate space (e.g. 540).
+/// * `pixel_perfect_scaling` - Whether integer scaling is active.
+///
+/// # Returns
+/// * A new `Event` with coordinates in logical space.
+pub fn adjust_mouse_event_for_hidpi(
+    event: Event,
+    window: &Window,
+    logical_width: f32,
+    logical_height: f32,
+    pixel_perfect_scaling: bool,
+) -> Event {
+    adjust_mouse_event_for_hidpi_with_pointer(
+        event,
+        window,
+        logical_width,
+        logical_height,
+        pixel_perfect_scaling,
+    )
+    .0
 }
 
 #[cfg(test)]
 mod tests {
-    use super::fitted_pixel_perfect_window_size;
+    use super::{
+        fitted_pixel_perfect_window_size, pixel_perfect_scale, to_logical_coords_with,
+        to_logical_rel_with,
+    };
 
     #[test]
     fn fitted_size_removes_standard_dpi_letterboxing() {
@@ -420,5 +427,27 @@ mod tests {
             fitted_pixel_perfect_window_size((0, 540), (0, 540), (960, 540)),
             None
         );
+    }
+
+    #[test]
+    fn pixel_perfect_scale_matches_floor_min_clamped_to_one() {
+        assert_eq!(pixel_perfect_scale(960.0, 540.0, 960.0, 540.0), 1);
+        assert_eq!(pixel_perfect_scale(640.0, 360.0, 960.0, 540.0), 1);
+        assert_eq!(pixel_perfect_scale(2560.0, 1440.0, 960.0, 540.0), 2);
+        assert_eq!(pixel_perfect_scale(3840.0, 2160.0, 960.0, 540.0), 4);
+        assert_eq!(pixel_perfect_scale(3840.0, 1080.0, 960.0, 540.0), 2);
+    }
+
+    #[test]
+    fn to_logical_coords_and_rel_use_precomputed_hidpi_and_viewport() {
+        // 1920x1080 drawable (2x Retina on 960x540 OS window) with letterbox.
+        let hidpi = (2.0, 2.0);
+        let viewport = (100.0, 0.0, 1920.0, 1080.0);
+        let (lx, ly) = to_logical_coords_with(51, 270, hidpi, viewport, 960.0, 540.0);
+        assert!((lx - 1.0).abs() < 1e-4);
+        assert!((ly - 270.0).abs() < 1e-4);
+
+        let (rdx, rdy) = to_logical_rel_with(10, -5, hidpi, viewport, 960.0, 540.0);
+        assert_eq!((rdx, rdy), (10, -5));
     }
 }

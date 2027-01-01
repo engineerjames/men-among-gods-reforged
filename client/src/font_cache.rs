@@ -832,13 +832,13 @@ impl<'ttf, 'tc> TextEngine<'ttf, 'tc> {
     pub fn sync_dpi_scale_from_canvas(&mut self, canvas: &Canvas<Window>) -> Result<f32, String> {
         let (out_w, out_h) = canvas.output_size()?;
         let (logical_w, logical_h) = canvas.logical_size();
-        let scale = if logical_w > 0 && logical_h > 0 {
-            (out_w as f32 / logical_w as f32).max(out_h as f32 / logical_h as f32)
-        } else {
-            // Logical size disabled: caller draws in raw physical pixels,
-            // so no extra rasterization scaling is required.
-            1.0
-        };
+        let scale = compute_canvas_dpi_scale(
+            out_w,
+            out_h,
+            logical_w,
+            logical_h,
+            canvas.integer_scale(),
+        );
         self.set_dpi_scale(scale);
         Ok(self.dpi_scale)
     }
@@ -1259,6 +1259,43 @@ fn wrap_lines_handle(
     out
 }
 
+/// Computes the TTF rasterization DPI scale for an SDL canvas using logical
+/// size scaling.
+///
+/// Mirrors SDL's aspect-preserving logical-size scaling (`.min`) and optional
+/// integer-scale flooring so glyphs are rasterized at the same scale SDL
+/// draws them.
+///
+/// # Arguments
+///
+/// * `out_w` - Canvas output width in physical pixels.
+/// * `out_h` - Canvas output height in physical pixels.
+/// * `logical_w` - Canvas logical width (`0` when logical size is disabled).
+/// * `logical_h` - Canvas logical height (`0` when logical size is disabled).
+/// * `integer_scale` - Whether SDL integer scaling is enabled on the canvas.
+///
+/// # Returns
+///
+/// * DPI scale factor clamped to `>= 0.1`.
+fn compute_canvas_dpi_scale(
+    out_w: u32,
+    out_h: u32,
+    logical_w: u32,
+    logical_h: u32,
+    integer_scale: bool,
+) -> f32 {
+    if logical_w == 0 || logical_h == 0 {
+        return 1.0;
+    }
+    let scale = (out_w as f32 / logical_w as f32).min(out_h as f32 / logical_h as f32);
+    let scale = if integer_scale {
+        scale.floor().max(1.0)
+    } else {
+        scale
+    };
+    scale.max(0.1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1345,6 +1382,24 @@ mod tests {
             FontHandle::ttf(id, 14),
             FontHandle::Truetype { id, size_pt: 14 }
         );
+    }
+
+    #[test]
+    fn compute_canvas_dpi_scale_uses_min_axis_for_letterboxed_aspect() {
+        // 2560x1080 ultrawide with 960x540 logical size: X ratio is 2.667,
+        // Y ratio is 2.0. SDL scales by the smaller axis (2.0).
+        let scale = compute_canvas_dpi_scale(2560, 1080, 960, 540, false);
+        assert!((scale - 2.0).abs() < 1e-4, "expected 2.0, got {scale}");
+    }
+
+    #[test]
+    fn compute_canvas_dpi_scale_floors_when_integer_scale_enabled() {
+        // 2560x1440 with 960x540 logical size: ratio is 2.667, floored to 2.0.
+        let scale = compute_canvas_dpi_scale(2560, 1440, 960, 540, true);
+        assert!((scale - 2.0).abs() < 1e-4, "expected 2.0, got {scale}");
+
+        // Disabled logical size falls back to 1.0.
+        assert_eq!(compute_canvas_dpi_scale(1920, 1080, 0, 0, false), 1.0);
     }
 
     /// Word-wrap with bitmap-font measurement: the algorithm should keep

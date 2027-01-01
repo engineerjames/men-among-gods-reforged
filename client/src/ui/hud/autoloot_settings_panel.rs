@@ -67,7 +67,7 @@ fn rank_options(creature: &str) -> Vec<String> {
 
 /// Sub-panel editing the per-character grave auto-loot configuration.
 pub(super) struct AutolootSettingsSubPanel {
-    bounds: Bounds,
+    pub(super) bounds: Bounds,
     pub(super) visible: bool,
     title_bar: TitleBar,
     chk_enabled: Checkbox,

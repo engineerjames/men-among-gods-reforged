@@ -86,7 +86,9 @@ impl DisplayMetrics {
         let px_per_world = if max_render_scale > 0 {
             crate::frame_target::render_scale(view_w, TARGET_WIDTH, max_render_scale)
         } else if view_w.is_finite() && view_w > 0.0 {
-            (view_w / TARGET_WIDTH + 1e-3).floor().max(1.0) as u32
+            (view_w / TARGET_WIDTH + 1e-3)
+                .floor()
+                .clamp(1.0, crate::frame_target::MAX_RENDER_SCALE as f32) as u32
         } else {
             1
         };

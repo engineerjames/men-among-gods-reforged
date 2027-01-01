@@ -234,15 +234,16 @@ pub(super) fn consume_mouse_events_in_bounds(bounds: &Bounds, event: &UiEvent) -
     }
 }
 
-/// Returns the top-left origin for a sub-panel centered on `parent_bounds`.
-fn centered_sub_panel_origin(
+/// Returns the top-left origin for a sub-panel centered on `parent_bounds` and
+/// clamped inside the active UI viewport.
+fn clamped_sub_panel_origin(
     parent_bounds: &Bounds,
     panel_width: u32,
     panel_height: u32,
 ) -> (i32, i32) {
     let x = parent_bounds.x + (parent_bounds.width as i32 - panel_width as i32) / 2;
     let y = parent_bounds.y + (parent_bounds.height as i32 - panel_height as i32) / 2;
-    (x, y)
+    clamp_to_viewport(x, y, panel_width, panel_height)
 }
 
 /// Returns the display label for a keyboard binding button.
@@ -470,18 +471,23 @@ impl DisplaySettingsSubPanel {
         self.btn_close.set_hovered(f == Some(15));
     }
 
-    /// Restricts the UI Scale slider to the crisp scales the display supports
-    /// and disables it when only one scale is available.
+    /// Restricts the UI Scale slider to the crisp scales the display supports,
+    /// disables it when only one scale is available, and updates its value
+    /// unless the user is currently dragging the thumb.
     ///
     /// # Arguments
     ///
     /// * `steps` - Allowed UI scales for the current display (ascending).
-    fn sync_ui_scale_steps(&mut self, steps: &[f32]) {
+    /// * `ui_scale` - The user's UI-scale preference.
+    fn sync_ui_scale(&mut self, steps: &[f32], ui_scale: f32) {
         self.sld_ui_scale.set_snap_points(steps);
         let adjustable = steps.len() > 1;
         self.sld_ui_scale.set_enabled(adjustable);
         if !adjustable {
             self.ui_scale_adjusting = false;
+        }
+        if !self.sld_ui_scale.is_dragging() {
+            self.sld_ui_scale.set_value(ui_scale);
         }
     }
 
@@ -508,10 +514,7 @@ impl DisplaySettingsSubPanel {
         self.chk_weather.set_checked(data.weather_enabled);
         self.sld_weather_intensity.set_value(data.weather_intensity);
         self.sld_weather_intensity.set_enabled(data.weather_enabled);
-        self.sync_ui_scale_steps(&data.ui_scale_steps);
-        if !self.sld_ui_scale.is_dragging() {
-            self.sld_ui_scale.set_value(data.ui_scale);
-        }
+        self.sync_ui_scale(&data.ui_scale_steps, data.ui_scale);
 
         let mode_idx = DisplayMode::ALL
             .iter()
@@ -2557,17 +2560,14 @@ impl SettingsPanel {
         let w = CONTROL_W.min(bounds.width.saturating_sub(H_INSET as u32 * 2));
         let half_w = (w.saturating_sub(10)) / 2;
 
-        let (display_x, display_y) = centered_sub_panel_origin(&bounds, bounds.width, DS_PANEL_H);
+        let (display_x, display_y) = clamped_sub_panel_origin(&bounds, bounds.width, DS_PANEL_H);
         let (diagnostics_x, diagnostics_y) =
-            centered_sub_panel_origin(&bounds, bounds.width, DG_PANEL_H);
-        let (controls_x, controls_y) = centered_sub_panel_origin(&bounds, bounds.width, CT_PANEL_H);
+            clamped_sub_panel_origin(&bounds, bounds.width, DG_PANEL_H);
+        let (controls_x, controls_y) = clamped_sub_panel_origin(&bounds, bounds.width, CT_PANEL_H);
         let (controller_x, controller_y) =
-            centered_sub_panel_origin(&bounds, bounds.width, CB_PANEL_H);
-        let (mouse_x, mouse_y) = centered_sub_panel_origin(&bounds, bounds.width, MS_PANEL_H);
-        let (autoloot_x, autoloot_y) = {
-            let (cx, cy) = centered_sub_panel_origin(&bounds, bounds.width, AL_PANEL_H);
-            clamp_to_viewport(cx, cy, bounds.width, AL_PANEL_H)
-        };
+            clamped_sub_panel_origin(&bounds, bounds.width, CB_PANEL_H);
+        let (mouse_x, mouse_y) = clamped_sub_panel_origin(&bounds, bounds.width, MS_PANEL_H);
+        let (autoloot_x, autoloot_y) = clamped_sub_panel_origin(&bounds, bounds.width, AL_PANEL_H);
 
         Self {
             bounds,
@@ -2805,10 +2805,15 @@ impl SettingsPanel {
     /// * `steps` - Allowed UI scales for the current display (ascending).
     /// * `ui_scale` - The user's UI-scale preference.
     pub fn sync_ui_scale(&mut self, steps: &[f32], ui_scale: f32) {
-        self.sub_display.sync_ui_scale_steps(steps);
-        if !self.sub_display.sld_ui_scale.is_dragging() {
-            self.sub_display.sld_ui_scale.set_value(ui_scale);
-        }
+        self.sub_display.sync_ui_scale(steps, ui_scale);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ui_scale_slider_state(&self) -> (bool, f32) {
+        (
+            self.sub_display.sld_ui_scale.is_enabled(),
+            self.sub_display.sld_ui_scale.value(),
+        )
     }
 
     /// Lists named, clickable regions for the UI automation driver.
@@ -3065,13 +3070,25 @@ impl Widget for SettingsPanel {
         shift(&mut self.btn_quit, dx, dy);
         shift(&mut self.btn_return, dx, dy);
 
-        // Sub-panels move with the main panel.
-        self.sub_display.shift_all(dx, dy);
-        self.sub_diagnostics.shift_all(dx, dy);
-        self.sub_controls.shift_all(dx, dy);
-        self.sub_controller.shift_all(dx, dy);
-        self.sub_mouse.shift_all(dx, dy);
-        self.sub_autoloot.shift_all(dx, dy);
+        // Re-center and clamp sub-panels and quit dialog against the active UI viewport.
+        macro_rules! recenter {
+            ($sub:expr) => {{
+                let (nx, ny) =
+                    clamped_sub_panel_origin(&self.bounds, $sub.bounds.width, $sub.bounds.height);
+                let dx = nx - $sub.bounds.x;
+                let dy = ny - $sub.bounds.y;
+                if dx != 0 || dy != 0 {
+                    $sub.shift_all(dx, dy);
+                }
+            }};
+        }
+        recenter!(self.sub_display);
+        recenter!(self.sub_diagnostics);
+        recenter!(self.sub_controls);
+        recenter!(self.sub_controller);
+        recenter!(self.sub_mouse);
+        recenter!(self.sub_autoloot);
+        self.quit_dialog.center_on(&self.bounds);
     }
 
     fn handle_event(&mut self, event: &UiEvent) -> EventResponse {
@@ -4180,5 +4197,39 @@ mod tests {
 
         assert_eq!(dialog_center_x, panel_center_x);
         assert_eq!(dialog_center_y, panel_center_y);
+    }
+
+    #[test]
+    fn set_position_recenters_and_clamps_sub_panels_and_quit_dialog() {
+        let mut panel = make_panel();
+        panel.toggle();
+        panel.show_quit_dialog();
+
+        // Move the settings panel to the top-left corner; taller sub-panels
+        // (Display, Autoloot) and the quit dialog must stay clamped inside the
+        // native 960x540 viewport rather than drifting off-screen.
+        panel.set_position(0, 0);
+
+        let (vw, vh) = crate::ui_viewport::current_size();
+        for sub_bounds in [
+            panel.sub_display.bounds,
+            panel.sub_diagnostics.bounds,
+            panel.sub_controls.bounds,
+            panel.sub_controller.bounds,
+            panel.sub_mouse.bounds,
+            panel.sub_autoloot.bounds,
+            *panel.quit_dialog.bounds(),
+        ] {
+            assert!(sub_bounds.x >= 0, "x={} < 0", sub_bounds.x);
+            assert!(sub_bounds.y >= 0, "y={} < 0", sub_bounds.y);
+            assert!(
+                sub_bounds.x + sub_bounds.width as i32 <= vw as i32,
+                "right edge exceeds viewport"
+            );
+            assert!(
+                sub_bounds.y + sub_bounds.height as i32 <= vh as i32,
+                "bottom edge exceeds viewport"
+            );
+        }
     }
 }

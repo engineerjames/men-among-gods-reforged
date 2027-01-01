@@ -440,6 +440,7 @@ impl SceneManager {
         }
 
         if self.active_scene != SceneType::Game {
+            self.pregame_settings.sync_display_metrics(app_state);
             if app_state.api.base_url != self.last_status_url {
                 self.last_status_url = app_state.api.base_url.clone();
                 self.status_cert_dialog = None;
