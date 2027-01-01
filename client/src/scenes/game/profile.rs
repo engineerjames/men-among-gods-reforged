@@ -1,17 +1,16 @@
 use crate::{
-    constants::viewport_layout,
     preferences::{self, CharacterIdentity, CharacterSettings, Settings, WindowLayout},
     state::AppState,
     ui::widget::{HudPanel, Widget},
     ui::widgets::title_bar::clamp_to_viewport,
 };
 
-use super::{GameScene, HudAnchors};
+use super::{GameScene, UiAnchors};
 
 impl GameScene {
     /// Returns the default top-left position for the skills panel.
     fn default_hud_panel_position() -> (i32, i32) {
-        let anchors = HudAnchors::for_layout(viewport_layout());
+        let anchors = UiAnchors::current();
         let x = anchors.hud_center_x - super::SKILLS_PANEL_W as i32 / 2;
         let y = anchors.panel_bottom - super::SKILLS_PANEL_H as i32;
         (x, y)
@@ -19,7 +18,7 @@ impl GameScene {
 
     /// Returns the default top-left position for the settings panel.
     fn default_settings_panel_position() -> (i32, i32) {
-        let anchors = HudAnchors::for_layout(viewport_layout());
+        let anchors = UiAnchors::current();
         let x = anchors.hud_center_x - super::HUD_PANEL_W as i32 / 2;
         let y = anchors.panel_bottom - super::SETTINGS_PANEL_H as i32;
         (x, y)
@@ -27,7 +26,7 @@ impl GameScene {
 
     /// Returns the default top-left position for the inventory panel.
     fn default_inventory_panel_position() -> (i32, i32) {
-        let anchors = HudAnchors::for_layout(viewport_layout());
+        let anchors = UiAnchors::current();
         let x = anchors.hud_center_x - super::INV_PANEL_W as i32 / 2;
         let y = anchors.panel_bottom - super::INV_PANEL_H as i32;
         (x, y)
@@ -35,7 +34,7 @@ impl GameScene {
 
     /// Returns the default complete chat-window bounds.
     fn default_chat_window_layout() -> WindowLayout {
-        let anchors = HudAnchors::for_layout(viewport_layout());
+        let anchors = UiAnchors::current();
         WindowLayout {
             x: anchors.chatbox_x,
             y: anchors.chatbox_y,
@@ -46,7 +45,7 @@ impl GameScene {
 
     /// Returns the default expanded minimap-window position.
     fn default_minimap_window_position() -> (i32, i32) {
-        let anchors = HudAnchors::for_layout(viewport_layout());
+        let anchors = UiAnchors::current();
         let (button_cx, button_cy) = crate::ui::hud::button_bar::HudButtonBar::panel_center(
             anchors.hud_btn_cx,
             anchors.hud_btn_bottom_cy,
@@ -64,7 +63,7 @@ impl GameScene {
 
     /// Restores all profile-scoped HUD panels to their default positions.
     fn reset_character_panel_positions(&mut self) {
-        let anchors = HudAnchors::for_layout(viewport_layout());
+        let anchors = UiAnchors::current();
         let (skills_x, skills_y) = Self::default_hud_panel_position();
         self.skills_panel.set_position(skills_x, skills_y);
         let (settings_x, settings_y) = Self::default_settings_panel_position();
@@ -152,6 +151,7 @@ impl GameScene {
         // Always start from a clean per-character state so unconfigured
         // characters do not inherit another character's bindings or HUD layout.
         app_state.settings = preferences::load_settings(identity);
+        self.sync_ui_scale(app_state.settings.ui_scale);
         self.apply_character_panel_positions(&app_state.settings.character);
         self.helper_window
             .set_key_bindings(&app_state.settings.character.key_bindings);

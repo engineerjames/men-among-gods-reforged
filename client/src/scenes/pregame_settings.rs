@@ -7,7 +7,7 @@ use sdl2::{
 };
 
 use crate::{
-    constants::{logical_height, logical_width},
+    constants::{TARGET_HEIGHT_INT, TARGET_WIDTH_INT},
     preferences,
     state::{AppState, apply_global_settings_action},
     ui::{
@@ -57,8 +57,8 @@ impl PregameSettings {
             button: CircleButton::new(0, 0, BUTTON_RADIUS, Color::RGBA(50, 50, 80, 200))
                 .with_border_color(Color::RGBA(120, 120, 180, 200)),
             panel: SettingsPanel::new_pregame(
-                (logical_width() as i32 - PANEL_W as i32) / 2,
-                (logical_height() as i32 - PREGAME_SETTINGS_PANEL_H as i32) / 2,
+                (TARGET_WIDTH_INT - PANEL_W) as i32 / 2,
+                (TARGET_HEIGHT_INT - PREGAME_SETTINGS_PANEL_H) as i32 / 2,
                 PANEL_W,
                 Color::RGBA(10, 10, 30, 220),
             ),
@@ -74,7 +74,7 @@ impl PregameSettings {
     ///
     /// * `anchor` - The active scene's main UI box, or `None` for the screen.
     fn place_button(&mut self, anchor: Option<Bounds>) {
-        let b = anchor.unwrap_or(Bounds::new(0, 0, logical_width(), logical_height()));
+        let b = anchor.unwrap_or(Bounds::new(0, 0, TARGET_WIDTH_INT, TARGET_HEIGHT_INT));
         let d = 2 * BUTTON_RADIUS as i32;
         self.button.set_position(
             b.x + b.width as i32 - BUTTON_MARGIN - d,

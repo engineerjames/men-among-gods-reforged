@@ -1,131 +1,109 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 
-// Baseline logical 16:9 render resolution.
-// At 16:9, the top `540 px` renders the isometric game world (matching the
-// original 960×540 vertical height) and the bottom `108 px` forms a dedicated
-// black HUD dock enclosing the 100 px skill bar.
-// On non-16:9 windows (16:10, ultrawide, resized windows), the logical canvas
-// expands to fill 100% of the window so there are no dead outer letterbox
-// bars; all extra top/side space is usable UI canvas around the framed world.
-pub const TARGET_WIDTH: f32 = 1152.0;
-pub const TARGET_HEIGHT: f32 = 648.0;
+// Logical world render resolution (16:9).
+pub const TARGET_WIDTH: f32 = 960.0;
+pub const TARGET_HEIGHT: f32 = 540.0;
 
 pub const TARGET_WIDTH_INT: u32 = TARGET_WIDTH as u32;
 pub const TARGET_HEIGHT_INT: u32 = TARGET_HEIGHT as u32;
 
-/// Height in logical pixels of the black HUD bar along the bottom of the
-/// in-game screen (fully encloses the 100 px skill bar below the frame trim).
-pub const HUD_BOTTOM_BAR_HEIGHT_INT: u32 = 108;
-pub const HUD_BOTTOM_BAR_HEIGHT: f32 = HUD_BOTTOM_BAR_HEIGHT_INT as f32;
+/// Minimum supported in-game HUD scale (`0.5` = 2× higher UI logical
+/// resolution, `1920 × 1080`).
+pub const UI_SCALE_MIN: f32 = 0.5;
+/// Maximum supported in-game HUD scale (`1.0` = native `960 × 540` UI).
+pub const UI_SCALE_MAX: f32 = 1.0;
+/// Default in-game HUD scale (`1.0` = native `960 × 540` UI).
+pub const UI_SCALE_DEFAULT: f32 = 1.0;
 
-/// Maximum playable isometric world width in logical pixels (capped so screen
-/// corners stay safely inside the server's populated tile grid).
-pub const MAX_WORLD_WIDTH_INT: u32 = TARGET_WIDTH_INT;
+static LIVE_UI_SCALE_BITS: AtomicU32 = AtomicU32::new(UI_SCALE_DEFAULT.to_bits());
+static LIVE_MIN_UI_SCALE_BITS: AtomicU32 = AtomicU32::new(UI_SCALE_MIN.to_bits());
 
-/// Maximum playable isometric world height in logical pixels (matches the
-/// original 540 px vertical world height).
-pub const MAX_WORLD_HEIGHT_INT: u32 = TARGET_HEIGHT_INT - HUD_BOTTOM_BAR_HEIGHT_INT;
-
-/// Maximum dynamic logical canvas dimensions (safety cap for extreme aspect
-/// ratios so render targets never exceed GPU texture limits).
-pub const MAX_LOGICAL_WIDTH_INT: u32 = 2560;
-pub const MAX_LOGICAL_HEIGHT_INT: u32 = 1600;
-
-static LIVE_LOGICAL_WIDTH: AtomicU32 = AtomicU32::new(TARGET_WIDTH_INT);
-static LIVE_LOGICAL_HEIGHT: AtomicU32 = AtomicU32::new(TARGET_HEIGHT_INT);
-
-/// Layout of the live logical canvas and the framed playable world viewport
-/// inside it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ViewportLayout {
-    /// Total logical canvas width (fills the window horizontally).
-    pub width: u32,
-    /// Total logical canvas height (fills the window vertically).
-    pub height: u32,
-    /// Left edge (inclusive) of the playable isometric world viewport.
-    pub world_x: u32,
-    /// Top edge (inclusive) of the playable isometric world viewport.
-    pub world_y: u32,
-    /// Width of the playable isometric world viewport.
-    pub world_w: u32,
-    /// Height of the playable isometric world viewport.
-    pub world_h: u32,
+/// Computes the lowest safe `ui_scale` (`UI_SCALE_MIN..=UI_SCALE_MAX`) for a
+/// physical presentation viewport of `view_w × view_h` device pixels so that
+/// every bitmap-font pixel covers at least `1.0` physical pixel on screen.
+pub fn min_ui_scale_for_viewport(view_w: f32, view_h: f32) -> f32 {
+    if !view_w.is_finite() || !view_h.is_finite() || view_w <= 0.0 || view_h <= 0.0 {
+        return UI_SCALE_MAX;
+    }
+    let raw = (TARGET_WIDTH / view_w)
+        .max(TARGET_HEIGHT / view_h)
+        .clamp(UI_SCALE_MIN, UI_SCALE_MAX);
+    // Round up to the nearest 1% (with tiny float-noise tolerance) so
+    // effective pixel scale never dips below 1.0 device pixel per glyph pixel.
+    (((raw * 100.0) - 1e-4).ceil() / 100.0).clamp(UI_SCALE_MIN, UI_SCALE_MAX)
 }
 
-impl ViewportLayout {
-    /// Computes the world/HUD split for a logical canvas of `width × height`.
-    ///
-    /// Keeps the bottom HUD bar snug at [`HUD_BOTTOM_BAR_HEIGHT_INT`] flush
-    /// with the bottom of the canvas, centers the playable world horizontally,
-    /// and turns any extra vertical height (16:10 / tall windows) or horizontal
-    /// width (ultrawides) into usable black HUD space around the world.
-    pub const fn from_logical_size(width: u32, height: u32) -> Self {
-        let width = if width < TARGET_WIDTH_INT {
-            TARGET_WIDTH_INT
-        } else {
-            width
-        };
-        let height = if height < TARGET_HEIGHT_INT {
-            TARGET_HEIGHT_INT
-        } else {
-            height
-        };
-        let avail_h = height - HUD_BOTTOM_BAR_HEIGHT_INT;
-        let world_w = if width < MAX_WORLD_WIDTH_INT {
-            width
-        } else {
-            MAX_WORLD_WIDTH_INT
-        };
-        let world_h = if avail_h < MAX_WORLD_HEIGHT_INT {
-            avail_h
-        } else {
-            MAX_WORLD_HEIGHT_INT
-        };
-        let world_x = (width - world_w) / 2;
-        let world_y = avail_h - world_h;
-        Self {
-            width,
-            height,
-            world_x,
-            world_y,
-            world_w,
-            world_h,
-        }
-    }
+/// Updates the dynamic lower bound for [`ui_scale`] based on the current
+/// physical viewport size.
+pub fn set_min_ui_scale(min_scale: f32) {
+    let clamped = if min_scale.is_finite() {
+        min_scale.clamp(UI_SCALE_MIN, UI_SCALE_MAX)
+    } else {
+        UI_SCALE_MAX
+    };
+    LIVE_MIN_UI_SCALE_BITS.store(clamped.to_bits(), Ordering::Relaxed);
+}
 
-    /// Right edge (exclusive) of the playable world viewport.
-    pub const fn world_right(&self) -> u32 {
-        self.world_x + self.world_w
-    }
+/// Returns the lowest safe UI scale for the current display/window viewport
+/// (`UI_SCALE_MIN..=UI_SCALE_MAX`).
+pub fn min_ui_scale() -> f32 {
+    f32::from_bits(LIVE_MIN_UI_SCALE_BITS.load(Ordering::Relaxed))
+        .clamp(UI_SCALE_MIN, UI_SCALE_MAX)
+}
 
-    /// Bottom edge (exclusive) of the playable world viewport.
-    pub const fn world_bottom(&self) -> u32 {
-        self.world_y + self.world_h
+/// Sets the requested in-game UI scale factor (`UI_SCALE_MIN..=UI_SCALE_MAX`).
+///
+/// Pre-game scenes always run at `1.0`; `GameScene` sets this from the user's
+/// `ui_scale` preference while active and resets it to `1.0` on exit.
+/// [`ui_scale`] enforces [`min_ui_scale`] dynamically without discarding the
+/// user's saved preference if the window is temporarily resized smaller.
+pub fn set_ui_scale(scale: f32) {
+    let clamped = if scale.is_finite() {
+        scale.clamp(UI_SCALE_MIN, UI_SCALE_MAX)
+    } else {
+        UI_SCALE_DEFAULT
+    };
+    LIVE_UI_SCALE_BITS.store(clamped.to_bits(), Ordering::Relaxed);
+}
+
+/// Returns the effective active UI scale factor (`min_ui_scale()..=1.0`).
+pub fn ui_scale() -> f32 {
+    let requested = f32::from_bits(LIVE_UI_SCALE_BITS.load(Ordering::Relaxed));
+    requested.clamp(min_ui_scale(), UI_SCALE_MAX)
+}
+
+/// Returns the logical UI canvas width for the active UI scale
+/// (`TARGET_WIDTH / ui_scale`).
+pub fn ui_width() -> u32 {
+    (TARGET_WIDTH / ui_scale()).round() as u32
+}
+
+/// Returns the logical UI canvas height for the active UI scale
+/// (`TARGET_HEIGHT / ui_scale`).
+pub fn ui_height() -> u32 {
+    (TARGET_HEIGHT / ui_scale()).round() as u32
+}
+
+/// Converts a logical world coordinate (`0..960`, `0..540`) into the active
+/// UI coordinate space (`0..ui_width()`, `0..ui_height()`).
+pub fn world_to_ui_point(x: i32, y: i32) -> (i32, i32) {
+    let s = ui_scale();
+    if (s - 1.0).abs() < f32::EPSILON {
+        (x, y)
+    } else {
+        ((x as f32 / s).round() as i32, (y as f32 / s).round() as i32)
     }
 }
 
-/// Updates the active logical canvas dimensions (called by the main loop on
-/// startup and whenever the window size or display settings change).
-pub fn set_logical_size(width: u32, height: u32) {
-    let w = width.clamp(TARGET_WIDTH_INT, MAX_LOGICAL_WIDTH_INT);
-    let h = height.clamp(TARGET_HEIGHT_INT, MAX_LOGICAL_HEIGHT_INT);
-    LIVE_LOGICAL_WIDTH.store(w, Ordering::Relaxed);
-    LIVE_LOGICAL_HEIGHT.store(h, Ordering::Relaxed);
-}
-
-/// Returns the active logical canvas width in logical pixels.
-pub fn logical_width() -> u32 {
-    LIVE_LOGICAL_WIDTH.load(Ordering::Relaxed)
-}
-
-/// Returns the active logical canvas height in logical pixels.
-pub fn logical_height() -> u32 {
-    LIVE_LOGICAL_HEIGHT.load(Ordering::Relaxed)
-}
-
-/// Returns the active [`ViewportLayout`] for the current logical canvas size.
-pub fn viewport_layout() -> ViewportLayout {
-    ViewportLayout::from_logical_size(logical_width(), logical_height())
+/// Converts a UI-space coordinate into the logical world coordinate space
+/// (`0..960`, `0..540`).
+pub fn ui_to_world_point(x: i32, y: i32) -> (i32, i32) {
+    let s = ui_scale();
+    if (s - 1.0).abs() < f32::EPSILON {
+        (x, y)
+    } else {
+        ((x as f32 * s).round() as i32, (y as f32 * s).round() as i32)
+    }
 }
 
 #[cfg(test)]
@@ -133,35 +111,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn baseline_16_9_has_no_top_or_side_bars() {
-        let layout = ViewportLayout::from_logical_size(TARGET_WIDTH_INT, TARGET_HEIGHT_INT);
-        assert_eq!(layout.width, 1152);
-        assert_eq!(layout.height, 648);
-        assert_eq!(layout.world_x, 0);
-        assert_eq!(layout.world_y, 0);
-        assert_eq!(layout.world_w, 1152);
-        assert_eq!(layout.world_h, 540);
-        assert_eq!(layout.world_bottom(), 540);
+    fn ui_dimensions_scale_inversely_with_ui_scale() {
+        assert_eq!((TARGET_WIDTH / 1.0).round() as u32, 960);
+        assert_eq!((TARGET_HEIGHT / 1.0).round() as u32, 540);
+        assert_eq!((TARGET_WIDTH / 0.75).round() as u32, 1280);
+        assert_eq!((TARGET_HEIGHT / 0.75).round() as u32, 720);
+        assert_eq!((TARGET_WIDTH / 0.5).round() as u32, 1920);
+        assert_eq!((TARGET_HEIGHT / 0.5).round() as u32, 1080);
     }
 
     #[test]
-    fn tall_window_expands_top_bar_and_keeps_bottom_bar_flush() {
-        let layout = ViewportLayout::from_logical_size(1152, 800);
-        assert_eq!(layout.world_x, 0);
-        assert_eq!(layout.world_w, 1152);
-        assert_eq!(layout.world_h, 540);
-        assert_eq!(layout.world_y, 152);
-        assert_eq!(layout.world_bottom(), 692);
-        assert_eq!(layout.height - layout.world_bottom(), HUD_BOTTOM_BAR_HEIGHT_INT);
-    }
-
-    #[test]
-    fn ultrawide_window_centers_world_with_usable_side_wings() {
-        let layout = ViewportLayout::from_logical_size(1512, 648);
-        assert_eq!(layout.world_w, 1152);
-        assert_eq!(layout.world_h, 540);
-        assert_eq!(layout.world_x, 180);
-        assert_eq!(layout.world_right(), 1332);
-        assert_eq!(layout.world_y, 0);
+    fn min_ui_scale_never_drops_below_one_device_pixel() {
+        // 1x 960x540 window: locked to 100%.
+        assert_eq!(min_ui_scale_for_viewport(960.0, 540.0), 1.0);
+        // 720p window (1.333x): minimum 75% (1280 * 0.75 = 960 => 1.0 device px).
+        assert_eq!(min_ui_scale_for_viewport(1280.0, 720.0), 0.75);
+        // 1600x900 window (1.667x): minimum 60%.
+        assert_eq!(min_ui_scale_for_viewport(1600.0, 900.0), 0.60);
+        // 1080p+ / Retina / 4K (>= 2x): full 50% floor unlocked.
+        assert_eq!(min_ui_scale_for_viewport(1920.0, 1080.0), 0.50);
+        assert_eq!(min_ui_scale_for_viewport(3840.0, 2160.0), 0.50);
+        // Degenerate or tiny viewports stay at 100%.
+        assert_eq!(min_ui_scale_for_viewport(640.0, 360.0), 1.0);
+        assert_eq!(min_ui_scale_for_viewport(0.0, 0.0), 1.0);
     }
 }

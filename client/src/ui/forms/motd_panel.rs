@@ -10,7 +10,7 @@ use sdl2::render::BlendMode;
 
 use mag_core::motd::{self, MotdLineKind};
 
-use crate::constants::logical_width;
+use crate::constants::TARGET_WIDTH_INT;
 use crate::font_cache;
 use crate::ui::RenderContext;
 use crate::ui::widget::{Bounds, UiEvent};
@@ -355,7 +355,7 @@ impl MotdPanel {
     /// * `markup` - Current MOTD markup.
     pub fn layout(&mut self, anchor: Bounds, markup: &str) {
         let x = anchor.x + anchor.width as i32 + PANEL_GAP;
-        let width = (logical_width() as i32 - x - PANEL_GAP).max(0) as u32;
+        let width = (TARGET_WIDTH_INT as i32 - x - PANEL_GAP).max(0) as u32;
         self.bounds = Bounds::new(x, anchor.y, width, anchor.height);
 
         let wrap_chars = self.text_width() as usize / font_cache::BITMAP_GLYPH_ADVANCE as usize;
@@ -629,7 +629,7 @@ mod tests {
         assert_eq!(panel.bounds().x, 305 + 350 + PANEL_GAP);
         assert_eq!(
             panel.bounds().x + panel.bounds().width as i32,
-            logical_width() as i32 - PANEL_GAP
+            TARGET_WIDTH_INT as i32 - PANEL_GAP
         );
     }
 

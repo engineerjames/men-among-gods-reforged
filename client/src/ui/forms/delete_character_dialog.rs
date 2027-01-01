@@ -99,8 +99,8 @@ impl DeleteCharacterDialog {
     ///
     /// A fully-initialised `DeleteCharacterDialog`.
     pub fn new() -> Self {
-        let panel_x = (crate::constants::logical_width() as i32 - DIALOG_W as i32) / 2;
-        let panel_y = (crate::constants::logical_height() as i32 - DIALOG_H as i32) / 2;
+        let panel_x = (crate::constants::TARGET_WIDTH_INT - DIALOG_W) as i32 / 2;
+        let panel_y = (crate::constants::TARGET_HEIGHT_INT - DIALOG_H) as i32 / 2;
 
         let bounds = Bounds::new(panel_x, panel_y, DIALOG_W, DIALOG_H);
 

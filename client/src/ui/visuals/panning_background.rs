@@ -169,11 +169,6 @@ impl PanningBackground {
         }
     }
 
-    /// Updates the destination bounds (e.g. when the logical viewport resizes).
-    pub fn set_bounds(&mut self, bounds: Bounds) {
-        self.bounds = bounds;
-    }
-
     /// Replaces the tint color.
     ///
     /// # Arguments

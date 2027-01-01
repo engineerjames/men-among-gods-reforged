@@ -49,7 +49,7 @@ const UI_FONT: usize = 1;
 // ---------------------------------------------------------------------------
 
 /// Clamps a panel position so the panel stays entirely within the logical
-/// viewport (`TARGET_WIDTH_INT × TARGET_HEIGHT_INT`).
+/// viewport (960×540).
 ///
 /// # Arguments
 ///
@@ -62,8 +62,8 @@ const UI_FONT: usize = 1;
 ///
 /// Clamped `(x, y)`.
 pub fn clamp_to_viewport(x: i32, y: i32, width: u32, height: u32) -> (i32, i32) {
-    let max_x = crate::constants::logical_width() as i32 - width as i32;
-    let max_y = crate::constants::logical_height() as i32 - height as i32;
+    let max_x = crate::constants::ui_width() as i32 - width as i32;
+    let max_y = crate::constants::ui_height() as i32 - height as i32;
     (x.clamp(0, max_x.max(0)), y.clamp(0, max_y.max(0)))
 }
 
@@ -733,24 +733,20 @@ mod tests {
 
     #[test]
     fn clamp_to_viewport_basic() {
-        let vw = crate::constants::TARGET_WIDTH_INT as i32;
-        let vh = crate::constants::TARGET_HEIGHT_INT as i32;
         // Panel fits, no change.
         assert_eq!(clamp_to_viewport(100, 100, 200, 100), (100, 100));
         // Panel too far right.
-        assert_eq!(clamp_to_viewport(vw - 60, 100, 200, 100), (vw - 200, 100));
+        assert_eq!(clamp_to_viewport(900, 100, 200, 100), (760, 100));
         // Panel too far down.
-        assert_eq!(clamp_to_viewport(100, vh - 40, 200, 100), (100, vh - 100));
+        assert_eq!(clamp_to_viewport(100, 500, 200, 100), (100, 440));
         // Negative values clamped to 0.
         assert_eq!(clamp_to_viewport(-50, -10, 200, 100), (0, 0));
     }
 
     #[test]
     fn clamp_to_viewport_oversized() {
-        let vw = crate::constants::TARGET_WIDTH_INT;
-        let vh = crate::constants::TARGET_HEIGHT_INT;
         // Panel larger than viewport — clamps to (0, 0).
-        assert_eq!(clamp_to_viewport(100, 100, vw + 40, vh + 60), (0, 0));
+        assert_eq!(clamp_to_viewport(100, 100, 1000, 600), (0, 0));
     }
 
     #[test]

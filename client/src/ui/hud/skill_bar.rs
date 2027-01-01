@@ -16,7 +16,7 @@ use sdl2::render::BlendMode;
 
 use mag_core::skills;
 
-use crate::constants::{logical_height, logical_width};
+use crate::constants::{ui_height, ui_width};
 use crate::filepaths;
 use crate::font_cache;
 use crate::ui::RenderContext;
@@ -132,8 +132,8 @@ impl SkillBar {
     ///
     /// A new `SkillBar` ready for rendering.
     pub fn new() -> Self {
-        let x_pos = (logical_width() - BAR_W) / 2;
-        let y_pos = logical_height() - BAR_H;
+        let x_pos = (ui_width() - BAR_W) / 2;
+        let y_pos = ui_height() - BAR_H;
 
         Self {
             bounds: Bounds::new(x_pos as i32, y_pos as i32, BAR_W, BAR_H),

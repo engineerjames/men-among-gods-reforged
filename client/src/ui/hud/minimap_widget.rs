@@ -249,7 +249,7 @@ impl MinimapWidget {
         );
         let panel_x = (button_cx - button_radius as i32 - BUTTON_MAP_GAP - panel_w as i32).clamp(
             0,
-            crate::constants::logical_width() as i32 - panel_w as i32,
+            crate::constants::ui_width() as i32 - panel_w as i32,
         );
         let panel_y = button_cy - button_radius as i32;
         let window_x = panel_x;
@@ -322,8 +322,8 @@ impl MinimapWidget {
         (self.window_x, self.window_y)
     }
 
-    /// Updates the collapsed minimap button anchor (e.g. after a viewport
-    /// resize) and re-clamps the expanded window to the live viewport.
+    /// Updates the collapsed minimap button anchor (e.g. after a UI scale
+    /// change) and re-clamps the expanded window to the live UI viewport.
     pub fn set_button_center(&mut self, button_cx: i32, button_cy: i32, button_radius: u32) {
         self.bounds_collapsed = Bounds::new(
             button_cx - button_radius as i32,

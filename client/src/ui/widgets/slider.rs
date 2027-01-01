@@ -40,6 +40,9 @@ pub struct Slider {
     /// Whether the slider accepts user input. When disabled, the widget
     /// renders dimmed and ignores mouse/controller events.
     enabled: bool,
+    /// When `true`, renders `value * 100` as the percentage readout instead of
+    /// normalizing `(value - min) / (max - min)` into `0%..100%`.
+    direct_percent: bool,
 }
 
 impl Slider {
@@ -71,7 +74,20 @@ impl Slider {
             hover_alpha: 48,
             active: false,
             enabled: true,
+            direct_percent: false,
         }
+    }
+
+    /// Displays `value * 100%` directly (e.g. `50%..100%` for `min = 0.5, max = 1.0`)
+    /// rather than mapping `[min, max]` to `0%..100%`.
+    pub fn with_direct_percent(mut self) -> Self {
+        self.direct_percent = true;
+        self
+    }
+
+    /// Returns `true` while the user is actively dragging the thumb with the mouse.
+    pub fn is_dragging(&self) -> bool {
+        self.dragging
     }
 
     /// Returns the current slider value.
@@ -81,6 +97,13 @@ impl Slider {
     /// * Value returned by `value`.
     pub fn value(&self) -> f32 {
         self.value
+    }
+
+    /// Updates the slider's minimum bound and clamps the current value to
+    /// `[min, max]` without marking the slider changed.
+    pub fn set_min(&mut self, min: f32) {
+        self.min = min.min(self.max);
+        self.value = self.value.clamp(self.min, self.max);
     }
 
     /// Sets the slider value without triggering the changed flag.
@@ -301,7 +324,7 @@ impl Widget for Slider {
         let t = if (self.max - self.min).abs() > f32::EPSILON {
             (self.value - self.min) / (self.max - self.min)
         } else {
-            0.0
+            1.0
         };
         let thumb_x = track_x_start + (t * (track_w.saturating_sub(THUMB_W)) as f32).round() as i32;
         let thumb_y = track_y_center - (THUMB_H as i32 / 2);
@@ -321,7 +344,11 @@ impl Widget for Slider {
         ctx.canvas.draw_rect(thumb_rect)?;
 
         // Value text (right side, as percentage)
-        let pct = ((self.value - self.min) / (self.max - self.min) * 100.0).round() as i32;
+        let pct = if self.direct_percent {
+            (self.value * 100.0).round() as i32
+        } else {
+            ((self.value - self.min) / (self.max - self.min) * 100.0).round() as i32
+        };
         let value_text = format!("{}%", pct);
         let value_x = track_x_end + 4;
         let value_y = label_y;

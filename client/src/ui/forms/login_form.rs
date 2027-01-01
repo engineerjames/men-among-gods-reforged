@@ -209,8 +209,8 @@ impl LoginForm {
         show_server: bool,
         username: &str,
     ) -> Self {
-        let panel_x = (crate::constants::logical_width() as i32 - PANEL_W as i32) / 2;
-        let panel_y = (crate::constants::logical_height() as i32 - PANEL_H as i32) / 2;
+        let panel_x = (crate::constants::TARGET_WIDTH_INT - PANEL_W) as i32 / 2;
+        let panel_y = (crate::constants::TARGET_HEIGHT_INT - PANEL_H) as i32 / 2;
 
         let bounds = Bounds::new(panel_x, panel_y, PANEL_W, PANEL_H);
 
@@ -551,7 +551,7 @@ impl LoginForm {
                 0
             };
         self.bounds.y =
-            (crate::constants::logical_height() as i32 - self.bounds.height as i32) / 2;
+            (crate::constants::TARGET_HEIGHT_INT as i32 - self.bounds.height as i32) / 2;
     }
 
     /// Drains pending [`LoginFormAction`]s.

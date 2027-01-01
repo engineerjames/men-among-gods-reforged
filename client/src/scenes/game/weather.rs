@@ -17,7 +17,7 @@ use sdl2::video::Window;
 
 use mag_core::weather::{WeatherFlags, WeatherKind};
 
-use crate::constants::viewport_layout;
+use crate::constants::{TARGET_HEIGHT_INT, TARGET_WIDTH_INT};
 
 /// Maximum simultaneously-tracked particles, regardless of intensity.
 const MAX_PARTICLES: usize = 800;
@@ -661,20 +661,17 @@ impl WeatherState {
         let prev_blend = canvas.blend_mode();
         canvas.set_blend_mode(BlendMode::BLEND);
 
-        let vp = viewport_layout();
-        let view_x = vp.world_x as i32;
-        let view_y = vp.world_y as i32;
-        let view_w = vp.world_w as i32;
-        let view_h = vp.world_h as i32;
+        let view_w = TARGET_WIDTH_INT as i32;
+        let view_h = TARGET_HEIGHT_INT as i32;
 
-        // Playable-world tint.
+        // Full-screen tint.
         let tint = self.effective_tint();
         if tint.a > 0 {
             canvas.set_draw_color(tint);
-            canvas.fill_rect(Rect::new(view_x, view_y, view_w as u32, view_h as u32))?;
+            canvas.fill_rect(Rect::new(0, 0, view_w as u32, view_h as u32))?;
         }
 
-        // Aurora gradient strip (top of playable world).
+        // Aurora gradient strip (top of screen).
         if self.kind == WeatherKind::Aurora {
             let strip_h = (view_h / 5).max(40);
             for y in 0..strip_h {
@@ -685,10 +682,7 @@ impl WeatherState {
                 let b = (180.0 + 60.0 * (phase * 0.7).sin().abs()) as u8;
                 let a = ((1.0 - t) * 90.0 * self.indoor_fade * self.intensity_scale) as u8;
                 canvas.set_draw_color(Color::RGBA(r, g, b, a));
-                canvas.draw_line(
-                    Point::new(view_x, view_y + y),
-                    Point::new(view_x + view_w, view_y + y),
-                )?;
+                canvas.draw_line(Point::new(0, y), Point::new(view_w, y))?;
             }
         }
 
@@ -703,7 +697,7 @@ impl WeatherState {
             if p.life <= 0.0 {
                 continue;
             }
-            self.draw_particle(canvas, p, view_x, view_y)?;
+            self.draw_particle(canvas, p)?;
         }
 
         if additive {
@@ -717,7 +711,7 @@ impl WeatherState {
                 * self.indoor_fade
                 * self.intensity_scale) as u8;
             canvas.set_draw_color(Color::RGBA(255, 255, 255, a));
-            canvas.fill_rect(Rect::new(view_x, view_y, view_w as u32, view_h as u32))?;
+            canvas.fill_rect(Rect::new(0, 0, view_w as u32, view_h as u32))?;
         }
 
         canvas.set_blend_mode(prev_blend);
@@ -725,38 +719,33 @@ impl WeatherState {
     }
 
     /// Draw a single particle in its kind-specific style.
-    fn draw_particle(
-        &self,
-        canvas: &mut Canvas<Window>,
-        p: &Particle,
-        view_x: i32,
-        view_y: i32,
-    ) -> Result<(), String> {
+    fn draw_particle(&self, canvas: &mut Canvas<Window>, p: &Particle) -> Result<(), String> {
         let alpha_t =
             (p.life / p.life_max).clamp(0.0, 1.0) * self.indoor_fade * self.intensity_scale;
         let kind = WeatherKind::from(p.kind);
-        let px = p.x as i32 + view_x;
-        let py = p.y as i32 + view_y;
         match kind {
             WeatherKind::Rain => {
                 let a = (alpha_t * 180.0) as u8;
                 canvas.set_draw_color(Color::RGBA(160, 200, 240, a));
-                canvas.draw_line(Point::new(px, py), Point::new(px - 4, py + 12))?;
+                canvas.draw_line(
+                    Point::new(p.x as i32, p.y as i32),
+                    Point::new((p.x - 4.0) as i32, (p.y + 12.0) as i32),
+                )?;
             }
             WeatherKind::Snow => {
                 let a = (alpha_t * 220.0) as u8;
                 canvas.set_draw_color(Color::RGBA(240, 245, 255, a));
-                canvas.fill_rect(Rect::new(px, py, 2, 2))?;
+                canvas.fill_rect(Rect::new(p.x as i32, p.y as i32, 2, 2))?;
             }
             WeatherKind::Fireflies => {
                 // Pulsing yellow-green dot.
                 let pulse = 0.5 + 0.5 * (p.phase * 2.0).sin();
                 let a = (alpha_t * 255.0 * pulse) as u8;
                 canvas.set_draw_color(Color::RGBA(220, 255, 120, a));
-                canvas.fill_rect(Rect::new(px - 1, py - 1, 3, 3))?;
+                canvas.fill_rect(Rect::new(p.x as i32 - 1, p.y as i32 - 1, 3, 3))?;
                 // Soft halo
                 canvas.set_draw_color(Color::RGBA(200, 240, 80, a / 4));
-                canvas.fill_rect(Rect::new(px - 2, py - 2, 5, 5))?;
+                canvas.fill_rect(Rect::new(p.x as i32 - 2, p.y as i32 - 2, 5, 5))?;
             }
             WeatherKind::Fire => {
                 let a = (alpha_t * 220.0) as u8;
@@ -764,28 +753,28 @@ impl WeatherState {
                 let g = (60.0 + 100.0 * alpha_t) as u8;
                 let b = 30u8;
                 canvas.set_draw_color(Color::RGBA(r, g, b, a));
-                canvas.fill_rect(Rect::new(px, py, 3, 3))?;
+                canvas.fill_rect(Rect::new(p.x as i32, p.y as i32, 3, 3))?;
             }
             WeatherKind::Embers => {
                 let a = (alpha_t * 180.0) as u8;
                 canvas.set_draw_color(Color::RGBA(255, 140, 40, a));
-                canvas.fill_rect(Rect::new(px, py, 2, 2))?;
+                canvas.fill_rect(Rect::new(p.x as i32, p.y as i32, 2, 2))?;
             }
             WeatherKind::Fog => {
                 let a = (alpha_t * 70.0) as u8;
                 canvas.set_draw_color(Color::RGBA(220, 220, 230, a));
-                canvas.fill_rect(Rect::new(px - 8, py - 3, 16, 6))?;
+                canvas.fill_rect(Rect::new(p.x as i32 - 8, p.y as i32 - 3, 16, 6))?;
             }
             WeatherKind::Leaves => {
                 let a = (alpha_t * 220.0) as u8;
                 let g = 90 + ((p.phase.sin().abs() * 80.0) as u8);
                 canvas.set_draw_color(Color::RGBA(160, g, 40, a));
-                canvas.fill_rect(Rect::new(px, py, 4, 3))?;
+                canvas.fill_rect(Rect::new(p.x as i32, p.y as i32, 4, 3))?;
             }
             WeatherKind::HeatHaze => {
                 let a = (alpha_t * 60.0) as u8;
                 canvas.set_draw_color(Color::RGBA(255, 220, 120, a));
-                canvas.fill_rect(Rect::new(px, py, 3, 1))?;
+                canvas.fill_rect(Rect::new(p.x as i32, p.y as i32, 3, 1))?;
             }
             _ => {}
         }

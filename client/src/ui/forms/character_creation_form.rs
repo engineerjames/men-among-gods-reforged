@@ -14,7 +14,7 @@ use sdl2::render::BlendMode;
 
 use mag_core::types::{Class, Sex};
 
-use crate::constants::TARGET_WIDTH_INT;
+use crate::constants::{TARGET_HEIGHT_INT, TARGET_WIDTH_INT};
 use crate::font_cache;
 use crate::ui::RenderContext;
 use crate::ui::style::{Background, Border};
@@ -73,20 +73,9 @@ const FONT: usize = 1;
 /// Width of each of the three Create / More Info / Back buttons.
 const ACTION_BTN_W: u32 = (INPUT_W - 2 * BTN_GAP as u32) / 3;
 
-/// Maximum width of the More Info panel so prose lines stay comfortably readable
-/// on wider logical resolutions.
-const INFO_PANEL_MAX_W: u32 = 340;
-
-/// Width of the More Info panel: fills the space right of the centered form
-/// (capped at [`INFO_PANEL_MAX_W`]), leaving an equal gap on both sides.
-const INFO_PANEL_W: u32 = {
-    let available = (TARGET_WIDTH_INT - PANEL_W) / 2 - 2 * INFO_PANEL_GAP as u32;
-    if available < INFO_PANEL_MAX_W {
-        available
-    } else {
-        INFO_PANEL_MAX_W
-    }
-};
+/// Width of the More Info panel: fills the space right of the centered form,
+/// leaving an equal gap on both sides.
+const INFO_PANEL_W: u32 = (TARGET_WIDTH_INT - PANEL_W) / 2 - 2 * INFO_PANEL_GAP as u32;
 
 /// Horizontal gap between the form and the More Info panel.
 const INFO_PANEL_GAP: i32 = 10;
@@ -432,8 +421,8 @@ impl CharacterCreationForm {
     ///
     /// A fully-initialised `CharacterCreationForm`.
     pub fn new() -> Self {
-        let panel_x = (crate::constants::logical_width() as i32 - PANEL_W as i32) / 2;
-        let panel_y = (crate::constants::logical_height() as i32 - PANEL_H as i32) / 2;
+        let panel_x = (TARGET_WIDTH_INT as i32 - PANEL_W as i32) / 2;
+        let panel_y = (TARGET_HEIGHT_INT as i32 - PANEL_H as i32) / 2;
 
         let bounds = Bounds::new(panel_x, panel_y, PANEL_W, PANEL_H);
 

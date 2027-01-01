@@ -434,7 +434,7 @@ impl SpellEffectIcons {
         }
     }
 
-    /// Updates anchor positions when the logical viewport resizes.
+    /// Updates anchor positions when the UI scale changes.
     pub fn set_layout(
         &mut self,
         positive_start_x: i32,

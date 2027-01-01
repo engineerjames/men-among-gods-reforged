@@ -76,6 +76,8 @@ pub const PREGAME_SETTINGS_PANEL_H: u32 = (PG_Y_CLOSE + BTN_H as i32 + 8) as u32
 const DS_ROW_H: i32 = 14;
 /// Controller adjustment step for the weather-intensity slider.
 const WEATHER_INTENSITY_STEP: f32 = 0.05;
+/// Controller adjustment step for the UI-scale slider.
+const UI_SCALE_STEP: f32 = 0.05;
 const DS_Y_SHADOWS: i32 = TITLE_BAR_H + 8;
 const DS_Y_SPELL_FX: i32 = DS_Y_SHADOWS + DS_ROW_H;
 const DS_Y_SMOOTH_LIGHTING: i32 = DS_Y_SPELL_FX + DS_ROW_H;
@@ -91,7 +93,8 @@ const DS_Y_PIXEL_PERFECT: i32 = DS_Y_DISPLAY_MODE + 20;
 const DS_Y_VSYNC: i32 = DS_Y_PIXEL_PERFECT + DS_ROW_H;
 const DS_Y_WEATHER: i32 = DS_Y_VSYNC + DS_ROW_H;
 const DS_Y_WEATHER_INTENSITY: i32 = DS_Y_WEATHER + DS_ROW_H;
-const DS_PANEL_H: u32 = (DS_Y_WEATHER_INTENSITY + DS_ROW_H + 10 + BTN_H as i32 + 8) as u32;
+const DS_Y_UI_SCALE: i32 = DS_Y_WEATHER_INTENSITY + DS_ROW_H;
+const DS_PANEL_H: u32 = (DS_Y_UI_SCALE + DS_ROW_H + 10 + BTN_H as i32 + 8) as u32;
 
 // ---------------------------------------------------------------------------
 // Layout constants — Diagnostics sub-panel
@@ -309,15 +312,19 @@ struct DisplaySettingsSubPanel {
     chk_vsync: Checkbox,
     chk_weather: Checkbox,
     sld_weather_intensity: Slider,
+    sld_ui_scale: Slider,
     btn_close: RectButton,
     pending_actions: Vec<WidgetAction>,
     /// Whether the weather-intensity slider is currently being adjusted
     /// via controller navigation.
     weather_adjusting: bool,
+    /// Whether the UI-scale slider is currently being adjusted via
+    /// controller navigation.
+    ui_scale_adjusting: bool,
     /// Controller focus index. 0=Shadows, 1=SpellEffects, 2=SmoothLighting,
     /// 3=ShowNames, 4=ShowHealth, 5=Danger, 6=HelperText, 7=HideWalls,
     /// 8=ChatAutoHide, 9=DisplayMode, 10=PixelPerfect,
-    /// 11=VSync, 12=Weather, 13=WeatherIntensity, 14=Close.
+    /// 11=VSync, 12=Weather, 13=WeatherIntensity, 14=UiScale, 15=Close.
     controller_focused: Option<usize>,
 }
 
@@ -415,17 +422,27 @@ impl DisplaySettingsSubPanel {
                 1.0,
                 0,
             ),
+            sld_ui_scale: Slider::new(
+                Bounds::new(x, origin_y + DS_Y_UI_SCALE, w, DS_ROW_H as u32),
+                "UI Scale",
+                crate::constants::UI_SCALE_MIN,
+                crate::constants::UI_SCALE_MAX,
+                crate::constants::UI_SCALE_DEFAULT,
+                0,
+            )
+            .with_direct_percent(),
             btn_close: RectButton::new(Bounds::new(x, close_y, w, BTN_H), btn_bg())
                 .with_label("Close", 0)
                 .with_border(btn_border()),
             pending_actions: Vec::new(),
             controller_focused: None,
             weather_adjusting: false,
+            ui_scale_adjusting: false,
         }
     }
 
     /// Number of focusable elements in the display sub-panel.
-    const FOCUSABLE_COUNT: usize = 15;
+    const FOCUSABLE_COUNT: usize = 16;
 
     /// Applies controller focus highlighting.
     fn apply_controller_focus(&mut self) {
@@ -446,7 +463,22 @@ impl DisplaySettingsSubPanel {
         self.sld_weather_intensity.set_hovered(f == Some(13));
         self.sld_weather_intensity
             .set_active(f == Some(13) && self.weather_adjusting);
-        self.btn_close.set_hovered(f == Some(14));
+        self.sld_ui_scale.set_hovered(f == Some(14));
+        self.sld_ui_scale
+            .set_active(f == Some(14) && self.ui_scale_adjusting);
+        self.btn_close.set_hovered(f == Some(15));
+    }
+
+    /// Updates the UI Scale slider's dynamic minimum and enabled state so it
+    /// can never drop below `1.0` physical pixel per bitmap-font pixel.
+    fn sync_ui_scale_bounds(&mut self) {
+        let min_scale = crate::constants::min_ui_scale();
+        self.sld_ui_scale.set_min(min_scale);
+        let adjustable = min_scale < crate::constants::UI_SCALE_MAX - 0.005;
+        self.sld_ui_scale.set_enabled(adjustable);
+        if !adjustable {
+            self.ui_scale_adjusting = false;
+        }
     }
 
     /// Loads widget values from the data snapshot.
@@ -472,6 +504,10 @@ impl DisplaySettingsSubPanel {
         self.chk_weather.set_checked(data.weather_enabled);
         self.sld_weather_intensity.set_value(data.weather_intensity);
         self.sld_weather_intensity.set_enabled(data.weather_enabled);
+        self.sync_ui_scale_bounds();
+        if !self.sld_ui_scale.is_dragging() {
+            self.sld_ui_scale.set_value(data.ui_scale);
+        }
 
         let mode_idx = DisplayMode::ALL
             .iter()
@@ -550,6 +586,12 @@ impl DisplaySettingsSubPanel {
                 self.sld_weather_intensity.value(),
             ));
         }
+        // Defer applying UI scale until the mouse drag completes so the
+        // settings panel does not rescale underneath the cursor mid-drag.
+        if !self.sld_ui_scale.is_dragging() && self.sld_ui_scale.was_changed() {
+            self.pending_actions
+                .push(WidgetAction::SetUiScale(self.sld_ui_scale.value()));
+        }
     }
 
     /// Shifts all widgets by a pixel delta.
@@ -572,6 +614,7 @@ impl DisplaySettingsSubPanel {
         shift(&mut self.chk_vsync, dx, dy);
         shift(&mut self.chk_weather, dx, dy);
         shift(&mut self.sld_weather_intensity, dx, dy);
+        shift(&mut self.sld_ui_scale, dx, dy);
         shift(&mut self.btn_close, dx, dy);
     }
 
@@ -602,6 +645,9 @@ impl DisplaySettingsSubPanel {
                 if self.weather_adjusting {
                     self.sld_weather_intensity.adjust_by(WEATHER_INTENSITY_STEP);
                     self.collect_child_actions();
+                } else if self.ui_scale_adjusting {
+                    self.sld_ui_scale.adjust_by(UI_SCALE_STEP);
+                    self.collect_child_actions();
                 } else {
                     self.controller_focused = Some(match self.controller_focused {
                         None => 0,
@@ -615,6 +661,9 @@ impl DisplaySettingsSubPanel {
                 if self.weather_adjusting {
                     self.sld_weather_intensity
                         .adjust_by(-WEATHER_INTENSITY_STEP);
+                    self.collect_child_actions();
+                } else if self.ui_scale_adjusting {
+                    self.sld_ui_scale.adjust_by(-UI_SCALE_STEP);
                     self.collect_child_actions();
                 } else {
                     self.controller_focused = Some(match self.controller_focused {
@@ -708,6 +757,11 @@ impl DisplaySettingsSubPanel {
                         }
                     }
                     Some(14) => {
+                        if self.sld_ui_scale.is_enabled() {
+                            self.ui_scale_adjusting = true;
+                        }
+                    }
+                    Some(15) => {
                         self.visible = false;
                         self.controller_focused = None;
                     }
@@ -717,8 +771,9 @@ impl DisplaySettingsSubPanel {
                 return EventResponse::Consumed;
             }
             UiEvent::NavBack => {
-                if self.weather_adjusting {
+                if self.weather_adjusting || self.ui_scale_adjusting {
                     self.weather_adjusting = false;
+                    self.ui_scale_adjusting = false;
                     self.apply_controller_focus();
                 } else {
                     self.visible = false;
@@ -729,6 +784,7 @@ impl DisplaySettingsSubPanel {
             UiEvent::MouseMove { .. } if self.controller_focused.is_some() => {
                 self.controller_focused = None;
                 self.weather_adjusting = false;
+                self.ui_scale_adjusting = false;
                 self.apply_controller_focus();
             }
             _ => {}
@@ -767,6 +823,7 @@ impl DisplaySettingsSubPanel {
             self.chk_vsync.handle_event(event),
             self.chk_weather.handle_event(event),
             self.sld_weather_intensity.handle_event(event),
+            self.sld_ui_scale.handle_event(event),
         ];
 
         self.collect_child_actions();
@@ -783,6 +840,7 @@ impl DisplaySettingsSubPanel {
         if !self.visible {
             return Ok(());
         }
+        self.sync_ui_scale_bounds();
 
         draw_sub_panel_frame(ctx, &self.bounds, SUB_PANEL_BG, BORDER_COLOR)?;
         self.title_bar.render(ctx)?;
@@ -808,6 +866,7 @@ impl DisplaySettingsSubPanel {
         self.chk_vsync.render(ctx)?;
         self.chk_weather.render(ctx)?;
         self.sld_weather_intensity.render(ctx)?;
+        self.sld_ui_scale.render(ctx)?;
         self.btn_close.render(ctx)?;
         // Dropdown last so expanded list overlays.
         self.drp_display_mode.render(ctx)?;
@@ -2309,6 +2368,8 @@ pub struct SettingsPanelData {
     pub weather_enabled: bool,
     /// Weather intensity multiplier (0.0 = off, 1.0 = full server intensity).
     pub weather_intensity: f32,
+    /// In-game HUD scale factor (`0.5..=1.0`).
+    pub ui_scale: f32,
     /// Whether overhead player names are shown.
     pub show_names: bool,
     /// Whether overhead health percentages are shown.
@@ -2371,6 +2432,7 @@ impl SettingsPanelData {
             lighting_mode: settings.lighting_mode,
             weather_enabled: settings.weather_enabled,
             weather_intensity: settings.weather_intensity,
+            ui_scale: settings.ui_scale,
             show_names: settings.show_names,
             show_health_pct: settings.show_proz,
             show_danger_glyphs: settings.show_danger_glyphs,
@@ -3309,6 +3371,7 @@ mod tests {
             lighting_mode: LightingMode::Classic,
             weather_enabled: true,
             weather_intensity: 0.75,
+            ui_scale: 1.0,
             show_names: true,
             show_health_pct: true,
             show_danger_glyphs: true,

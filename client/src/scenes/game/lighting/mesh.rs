@@ -8,7 +8,7 @@ use sdl2::{
 };
 
 use super::field::{LightField, Rgb};
-use crate::constants::viewport_layout;
+use crate::constants::{TARGET_HEIGHT_INT, TARGET_WIDTH_INT};
 use crate::scenes::game::{FLOOR_TILE_HEIGHT, FLOOR_TILE_WIDTH, GameScene};
 use crate::types::map::SUBPIXEL_UNIT;
 
@@ -163,21 +163,20 @@ pub(in crate::scenes::game) fn build_floor_lightmap(
     pixels: &mut Vec<u8>,
     scratch: &mut Vec<f32>,
 ) -> LightmapLayout {
-    let vp = viewport_layout();
-    // Grid columns/rows: the playable world viewport plus up to two steps of anchoring slack.
-    let cols = (vp.world_w as f32 / LIGHTMAP_STEP_X).ceil() as usize + 3;
-    let rows = (vp.world_h as f32 / LIGHTMAP_STEP_Y).ceil() as usize + 2;
+    // Grid columns/rows: the screen plus up to two steps of anchoring slack.
+    let cols = (TARGET_WIDTH_INT as f32 / LIGHTMAP_STEP_X).ceil() as usize + 3;
+    let rows = (TARGET_HEIGHT_INT as f32 / LIGHTMAP_STEP_Y).ceil() as usize + 2;
 
     // Ground-plane centre of grid tile (0, 0); screen points are mapped back
     // to fractional tile coordinates relative to it.
     let (cx0, cy0) = GameScene::tile_ground_diamond_origin(0, 0, cam_xoff, cam_yoff);
     let cy0 = cy0 + (FLOOR_TILE_HEIGHT / 2) as f32;
     // Anchor texel (0, 0) on a half-tile lattice point (`(kx + ky)` even
-    // steps from the tile centre) at or just above-left of the playable world
-    // corner, so every texel samples a fixed ground point and light that stays
-    // put on the map does not ripple while the camera scrolls.
-    let ky = ((cy0 - vp.world_y as f32) / LIGHTMAP_STEP_Y).ceil() as i32;
-    let mut kx = ((cx0 - vp.world_x as f32) / LIGHTMAP_STEP_X).ceil() as i32;
+    // steps from the tile centre) at or just above-left of the screen corner,
+    // so every texel samples a fixed ground point and light that stays put
+    // on the map does not ripple while the camera scrolls.
+    let ky = (cy0 / LIGHTMAP_STEP_Y).ceil() as i32;
+    let mut kx = (cx0 / LIGHTMAP_STEP_X).ceil() as i32;
     if (kx + ky) % 2 != 0 {
         kx += 1;
     }
@@ -458,11 +457,10 @@ mod tests {
             let (x0, y0) = layout.texel_center(0, 0);
             let (u, v) = screen_to_tile_delta(x0 - cx0, y0 - cy0);
             assert!(on_grid(u, 0.5) && on_grid(v, 0.5), "({u}, {v})");
-            // Texel centres (where filtering is exact) span the playable world viewport.
-            let vp = viewport_layout();
+            // Texel centres (where filtering is exact) span the whole screen.
             let (xn, yn) = layout.texel_center(layout.cols - 1, layout.rows - 1);
-            assert!(x0 <= vp.world_x as f32 && y0 <= vp.world_y as f32);
-            assert!(xn >= vp.world_right() as f32 && yn >= vp.world_bottom() as f32);
+            assert!(x0 <= 0.0 && y0 <= 0.0);
+            assert!(xn >= TARGET_WIDTH_INT as f32 && yn >= TARGET_HEIGHT_INT as f32);
             // The draw rect puts each texel centre where it was sampled.
             let dst = layout.dst_rect();
             let (sx, sy) = (

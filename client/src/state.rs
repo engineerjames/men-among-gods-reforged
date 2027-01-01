@@ -44,6 +44,10 @@ pub fn apply_global_settings_action(
         WidgetAction::SetLightingMode(v) => settings.lighting_mode = v,
         WidgetAction::SetWeather(v) => settings.weather_enabled = v,
         WidgetAction::SetWeatherIntensity(v) => settings.weather_intensity = v.clamp(0.0, 1.0),
+        WidgetAction::SetUiScale(v) => {
+            settings.ui_scale =
+                v.clamp(crate::constants::UI_SCALE_MIN, crate::constants::UI_SCALE_MAX);
+        }
         WidgetAction::SetShowNames(v) => settings.show_names = v,
         WidgetAction::SetShowHealthPct(v) => settings.show_proz = v,
         WidgetAction::SetShowDangerGlyphs(v) => settings.show_danger_glyphs = v,

@@ -218,8 +218,8 @@ impl SkillPickerPopup {
         let visible_rows = (self.entries.len() as u32).min(MAX_VISIBLE_ROWS);
         let popup_h = visible_rows * ROW_H + PAD_Y as u32 * 2;
 
-        let sw = crate::constants::logical_width() as i32;
-        let sh = crate::constants::logical_height() as i32;
+        let sw = crate::constants::ui_width() as i32;
+        let sh = crate::constants::ui_height() as i32;
         let x = anchor_x.clamp(0, (sw - POPUP_W as i32).max(0));
         let y = anchor_y.clamp(0, (sh - popup_h as i32).max(0));
 
@@ -681,8 +681,8 @@ mod tests {
     fn bounds_clamped_to_screen() {
         let mut popup = SkillPickerPopup::new();
         popup.show(0, 9999, 9999, &all_skills_learned());
-        let sw = crate::constants::logical_width() as i32;
-        let sh = crate::constants::logical_height() as i32;
+        let sw = crate::constants::ui_width() as i32;
+        let sh = crate::constants::ui_height() as i32;
         assert!(popup.bounds.x + popup.bounds.width as i32 <= sw);
         assert!(popup.bounds.y + popup.bounds.height as i32 <= sh);
     }

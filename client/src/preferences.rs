@@ -204,6 +204,10 @@ pub struct Settings {
     /// (0.0 = off, 1.0 = full server intensity).
     #[serde(default = "default_weather_intensity")]
     pub weather_intensity: f32,
+    /// In-game HUD scale factor (`0.5..=1.0`; lower values render UI widgets
+    /// smaller at a higher logical UI resolution over the `960 × 540` world).
+    #[serde(default = "default_ui_scale")]
+    pub ui_scale: f32,
     /// Master volume (0.0–1.0).
     #[serde(default = "default_master_volume")]
     pub master_volume: f32,
@@ -248,6 +252,7 @@ impl Default for Settings {
             lighting_mode: LightingMode::default(),
             weather_enabled: true,
             weather_intensity: 1.0,
+            ui_scale: default_ui_scale(),
             master_volume: default_master_volume(),
             hide: true,
             show_names: true,
@@ -310,6 +315,11 @@ fn default_weather_intensity() -> f32 {
     1.0
 }
 
+/// Serde helper: returns the default in-game UI scale factor (`1.0`).
+fn default_ui_scale() -> f32 {
+    crate::constants::UI_SCALE_DEFAULT
+}
+
 /// Returns a `Settings` snapshot containing only global fields.
 ///
 /// Character-scoped fields are always reset to defaults so account-level
@@ -326,6 +336,9 @@ fn global_settings_only(settings: &Settings) -> Settings {
         lighting_mode: settings.lighting_mode,
         weather_enabled: settings.weather_enabled,
         weather_intensity: settings.weather_intensity.clamp(0.0, 1.0),
+        ui_scale: settings
+            .ui_scale
+            .clamp(crate::constants::UI_SCALE_MIN, crate::constants::UI_SCALE_MAX),
         master_volume: settings.master_volume.clamp(0.0, 1.0),
         hide: settings.hide,
         show_names: settings.show_names,
